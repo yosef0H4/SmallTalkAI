@@ -124,12 +124,18 @@ class Typist {
             return
         }
         if !this.pacedTypingEnabled {
-            chunk := Typist.InstantChunk(this.text, this.offset)
-            if !this.ReadyToDeliver()
-                return
-            try SendText(chunk)
+            try {
+                if this.offset = 1 && this.TryInstantEdit() {
+                    this.CompleteCurrent()
+                    return
+                }
+                if !this.active || !this.ReadyToDeliver()
+                    return
+                chunk := Typist.InstantChunk(this.text, this.offset)
+                SendText(chunk)
+            }
             catch Error as err {
-                this.CancelCurrent("SendText failed: " . err.Message, true)
+                this.CancelCurrent("Instant typing failed: " . err.Message, true)
                 this.StartNext()
                 return
             }
@@ -180,6 +186,34 @@ class Typist {
         if (value >= 0xD800 && value <= 0xDBFF) || (last = "`r" && SubStr(text, offset + units, 1) = "`n")
             return SubStr(chunk, 1, units - 1)
         return chunk
+    }
+    TryInstantEdit() {
+        ; Use selection replacement only for a plain, writable Unicode Win32
+        ; Edit. Keep simulated keys for other controls and for actual control keys.
+        if RegExMatch(this.text, "[\r\n\t\x08]")
+            return false
+        window := "ahk_id " . this.targetWindow
+        try {
+            control := ControlGetFocus(window)
+            if !control || WinGetClass("ahk_id " . control) != "Edit"
+                return false
+            ; ES_UPPERCASE, ES_LOWERCASE, ES_PASSWORD, ES_READONLY, ES_NUMBER.
+            if WinGetStyle("ahk_id " . control) & 0x2838
+                return false
+            if !DllCall("user32\IsWindowUnicode", "Ptr", control) || !DllCall("user32\IsWindowEnabled", "Ptr", control)
+                return false
+        }
+        catch
+            return false
+        if !this.ReadyToDeliver()
+            return false
+        if ControlGetFocus(window) != control {
+            this.CancelCurrent("focused input changed; transcript was not delivered", true)
+            this.StartNext()
+            return false
+        }
+        EditPaste(this.text, control)
+        return true
     }
 
     TypingDelay(previousChar, currentChar, nextChar) {

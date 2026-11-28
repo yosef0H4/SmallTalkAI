@@ -233,7 +233,7 @@ class SmallTalkAIShell {
     }
 
     DeliveryModeForWindow(targetWindow) {
-        configured := this.config.Get("text_delivery_mode", "type")
+        configured := this.config.Get("text_delivery_mode", "smart_paste")
         if configured != "smart_paste"
             return configured
         try appId := WinGetProcessName("ahk_id " . targetWindow)
@@ -363,7 +363,7 @@ class SmallTalkAIShell {
     }
 
     ToggleDeliveryModeHotkey() {
-        current := this.config.Get("text_delivery_mode", "type")
+        current := this.config.Get("text_delivery_mode", "smart_paste")
         next := SmallTalkAINextDeliveryMode(current, this.config.Get("enabled_delivery_modes", "smart_paste,type"))
         this.config.Set("text_delivery_mode", next)
         try {

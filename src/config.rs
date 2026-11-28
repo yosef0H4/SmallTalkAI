@@ -659,7 +659,11 @@ impl Default for AppConfig {
                 worker_shutdown_grace_ms: 2_000,
             },
             output: OutputConfig {
-                delivery_mode: TextDeliveryMode::default(),
+                delivery_mode: if cfg!(windows) {
+                    TextDeliveryMode::SmartPaste
+                } else {
+                    TextDeliveryMode::Type
+                },
                 enabled_delivery_modes: vec![TextDeliveryMode::SmartPaste, TextDeliveryMode::Type],
                 smart_paste_rules: SmartPasteRule::defaults(),
                 paced_typing_enabled: false,
@@ -1685,6 +1689,14 @@ mod tests {
         );
         assert!(!off.output.preserve_clipboard);
         assert_eq!(off.general.retry_delivery_hotkey, "None");
+        assert_eq!(
+            off.output.delivery_mode,
+            AppConfig::default().output.delivery_mode
+        );
+        for mode in [TextDeliveryMode::Type, TextDeliveryMode::SmartPaste] {
+            let saved = serde_json::json!({"output": {"delivery_mode": mode}});
+            assert_eq!(AppConfig::normalize_json(&saved).output.delivery_mode, mode);
+        }
     }
 
     #[test]
@@ -1730,7 +1742,14 @@ mod tests {
     fn default_config_is_valid() {
         let config = AppConfig::default();
         config.validate().unwrap();
-        assert_eq!(config.output.delivery_mode, TextDeliveryMode::Type);
+        assert_eq!(
+            config.output.delivery_mode,
+            if cfg!(windows) {
+                TextDeliveryMode::SmartPaste
+            } else {
+                TextDeliveryMode::Type
+            }
+        );
         assert_eq!(config.output.typing_speed_wpm, 2000);
         assert!(!config.output.paced_typing_enabled);
         assert_eq!(

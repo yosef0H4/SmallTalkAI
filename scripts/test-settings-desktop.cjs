@@ -206,13 +206,19 @@ async function main() {
     await waitFor("capture actions reenabled after restart", () => unload.isEnabled());
     await page.locator("[data-page=general]").click();
     assert.equal(await language.getAttribute("data-value"), "en", "Reconnect discarded the unsaved draft");
-    await page.getByRole("button", { name: "Save", exact: true }).click();
+    const [savedNotice] = await Promise.all([
+      page.waitForFunction(() => {
+        const notice = document.querySelector('#notice[data-kind="success"]');
+        const settings = document.querySelector(".app-shell > main");
+        if (!notice?.textContent.trim().startsWith("Saved") || !settings) return null;
+        const { top, bottom } = notice.getBoundingClientRect();
+        return { top, bottom, paneBottom: settings.getBoundingClientRect().bottom, viewportHeight: innerHeight };
+      }),
+      page.getByRole("button", { name: "Save", exact: true }).click(),
+    ]);
     await waitFor("saved Settings JSON", () => JSON.parse(fs.readFileSync(config, "utf8")).general.ui_language === "en");
-    await page.locator("#notice").waitFor();
-    const position = await page.locator("#notice").boundingBox();
-    const settingsPane = await page.locator(".app-shell > main").boundingBox();
-    const height = await page.evaluate(() => innerHeight);
-    assert.ok(position.y >= settingsPane.y + settingsPane.height - 1 && position.y + position.height <= height + 1, "native notice overlapped Settings or extended past the window");
+    const { top, bottom, paneBottom, viewportHeight } = await savedNotice.jsonValue();
+    assert.ok(top >= paneBottom - 1 && bottom <= viewportHeight + 1, "native notice overlapped Settings or extended past the window");
     console.log("PASS: Settings connects after capture startup, reconnects after credential rotation, and saves the retained draft");
 
     await frame.waitFor();
@@ -249,6 +255,7 @@ async function main() {
     `);
     assert.ok(webviews.length, "No WebView2 processes identified for the isolated profile");
     const origin = new URL(page.url()).origin;
+    await page.locator("[data-page=general]").click();
     await setChoice(language, "auto");
     const browserDialogs = [];
     page.on("dialog", async dialog => {
@@ -280,7 +287,12 @@ async function main() {
       if (!page.isClosed()) throw error;
     });
     assert.deepEqual(browserDialogs, []);
-    await waitFor("Settings and WebView2 processes to exit", () => [host, ...webviews].every((pid) => !processAlive(pid)));
+    const settingsProcesses = [host, ...webviews];
+    await waitFor("Settings and WebView2 processes to exit", () => {
+      const remaining = settingsProcesses.filter(processAlive);
+      if (remaining.length) throw Error(`Still running: ${remaining.join(", ")}`);
+      return true;
+    }, 45000);
     await assert.rejects(fetch(origin));
     assert.equal(capture.exitCode, null, "Closing Settings stopped the capture service");
     console.log("PASS: titlebar Close guards the draft and releases Settings and all profile WebView2 processes; capture stays running");

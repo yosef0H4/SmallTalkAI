@@ -353,6 +353,13 @@ full-smoke.ahk
 
 The typing and paste checks intentionally use only `hello world` in controlled temporary edit boxes. Do not turn them into large keyboard simulations.
 
+When investigating Windows typing latency, run the separate desktop benchmarks:
+
+- Run `ahk/tests/instant-typing-latency.ahk` with AutoHotkey v2. It prints the character count and the milliseconds to first and last input in a private native Edit control. It also checks selection replacement, clipboard preservation, and focus loss.
+- Run `node scripts/test-windows-dictation-latency.cjs <portable-runtime-directory>` with Playwright, Python, the local Parakeet fixture model, and VB-CABLE installed. It plays the repository's speech fixture through the virtual audio cable and verifies exact delivery into a real Tauri Settings textarea. It separately checks long mixed-script text and focus loss. Add `--packaged-shell` to compare the shell in the portable runtime with the checkout shell.
+
+Both benchmarks take foreground focus briefly and discard a trial if the test input loses focus.
+
 ## Manual release checklist
 
 `python scripts/test-recording-worker-reuse.py` uses the real capture service and

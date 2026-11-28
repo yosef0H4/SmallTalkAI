@@ -636,17 +636,45 @@ mod platform {
                     let _ = tx.try_send(frame.samples);
                 }
             },
-            move |error| {
-                tracing::error!(%error, "microphone stream error");
-                if let Some(events) = &event_tx {
-                    let _ = events.try_send(AudioEvent::StreamError {
-                        generation,
-                        error: error.to_string(),
-                    });
-                }
-            },
+            move |error| report_input_stream_error(event_tx.as_ref(), generation, error),
             None,
         )?)
+    }
+
+    fn report_input_stream_error(
+        events: Option<&Sender<AudioEvent>>,
+        generation: u64,
+        error: cpal::Error,
+    ) {
+        #[cfg(windows)]
+        if error.kind() == cpal::ErrorKind::Xrun {
+            // WASAPI reports a discontinuity before handing us the next packet.
+            // Reopening that live stream can cause another discontinuity on startup.
+            tracing::trace!(generation, "WASAPI microphone packet discontinuity");
+            return;
+        }
+
+        tracing::error!(%error, "microphone stream error");
+        if let Some(events) = events {
+            let _ = events.try_send(AudioEvent::StreamError {
+                generation,
+                error: error.to_string(),
+            });
+        }
+    }
+
+    #[cfg(all(test, windows))]
+    #[test]
+    fn wasapi_discontinuity_does_not_reopen_the_microphone() {
+        let (events, pending) = crossbeam_channel::bounded(2);
+        report_input_stream_error(Some(&events), 7, cpal::ErrorKind::Xrun.into());
+        assert!(pending.is_empty());
+
+        report_input_stream_error(Some(&events), 7, cpal::ErrorKind::DeviceNotAvailable.into());
+        assert!(matches!(
+            pending.try_recv(),
+            Ok(AudioEvent::StreamError { generation: 7, .. })
+        ));
     }
 }
 

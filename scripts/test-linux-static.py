@@ -67,6 +67,15 @@ if 'smalltalkai-settings.desktop' in linux_shell:
     errors.append("The user service installer must expose Settings through the tray")
 need("src/capture/overlay_model.rs", 'ascii_visualizer', 'render_overlay_text', 'OverlayPrimary', 'RecordingIndicators')
 need("src/capture/overlay_windows.rs", 'windows_tooltip_text', 'crate::capture::overlay::overlay_model::ascii_visualizer')
+# KWin closes layer surfaces when their output is disabled (laptop lid). That
+# must only recreate the surface; exiting the overlay thread hides every later
+# recording indicator for the rest of the process.
+linux_overlay = need("src/capture/overlay_linux.rs", "recreate_after", "CLOSED_RETRY_MAX", "fn new_output")
+closed_handler = linux_overlay.split("fn closed(", 1)[-1].split("\n    }\n", 1)[0]
+if "self.exit = true" in closed_handler or "self.destroy_layer()" not in closed_handler:
+    errors.append("Linux overlay must recreate, not exit, when the compositor closes its layer surface")
+if not (ROOT / "scripts/test-linux-overlay-output-loss.py").is_file():
+    errors.append("missing scripts/test-linux-overlay-output-loss.py")
 need("resources/smalltalkai-paste.c", 'adapted from OpenWhispr', 'PASTE_MODE_SHIFT_INSERT', '--detect-terminal', '--active-app', 'active_app_atspi', 'RemoteDesktop', '--ctrl-v', 'force_ctrl_v ? PASTE_MODE_CTRL_V')
 need("src/bin/smalltalkai_linux.rs", 'desktop_input', 'send_paste_key', '"kind":"text"')
 need("reader/crates/smalltalkai-reader/src/read_along_capture/kde_backend.rs", 'workspace.stackingOrder', 'crate::portal_input::run', 'fn input_ready', 'smalltalkai-kwin-query.lock', 'unload_script')

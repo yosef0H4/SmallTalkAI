@@ -41,6 +41,11 @@ use wayland_client::{
 const INITIAL_WIDTH: u32 = 220;
 const INITIAL_HEIGHT: u32 = 44;
 const MARGIN_TOP: i32 = 36;
+// After the compositor closes the surface (its output was disabled, e.g. a
+// laptop lid closed, or no output was usable), wait before recreating it so a
+// compositor with no outputs is not asked for a new surface every frame.
+const CLOSED_RETRY_INITIAL: Duration = Duration::from_millis(250);
+const CLOSED_RETRY_MAX: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone)]
 pub struct OverlayHandle {
@@ -175,6 +180,8 @@ fn overlay_thread(rx: channel::Channel<OverlayCommand>, waveform: Arc<AtomicU32>
         needs_redraw: true,
         exit: false,
         waveform,
+        recreate_after: None,
+        closed_retry: CLOSED_RETRY_INITIAL,
     };
 
     event_loop
@@ -227,6 +234,10 @@ struct LayerOverlay {
     needs_redraw: bool,
     exit: bool,
     waveform: Arc<AtomicU32>,
+    /// Set when the compositor closed the surface; no new surface is created
+    /// before this instant unless an output appears.
+    recreate_after: Option<Instant>,
+    closed_retry: Duration,
 }
 
 impl LayerOverlay {
@@ -277,9 +288,18 @@ impl LayerOverlay {
             return;
         };
 
-        // No surface yet (first show, or after a hide): create one sized to the
-        // content and wait for the compositor's configure before drawing.
+        // No surface yet (first show, after a hide, or after the compositor
+        // closed it): create one sized to the content and wait for the
+        // compositor's configure before drawing.
         if self.layer.is_none() {
+            if self
+                .recreate_after
+                .is_some_and(|deadline| Instant::now() < deadline)
+            {
+                // Keep the redraw pending; tick() retries after the backoff.
+                self.needs_redraw = true;
+                return;
+            }
             self.create_layer(plan.width, plan.height);
             self.needs_redraw = true;
             return;
@@ -389,7 +409,12 @@ impl LayerOverlay {
             .damage_buffer(0, 0, self.width as i32, self.height as i32);
         let _ = buffer.attach_to(layer.wl_surface());
         layer.commit();
+        if !self.mapped {
+            tracing::debug!(width = self.width, height = self.height, "overlay: mapped");
+        }
         self.mapped = true;
+        self.recreate_after = None;
+        self.closed_retry = CLOSED_RETRY_INITIAL;
         self.last_signature = plan.signature.clone();
         self.needs_redraw = false;
     }
@@ -463,6 +488,13 @@ impl OutputHandler for LayerOverlay {
         _qh: &QueueHandle<Self>,
         _output: wl_output::WlOutput,
     ) {
+        // An output returned (lid opened, monitor reconnected): a surface the
+        // compositor closed can be shown again right away.
+        if self.recreate_after.take().is_some() {
+            tracing::debug!("overlay: output added; recreating closed surface");
+            self.closed_retry = CLOSED_RETRY_INITIAL;
+            self.needs_redraw = true;
+        }
     }
 
     fn update_output(
@@ -483,18 +515,36 @@ impl OutputHandler for LayerOverlay {
 }
 
 impl LayerShellHandler for LayerOverlay {
-    fn closed(&mut self, _conn: &Connection, _qh: &QueueHandle<Self>, _layer: &LayerSurface) {
-        self.exit = true;
+    /// The compositor closes a layer surface when its output goes away (for
+    /// example KWin disabling a laptop panel when the lid closes) or when no
+    /// output can host it. That only ends this surface: destroy it and create
+    /// a new one for current or later content. Exiting the overlay thread here
+    /// left every later recording without a visible indicator.
+    fn closed(&mut self, _conn: &Connection, _qh: &QueueHandle<Self>, layer: &LayerSurface) {
+        if self.layer.as_ref() != Some(layer) {
+            return;
+        }
+        tracing::info!(
+            retry_ms = self.closed_retry.as_millis() as u64,
+            "overlay: compositor closed the layer surface; will recreate it"
+        );
+        self.destroy_layer();
+        self.recreate_after = Some(Instant::now() + self.closed_retry);
+        self.closed_retry = (self.closed_retry * 2).min(CLOSED_RETRY_MAX);
+        self.needs_redraw = true;
     }
 
     fn configure(
         &mut self,
         _conn: &Connection,
         _qh: &QueueHandle<Self>,
-        _layer: &LayerSurface,
+        layer: &LayerSurface,
         configure: LayerSurfaceConfigure,
         _serial: u32,
     ) {
+        if self.layer.as_ref() != Some(layer) {
+            return;
+        }
         let requested = self
             .pending_size
             .take()

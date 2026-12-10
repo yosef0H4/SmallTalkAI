@@ -438,6 +438,18 @@ Rust tests exercise bounded cache replacement, stale/cancelled/empty writes, and
 
 Run `node scripts/test-settings-localization.cjs` with Playwright available. Set `SETTINGS_VISUAL_REVIEW=1` to retain English/Arabic light/dark captures at 360/768/1280px, including RTL, draft language changes, dropdowns, search, and mixed identifiers. The suite also checks 200% zoom. Run `cargo run --bin overlay-e2e -- --offscreen` for isolated PNG rendering with the production Pango/Cairo font, bidi, measurement and drawing paths under `artifacts/localization/offscreen`. For an explicitly requested desktop check, run `cargo run --bin overlay-e2e` inside KDE Wayland with Spectacle to capture the production overlay's Arabic loading/ready/unloaded, multiline, mixed-direction, and recording states under `artifacts/localization/native`. These are screenshots of a real compositor surface, not browser approximations. Inspect joining, clipping, alignment, waveform order, and font fallback. Native Windows/AHK validation still requires `scripts\test-full.cmd` on Windows.
 
+### Overlay output loss
+
+Run `cargo build --bin overlay-e2e`, then `python scripts/test-linux-overlay-output-loss.py`.
+It starts a private D-Bus session and a two-output virtual KWin and drives
+`overlay-e2e --scripted`. It disables the output under the visible recording
+overlay with `kscreen-doctor`, then re-enables it, as a laptop lid close does.
+It requires the overlay thread to survive KWin's layer-shell `closed` event
+and to map the overlay again for the current recording, the next recording,
+and a later notice. Before this fix, `closed` ended the overlay thread silently.
+Dictation kept working, but no indicator appeared until the service restarted.
+The test never connects to the user's desktop.
+
 ## Isolated Wayland clipboard restoration
 
 Build `smalltalkai-linux` and the native paste helper, then run:

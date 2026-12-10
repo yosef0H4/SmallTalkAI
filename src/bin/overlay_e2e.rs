@@ -55,6 +55,11 @@ fn main() {
     let overlay = OverlayHandle::spawn().expect("spawn overlay");
     sleep(500); // let the thread connect and the layer surface settle
 
+    if std::env::args().any(|arg| arg == "--scripted") {
+        run_scripted(&overlay);
+        return;
+    }
+
     if std::env::args().any(|arg| arg == "--waveform") {
         use smalltalkai::capture::audio::visualizer_level_from_rms;
         overlay.start_recording(0, Default::default());
@@ -151,6 +156,32 @@ fn main() {
     overlay.hide();
     sleep(300);
     println!("done");
+}
+
+/// Drive the overlay from stdin, one command per line, so an isolated harness
+/// can change the compositor's outputs between steps (for example to simulate
+/// a laptop lid closing). Commands: `record`, `notice <text>`, `hide`, `quit`.
+#[cfg(target_os = "linux")]
+fn run_scripted(overlay: &OverlayHandle) {
+    use std::io::BufRead;
+    for line in std::io::stdin().lock().lines() {
+        let Ok(line) = line else { break };
+        let (command, argument) = line.trim().split_once(' ').unwrap_or((line.trim(), ""));
+        match command {
+            "record" => {
+                overlay.start_recording(0, Default::default());
+                overlay.set_level(0.6);
+            }
+            "notice" => overlay.notify_info(argument.to_owned(), Some(Duration::from_secs(30))),
+            "hide" => overlay.hide(),
+            "quit" => break,
+            "" => continue,
+            other => eprintln!("unknown scripted overlay command: {other}"),
+        }
+        println!("ack {command}");
+    }
+    overlay.hide();
+    sleep(200);
 }
 
 #[cfg(target_os = "linux")]

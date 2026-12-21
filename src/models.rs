@@ -175,13 +175,13 @@ pub fn transcription_language(
         "auto".into()
     }
 }
-const RECOMMENDED_ARABIC_MODEL: &str = "lemura-arabic-asr-lite-q8_0.gguf";
+const LEMURA_ARABIC_MODEL: &str = "lemura-arabic-asr-lite-q8_0.gguf";
 pub const ARABIC_Q8_URL: &str = "https://huggingface.co/yosef0H4/lemura-arabic-asr-lite-GGUF/resolve/main/lemura-arabic-asr-lite-q8_0.gguf";
 
 pub fn pinned_model_sha256(filename: &str) -> Option<&'static str> {
     match filename {
         ENGLISH_PARAKEET_MODEL => Some(ENGLISH_Q8_SHA256),
-        RECOMMENDED_ARABIC_MODEL => Some(ARABIC_Q8_SHA256),
+        LEMURA_ARABIC_MODEL => Some(ARABIC_Q8_SHA256),
         _ => cohere_variant(filename)
             .map(|(_, variant)| variant.3)
             .or_else(|| crispasr_model(filename).map(|model| model.sha256.as_str())),
@@ -404,9 +404,29 @@ pub fn find_by_file(file: &str) -> Option<ModelSpec> {
     catalog().into_iter().find(|model| model.file == file)
 }
 
-/// Mean word error rate (%) on 100 English LibriSpeech test-clean clips.
-/// parakeet.cpp v0.5.0, benchmarks/results, CPU with eight threads.
-pub fn benchmark_wer(file: &str) -> Option<f64> {
+/// Benchmark identifier and published word error rate as a percentage.
+pub fn benchmark_wer(file: &str) -> Option<(&'static str, f64)> {
+    // See the "WER all" column in each pinned GGUF model card:
+    // https://huggingface.co/cstr/cohere-transcribe-2.0-nano-GGUF/blob/e6ea048e799a67d0d41085ccb48d72f34a6aaecb/README.md#word-error-rate-on-a-5010-clip-benchmark
+    // https://huggingface.co/cstr/cohere-transcribe-2.0-GGUF/blob/22225efed010d41d55c7b6e188111088fab07be4/README.md#word-error-rate-on-a-5010-clip-benchmark
+    let cohere_score = match file {
+        DEFAULT_RECOMMENDED_MODEL | "cohere-transcribe-2-nano-f16.gguf" => Some(5.97),
+        "cohere-transcribe-2-nano-q5_0.gguf" => Some(5.99),
+        "cohere-transcribe-2-nano-q5_k.gguf" => Some(6.01),
+        "cohere-transcribe-2-f16.gguf"
+        | "cohere-transcribe-2-q8_0.gguf"
+        | "cohere-transcribe-2-q5_k.gguf" => Some(4.98),
+        "cohere-transcribe-2-q6_k.gguf" => Some(4.99),
+        "cohere-transcribe-2-q5_0.gguf" => Some(5.01),
+        "cohere-transcribe-2-q4_k.gguf" | "cohere-transcribe-2-q4_k-down-q5_k.gguf" => Some(5.00),
+        "cohere-transcribe-q8_0.gguf" => Some(6.58),
+        _ => None,
+    };
+    if let Some(score) = cohere_score {
+        return Some(("cohere_multilingual", score));
+    }
+
+    // parakeet.cpp v0.5.0, CPU with eight threads, 100 LibriSpeech test-clean clips.
     let (family, quant) = file.strip_suffix(".gguf")?.rsplit_once('-')?;
     let index = match quant {
         "f16" => 0,
@@ -429,7 +449,7 @@ pub fn benchmark_wer(file: &str) -> Option<f64> {
         "tdt_ctc-1.1b" => [2.554, 2.514, 2.561, 2.561, 2.524],
         _ => return None,
     };
-    Some(scores[index])
+    Some(("librispeech_clean", scores[index]))
 }
 
 fn catalog_cache_path() -> PathBuf {
@@ -518,10 +538,8 @@ pub fn catalog_for_config(config: &AppConfig) -> Vec<ModelSpec> {
     models
         .into_values()
         .map(|mut model| {
-            model.recommended = matches!(
-                model.file.as_str(),
-                DEFAULT_RECOMMENDED_MODEL | RECOMMENDED_ARABIC_MODEL
-            );
+            // Cohere covers Arabic as well, so it is the single recommendation.
+            model.recommended = model.file == DEFAULT_RECOMMENDED_MODEL;
             model
         })
         .collect()
@@ -903,7 +921,7 @@ mod tests {
             .find(|model| model.file == "lemura-arabic-asr-lite-q8_0.gguf")
             .unwrap();
         assert_eq!(model.languages, ["Arabic (ar)"]);
-        assert!(model.recommended);
+        assert!(!model.recommended);
         assert_eq!(model.download_url.as_deref(), Some(ARABIC_Q8_URL));
         assert_eq!(pinned_model_sha256(&model.file).unwrap().len(), 64);
         fs::write(temp.path().join(&model.file), b"fixture").unwrap();
@@ -912,7 +930,7 @@ mod tests {
             .find(|m| m.file == model.file)
             .unwrap();
         assert_eq!(installed.download_url, model.download_url);
-        assert!(installed.recommended);
+        assert!(!installed.recommended);
     }
     #[test]
     fn catalog_preserves_legacy_families() {
@@ -955,7 +973,25 @@ mod tests {
             .any(|value| value == "Ukrainian (uk)"));
     }
     #[test]
-    fn recommends_cohere_nano_and_lemura_q8_on_all_devices() {
+    fn catalog_wer_uses_published_scores_for_the_exact_variant() {
+        assert_eq!(
+            benchmark_wer(DEFAULT_RECOMMENDED_MODEL),
+            Some(("cohere_multilingual", 5.97))
+        );
+        assert_eq!(
+            benchmark_wer("cohere-transcribe-2-q4_k-down-q5_k.gguf"),
+            Some(("cohere_multilingual", 5.00))
+        );
+        assert_eq!(benchmark_wer("cohere-transcribe-2-nano-q4_k.gguf"), None);
+        assert_eq!(benchmark_wer("cohere-transcribe-arabic-q8_0.gguf"), None);
+        assert_eq!(
+            benchmark_wer(ENGLISH_PARAKEET_MODEL),
+            Some(("librispeech_clean", 3.610))
+        );
+    }
+
+    #[test]
+    fn recommends_only_cohere_nano_on_all_devices() {
         use crate::config::InferenceDevice;
 
         let temp = tempfile::tempdir().unwrap();
@@ -974,7 +1010,7 @@ mod tests {
                     .filter(|model| model.recommended)
                     .map(|model| model.file.as_str())
                     .collect::<Vec<_>>(),
-                [DEFAULT_RECOMMENDED_MODEL, RECOMMENDED_ARABIC_MODEL]
+                [DEFAULT_RECOMMENDED_MODEL]
             );
             let cohere_models = models
                 .iter()

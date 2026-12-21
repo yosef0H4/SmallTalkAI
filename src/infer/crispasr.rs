@@ -10,11 +10,13 @@ use crate::infer::chunks::SAMPLE_RATE;
 type Handle = *mut c_void;
 type Free = unsafe extern "C" fn(Handle);
 
+// Join components separately: LoadLibraryExW with LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR
+// rejects paths containing forward slashes.
 pub fn library_path(runtime: &Path) -> PathBuf {
     if cfg!(windows) {
-        runtime.join("bin/crispasr.dll")
+        runtime.join("bin").join("crispasr.dll")
     } else {
-        runtime.join("lib/libcrispasr.so")
+        runtime.join("lib").join("libcrispasr.so")
     }
 }
 
@@ -58,7 +60,10 @@ pub struct CrispAsr {
     segment_count: unsafe extern "C" fn(Handle) -> c_int,
     segment_text: unsafe extern "C" fn(Handle, c_int) -> *const c_char,
     free_result: Free,
-    _library: Library,
+    // Never unload: ggml-cpu uses the OpenMP runtime, whose idle pool threads
+    // crash the worker (0xC0000005) if FreeLibrary unmaps their code. The
+    // worker process exit releases the mapping.
+    _library: std::mem::ManuallyDrop<Library>,
 }
 
 impl CrispAsr {
@@ -112,16 +117,25 @@ impl CrispAsr {
             if let Some((backend, device)) = backend {
                 let set_backend = library
                     .get::<unsafe extern "C" fn(*const c_char)>(b"crispasr_set_gpu_backend")?;
+                // Windows DLLs export each symbol from its own module: the
+                // registry lives in ggml.dll and device accessors in ggml-base.dll.
                 #[cfg(windows)]
-                let ggml = Library::new(path.with_file_name("ggml.dll"))?;
+                let (ggml, ggml_base) = (
+                    Library::new(path.with_file_name("ggml.dll"))?,
+                    Library::new(path.with_file_name("ggml-base.dll"))?,
+                );
                 #[cfg(not(windows))]
-                let ggml = &library;
-                let by_name = ggml.get::<unsafe extern "C" fn(*const c_char) -> Handle>(
-                    b"ggml_backend_dev_by_name",
-                )?;
-                let description = ggml.get::<unsafe extern "C" fn(Handle) -> *const c_char>(
-                    b"ggml_backend_dev_description",
-                )?;
+                let (ggml, ggml_base) = (&library, &library);
+                let by_name = ggml
+                    .get::<unsafe extern "C" fn(*const c_char) -> Handle>(
+                        b"ggml_backend_dev_by_name",
+                    )
+                    .context("resolving ggml_backend_dev_by_name")?;
+                let description = ggml_base
+                    .get::<unsafe extern "C" fn(Handle) -> *const c_char>(
+                        b"ggml_backend_dev_description",
+                    )
+                    .context("resolving ggml_backend_dev_description")?;
                 let native = NonNull::new(by_name(device.as_ptr())).with_context(|| {
                     format!(
                         "gpu_unavailable: CrispASR cannot find {}",
@@ -142,7 +156,7 @@ impl CrispAsr {
                 segment_count,
                 segment_text,
                 free_result,
-                _library: library,
+                _library: std::mem::ManuallyDrop::new(library),
             })
         }
     }
@@ -212,5 +226,27 @@ impl CrispAsr {
 impl Drop for CrispAsr {
     fn drop(&mut self) {
         unsafe { (self.close)(self.session.as_ptr()) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_library_path_uses_only_backslashes() {
+        let path = library_path(Path::new(r"C:\SmallTalkAI\crispasr-cpu-windows"));
+        assert_eq!(
+            path.to_str().unwrap(),
+            r"C:\SmallTalkAI\crispasr-cpu-windows\bin\crispasr.dll"
+        );
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn linux_library_path_points_at_shared_object() {
+        let path = library_path(Path::new("/opt/crispasr"));
+        assert_eq!(path, Path::new("/opt/crispasr/lib/libcrispasr.so"));
     }
 }

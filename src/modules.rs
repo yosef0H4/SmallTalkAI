@@ -537,10 +537,36 @@ pub fn inventory(config: &AppConfig) -> Value {
             })
         })
         .collect::<Vec<_>>();
-    models.extend(crate::models::catalog_for_config(config).iter().map(|model| {
-        let languages=model.languages.iter().filter_map(|label|label.rsplit_once('(').map(|(_,id)|id.trim_end_matches(')').to_owned())).collect::<Vec<_>>();
-        json!({"id":model.file,"feature":"stt","engine":crate::models::model_engine(&model.file),"label":format!("{} · {}",model.family,model.quant),"languages":languages,"installed":model.installed,"recommended":model.recommended,"recommendation":model.recommended.then_some("speech_model"),"asset":null,"size_mb":model.size_mb,"benchmark_wer":crate::models::benchmark_wer(&model.file)})
-    }));
+    models.extend(
+        crate::models::catalog_for_config(config)
+            .iter()
+            .map(|model| {
+                let languages = model
+                    .languages
+                    .iter()
+                    .filter_map(|label| {
+                        label
+                            .rsplit_once('(')
+                            .map(|(_, id)| id.trim_end_matches(')').to_owned())
+                    })
+                    .collect::<Vec<_>>();
+                let benchmark = crate::models::benchmark_wer(&model.file);
+                json!({
+                    "id": model.file,
+                    "feature": "stt",
+                    "engine": crate::models::model_engine(&model.file),
+                    "label": format!("{} · {}", model.family, model.quant),
+                    "languages": languages,
+                    "installed": model.installed,
+                    "recommended": model.recommended,
+                    "recommendation": model.recommended.then_some("speech_model"),
+                    "asset": null,
+                    "size_mb": model.size_mb,
+                    "benchmark_wer": benchmark.map(|(_, wer)| wer),
+                    "benchmark_dataset": benchmark.map(|(dataset, _)| dataset),
+                })
+            }),
+    );
     json!({"runtimes":runtimes,"models":models,"vulkan_adapters":crate::infer::parakeet_native::vulkan_adapters(),"cpu_name":cpu_name()})
 }
 

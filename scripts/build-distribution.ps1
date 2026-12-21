@@ -10,6 +10,16 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $Root = Split-Path -Parent $PSScriptRoot
+function Resolve-Python {
+    # Skip the Microsoft Store "python" alias under WindowsApps; it only opens the Store.
+    foreach ($Name in @('python', 'python3', 'py')) {
+        foreach ($Command in @(Get-Command $Name -CommandType Application -All -ErrorAction SilentlyContinue)) {
+            if ($Command.Source -notmatch '\\WindowsApps\\') { return $Command.Source }
+        }
+    }
+    throw 'Python 3 was not found. Install it from python.org and add it to PATH.'
+}
+$Python = Resolve-Python
 $PackageVersionMatch = [regex]::Match((Get-Content -LiteralPath (Join-Path $Root 'Cargo.toml') -Raw), '(?m)^version\s*=\s*"([^"]+)"')
 if (-not $PackageVersionMatch.Success) { throw 'Unable to read package version from Cargo.toml' }
 $PackageVersion = $PackageVersionMatch.Groups[1].Value
@@ -111,7 +121,7 @@ foreach ($Id in $BundledRuntimeIds) {
 }
 $DawnArguments = @('--work', (Join-Path $Root 'artifacts/dawn-runtime-windows'), '--bundle', (Join-Path $BundledRuntimes 'paddle-webgpu-windows'))
 if ($DawnLibrary) { $DawnArguments += @('--library', $DawnLibrary) }
-python (Join-Path $PSScriptRoot 'build-dawn-runtime.py') @DawnArguments
+& $Python (Join-Path $PSScriptRoot 'build-dawn-runtime.py') @DawnArguments
 if ($LASTEXITCODE -ne 0) { throw 'Could not build and stage the patched Dawn runtime' }
 $SherpaDirectory = Join-Path $Runtime 'sherpa-webgpu'
 New-Item -ItemType Directory -Path $SherpaDirectory -Force | Out-Null

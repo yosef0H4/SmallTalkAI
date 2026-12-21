@@ -209,6 +209,12 @@ need("src/config.rs", "CONFIG_SCHEMA_VERSION: u32 = 10", "pub struct GeneralConf
 need("src/capture/input_language.rs", "GetForegroundWindow", "GetWindowThreadProcessId", "GetKeyboardLayout", "GetKeyboardLayoutList", "GetLocaleInfoW", "normalize_language")
 need("src/bin/smalltalkai_capture.rs", "speech_language: language.into()", "resolve_recording_model", "skipped_recording_response", "frozen_worker", "transcription_language(")
 need("src/infer/crispasr.rs", "crispasr_session_transcribe_lang")
+# Windows regressions: LoadLibraryExW rejects forward slashes, device accessors
+# live in ggml-base.dll, and unloading the OpenMP-backed CPU runtime crashes the
+# worker on exit.
+crispasr_body = need("src/infer/crispasr.rs", 'join("bin").join("crispasr.dll")', '"ggml-base.dll"', "ManuallyDrop<Library>", "windows_library_path_uses_only_backslashes")
+if '.join("bin/' in crispasr_body or '.join("lib/' in crispasr_body:
+    errors.append("src/infer/crispasr.rs must join runtime path components separately")
 need("src/infer/parakeet_native.rs", "preferred_gpu_device", "select_windows_vulkan_device", "GGML_VK_VISIBLE_DEVICES", "vulkan_devices", "_putenv_s", "gpu_unavailable: Vulkan requires an available physical GPU")
 need("src/infer/parakeet_native.rs", "storage_buffer16_bit_access", "requested_vulkan_adapter")
 need("scripts/onnxruntime-webgpu-adapters.patch", "SmallTalkAIWebGpuVisitAdaptersV1", "adapter_info.adapterType != wgpu::AdapterType::CPU")

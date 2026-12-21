@@ -4,6 +4,16 @@ param(
 )
 $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent $PSScriptRoot
+function Resolve-Python {
+    # Skip the Microsoft Store "python" alias under WindowsApps; it only opens the Store.
+    foreach ($Name in @('python', 'python3', 'py')) {
+        foreach ($Command in @(Get-Command $Name -CommandType Application -All -ErrorAction SilentlyContinue)) {
+            if ($Command.Source -notmatch '\\WindowsApps\\') { return $Command.Source }
+        }
+    }
+    throw 'Python 3 was not found. Install it from python.org and add it to PATH.'
+}
+$Python = Resolve-Python
 Set-Location $Root
 if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
     throw "Cargo was not found. Install the stable Rust toolchain first."
@@ -20,7 +30,7 @@ try {
 } finally {
     Pop-Location
 }
-python (Join-Path $Root 'scripts/verify-settings-frontend.py')
+& $Python (Join-Path $Root 'scripts/verify-settings-frontend.py')
 if ($LASTEXITCODE -ne 0) { throw "Settings frontend verification failed" }
 $ResolvedTargetDir = if ($CargoTargetDir) {
     [System.IO.Path]::GetFullPath($CargoTargetDir)

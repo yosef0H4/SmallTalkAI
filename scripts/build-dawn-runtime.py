@@ -2,6 +2,7 @@
 import argparse
 import ctypes
 import hashlib
+import json
 import os
 from pathlib import Path
 import shutil
@@ -53,16 +54,56 @@ def prepare_source(work, patch_id):
     return source
 
 
+VISUAL_STUDIO_GENERATORS = {"17": "Visual Studio 17 2022", "18": "Visual Studio 18 2026"}
+
+
+def windows_visual_studio():
+    """Return (generator, install path) for a Visual Studio with C++ tools and ATL.
+
+    Dawn's DirectX Shader Compiler includes atlbase.h, so an install without the
+    ATL component fails only after a long build. Pick one that has it up front.
+    """
+    vswhere = Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / \
+        "Microsoft Visual Studio/Installer/vswhere.exe"
+    if not vswhere.is_file():
+        raise RuntimeError("vswhere.exe was not found; install Visual Studio C++ Build Tools")
+    installs = json.loads(subprocess.check_output([
+        str(vswhere), "-all", "-products", "*", "-format", "json", "-utf8",
+        "-requires", "Microsoft.VisualStudio.Component.VC.Tools.x86.x64",
+        "Microsoft.VisualStudio.Component.VC.ATL",
+    ], text=True, encoding="utf-8"))
+    # Prefer 2022 so an existing build directory keeps its CMake generator.
+    for major in ("17", "18"):
+        for install in installs:
+            if install.get("installationVersion", "").split(".")[0] == major:
+                return VISUAL_STUDIO_GENERATORS[major], install["installationPath"]
+    raise RuntimeError(
+        "Building Dawn needs Visual Studio 2022 or 2026 with the C++ ATL component. Add it with:\n"
+        '  "%ProgramFiles(x86)%\\Microsoft Visual Studio\\Installer\\setup.exe" modify '
+        '--installPath "<Visual Studio path>" --add Microsoft.VisualStudio.Component.VC.ATL --passive\n'
+        "or pass --library with an already built, patched onnxruntime.dll.")
+
+
 def build_runtime(work, jobs):
     patch_id = digest(PATCH)[:16]
     source = prepare_source(work, patch_id)
-    build = work / f"build-{patch_id}"
     windows = os.name == "nt"
-    generator = "Visual Studio 17 2022" if windows else "Ninja"
+    generator, instance = windows_visual_studio() if windows else ("Ninja", None)
+    # A CMake build tree cannot switch generators, so keep one tree per generator.
+    suffix = "" if generator in ("Ninja", VISUAL_STUDIO_GENERATORS["17"]) else "-vs18"
+    build = work / f"build-{patch_id}{suffix}"
     backend = "D3D12" if windows else "VULKAN"
     cmake_defines = ["onnxruntime_BUILD_UNIT_TESTS=OFF", "CMAKE_INTERPROCEDURAL_OPTIMIZATION=OFF",
                      f"onnxruntime_ENABLE_DAWN_BACKEND_{backend}=ON"]
+    environment = dict(os.environ)
     if windows:
+        cmake_defines.append(f"CMAKE_GENERATOR_INSTANCE={Path(instance).as_posix()}")
+        # Dawn shallow-clones DirectXShaderCompiler deep inside the build tree. Without
+        # long paths Git silently skips files past MAX_PATH and configure fails later.
+        count = int(environment.get("GIT_CONFIG_COUNT", "0"))
+        environment.update({"GIT_CONFIG_COUNT": str(count + 1),
+                            f"GIT_CONFIG_KEY_{count}": "core.longpaths",
+                            f"GIT_CONFIG_VALUE_{count}": "true"})
         # Strawberry Perl's patch on Windows CI rejects part of ORT's ONNX patch.
         git_core = Path(subprocess.check_output(["git", "--exec-path"], text=True).strip())
         patch = git_core.parents[2] / "usr/bin/patch.exe"
@@ -75,7 +116,7 @@ def build_runtime(work, jobs):
         "--parallel", str(jobs), "--target", "onnxruntime", "--build_shared_lib",
         "--use_webgpu", "--skip_tests", "--skip_submodule_sync",
         "--cmake_extra_defines", *cmake_defines,
-    ], cwd=source, check=True)
+    ], cwd=source, env=environment, check=True)
     release = build / "Release"
     return release / "Release/onnxruntime.dll" if windows else release / "libonnxruntime.so.1"
 

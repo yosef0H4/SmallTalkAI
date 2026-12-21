@@ -75,6 +75,10 @@
     const missing = Number(score(a) == null) - Number(score(b) == null);
     if (missing) return missing;
     const { key, descending } = sorting;
+    if (key === 'wer' || key === 'efficiency') {
+      const dataset = (a.benchmark_dataset ?? '').localeCompare(b.benchmark_dataset ?? '');
+      if (dataset) return dataset;
+    }
     const name = a.label.localeCompare(b.label);
     const delta = key === 'name' ? name : key === 'size'
       ? modelBytes(a) - modelBytes(b)
@@ -287,7 +291,9 @@
         </div>
         {#if row.kind === 'model'}
           <bdi class="model-metric" dir="ltr">{bytes ? Math.ceil(bytes / 1024 / 1024) + ' MB' : '—'}</bdi>
-          <bdi class="model-metric" dir="auto">{score(row)?.toFixed(2).concat('%') ?? t('module.score_unknown')}</bdi>
+          <bdi class="model-metric" dir="auto"
+            title={row.benchmark_dataset ? t(`module.benchmark_${row.benchmark_dataset}`) : undefined}
+          >{score(row)?.toFixed(2).concat('%') ?? t('module.score_unknown')}</bdi>
           {#if showEfficiency}
             <bdi class="model-metric" dir="ltr">{efficiency(row)?.toFixed(2) ?? '—'}</bdi>
           {/if}

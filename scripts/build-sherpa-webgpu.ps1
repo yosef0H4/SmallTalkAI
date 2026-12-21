@@ -5,7 +5,31 @@ $ErrorActionPreference = 'Stop'
 
 # Build only the Sherpa C API. The installed OCR/TTS runtime supplies ONNX Runtime.
 $revision = '11afbd009a7f8c08f4bcf2fc1b265d0df4670fbf'
-if (-not (Test-Path -LiteralPath (Join-Path $SourceDir '.git'))) {
+# A temp-directory cleanup can leave a checkout with missing Git or source files.
+$SourceDir = [IO.Path]::GetFullPath($SourceDir)
+if (Test-Path -LiteralPath $SourceDir) {
+    $cachedHead = git -C $SourceDir rev-parse --verify 'HEAD^{commit}' 2>$null
+    $validCache = (Test-Path -LiteralPath (Join-Path $SourceDir '.git')) -and
+        ($LASTEXITCODE -eq 0) -and ($cachedHead -eq $revision)
+    if ($validCache) {
+        git -C $SourceDir diff --no-ext-diff --diff-filter=D --quiet HEAD -- 2>$null
+        $validCache = $LASTEXITCODE -eq 0
+    }
+    if (-not $validCache) {
+        if ($PSBoundParameters.ContainsKey('SourceDir')) {
+            throw "Sherpa-ONNX source at $SourceDir is incomplete or does not match $revision"
+        }
+        $cache = Get-Item -LiteralPath $SourceDir
+        $defaultCache = Join-Path (Resolve-Path -LiteralPath $env:TEMP).Path 'smalltalkai-sherpa-webgpu-1.13.8'
+        if ($cache.FullName -ne $defaultCache -or ($cache.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw "Unable to replace the Sherpa-ONNX cache safely at $SourceDir"
+        }
+        $backup = "$SourceDir.broken-$([guid]::NewGuid().ToString('N'))"
+        Write-Warning "Moving incomplete Sherpa-ONNX cache to $backup"
+        Move-Item -LiteralPath $cache.FullName -Destination $backup
+    }
+}
+if (-not (Test-Path -LiteralPath $SourceDir)) {
     git clone --quiet --depth 1 --branch v1.13.8 https://github.com/k2-fsa/sherpa-onnx.git $SourceDir
     if ($LASTEXITCODE -ne 0) { throw 'Could not fetch Sherpa-ONNX' }
 }

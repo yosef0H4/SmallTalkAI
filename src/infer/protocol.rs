@@ -22,6 +22,8 @@ pub enum MessageType {
     ModelLoaded = 12,
     WarmUpAck = 13,
     TranscribePcmOneShot = 14,
+    SetLanguage = 15,
+    SetLanguageAck = 16,
 }
 
 impl TryFrom<u16> for MessageType {
@@ -42,6 +44,8 @@ impl TryFrom<u16> for MessageType {
             12 => Ok(Self::ModelLoaded),
             13 => Ok(Self::WarmUpAck),
             14 => Ok(Self::TranscribePcmOneShot),
+            15 => Ok(Self::SetLanguage),
+            16 => Ok(Self::SetLanguageAck),
             _ => bail!("unknown inference message type {value}"),
         }
     }

@@ -8,6 +8,8 @@ async function main() {
   config.speech.inference_device = "gpu";
   config.speech.runtime_dir = "/assets/parakeet-vulkan";
   fixture.setConfig(config);
+  fixture.installFixture("parakeet-vulkan");
+  fixture.installFixture("sherpa-cpu");
   await new Promise(resolve => fixture.server.listen(0, "127.0.0.1", resolve));
 
   const browser = await chromium.launch({ headless: true });
@@ -44,58 +46,53 @@ async function main() {
     await page.locator("[data-page=models]").click();
     await page.locator('[data-catalog-feature="stt"]').click();
 
-    const card = page.locator('[data-setting-path="stt.single.vulkan_adapter"] [role=combobox]');
-    await card.waitFor();
-    assert.equal(await card.inputValue(), dedicated.name);
-    const cards = page.locator('[data-combo-list="stt.single.vulkan_adapter"]');
+    const device = feature => page.locator(`[data-setting-path="${feature}.single.device"] [role=combobox]`);
+    const list = feature => page.locator(`[data-combo-list="${feature}.single.device"]`);
+    const waitForValue = (feature, expected) => page.waitForFunction(
+      ({ selector, value }) => document.querySelector(selector)?.value === value,
+      { selector: `[data-setting-path="${feature}.single.device"] [role=combobox]`, value: expected },
+    );
+    const card = device("stt");
+    await waitForValue("stt", `${dedicated.name} · Vulkan`);
     await card.click();
-    assert.equal(await cards.getByRole("option").count(), 1);
+    assert.equal(await list("stt").getByRole("option").count(), 2, "one card and the CPU");
     await card.press("Escape");
     adapters.push(integrated);
-    await page.locator('[data-setting-path="stt.single.runtime"]').getByRole("button", { name: /refresh/i }).click();
-    await card.waitFor();
-    assert.equal(await card.inputValue(), dedicated.name);
+    await page.locator('[data-setting-path="stt.single.device"]').getByRole("button", { name: /refresh/i }).click();
+    await page.waitForResponse(response => response.url().endsWith("/api/modules"));
+    assert.equal(await card.inputValue(), `${dedicated.name} · Vulkan`);
     await card.click();
-    assert.equal(await cards.getByRole("option").count(), 2);
-    await cards.getByRole("option", { name: integrated.name }).click();
-    assert.equal(await card.inputValue(), integrated.name);
+    await list("stt").getByRole("option", { name: integrated.name }).click();
+    assert.equal(await card.inputValue(), `${integrated.name} · Vulkan`);
 
     await page.locator('[data-catalog-feature="tts"]').click();
     await fixture.setChoice(page.locator("#tts-mode"), "single_model");
-    const voiceRuntime = page.locator('[data-setting-path="tts.single.runtime"] [role=combobox]');
-    assert.equal(dawnRequests, 0);
-    await fixture.setChoice(voiceRuntime, "sherpa-webgpu");
-    await page.getByText(/card names come from the graphics driver/i).waitFor();
-    const webgpuSelector = '[data-setting-path="tts.single.webgpu_adapter"] [role=combobox]';
-    const webgpu = page.locator(webgpuSelector);
-    const waitForWebGpuValue = value => page.waitForFunction(
-      ({ selector, expected }) => document.querySelector(selector)?.value === expected,
-      { selector: webgpuSelector, expected: value },
-    );
-    await waitForWebGpuValue(nvidiaName);
+    assert.equal(dawnRequests, 0, "cards are scanned only when needed");
+    const voice = device("tts");
+    await voice.click();
+    await list("tts").getByRole("option", { name: nvidiaName }).waitFor();
     assert.equal(dawnRequests, 1);
-    assert.equal(await webgpu.inputValue(), nvidiaName);
-    await webgpu.click();
-    const webgpuCards = page.locator('[data-combo-list="tts.single.webgpu_adapter"]');
-    assert.equal(await webgpuCards.getByRole("option").count(), 4);
-    assert.equal(await webgpuCards.getByRole("option", { name: integrated.name }).count(), 1);
-    assert.equal(await webgpuCards.getByRole("option", { name: intelName }).count(), 1);
-    await webgpuCards.getByRole("option", { name: "Adapter 3" }).click();
-    assert.equal(await webgpu.inputValue(), "Adapter 3");
+    assert.equal(await list("tts").getByRole("option").count(), 5);
+    for (const name of [integrated.name, intelName]) {
+      assert.equal(await list("tts").getByRole("option", { name }).count(), 1);
+    }
+    await list("tts").getByRole("option", { name: "Adapter 3" }).click();
+    await waitForValue("tts", "Adapter 3 · Dawn");
     await page.locator('[data-catalog-feature="stt"]').click();
     await page.locator('[data-catalog-feature="tts"]').click();
-    await webgpu.waitFor();
-    assert.equal(dawnRequests, 1);
+    await voice.waitFor();
+    assert.equal(dawnRequests, 1, "the scan is cached");
     await Promise.all([
       page.waitForResponse(response => response.url().endsWith("/api/webgpu-adapters")),
-      page.getByRole("button", { name: "Scan Dawn adapters" }).click(),
+      page.locator('[data-setting-path="tts.single.device"]').getByRole("button", { name: /refresh/i }).click(),
     ]);
     assert.equal(dawnRequests, 2);
-    await waitForWebGpuValue("Adapter 3");
-    await webgpu.click();
-    await webgpuCards.getByRole("option", { name: `${nvidiaName} · Adapter 1` }).waitFor();
-    await webgpuCards.getByRole("option", { name: `${nvidiaName} · Adapter 8` }).waitFor();
-    console.log("PASS single- and multi-GPU Vulkan picker, automatic Dawn scan, cached reopening, and manual refresh");
+    await waitForValue("tts", "Adapter 3 · Dawn");
+    await voice.click();
+    for (const index of [1, 8]) {
+      await list("tts").getByRole("option", { name: `${nvidiaName} · Adapter ${index} · Dawn` }).waitFor();
+    }
+    console.log("PASS single- and multi-GPU device picker, on-demand Dawn scan, cached reopening, and manual refresh");
   } finally {
     await browser.close();
     await new Promise(resolve => fixture.server.close(resolve));

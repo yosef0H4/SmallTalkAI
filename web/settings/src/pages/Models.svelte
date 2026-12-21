@@ -14,7 +14,7 @@
   import Help from '../components/Help.svelte';
   import { api } from '../lib/api';
   import { t, languageName } from '../lib/i18n';
-  import { runtimeHardware, runtimeLabel, recommendationLabel } from '../lib/module-labels';
+  import { backendName, runtimeHardware, recommendationLabel } from '../lib/module-labels';
   import Icon from '../components/Icon.svelte';
   import IconButton from '../components/IconButton.svelte';
 
@@ -116,7 +116,9 @@
         .map(runtime => ({ ...runtime, kind: 'runtime' as const, languages: [] as string[] }))
       : modules.models.map(model => ({ ...model, kind: 'model' as const }));
     return rows.filter(row => row.feature === feature
-      && (selectedEngine === 'all' || row.engine === selectedEngine)
+      && (selectedEngine === 'all' || (row.kind === 'runtime' && row.id === row.action_asset
+        ? modules.runtimes.some(runtime => runtime.feature === feature && runtime.engine === selectedEngine && runtime.action_asset === row.id)
+        : row.engine === selectedEngine))
       && (!filter.installed || runtimeInstalled(row))
       && (!filter.query.trim() || matchesCatalogSearch(filter.query, row,
         moduleSearchText(row, modules.models, modules.runtimes, modules.assets?.assets))))
@@ -266,7 +268,7 @@
       {@const job = actionId ? jobs.find(job => (job.job_id || job.id) === actionId) : ui.downloads[row.id]}
       {@const phase = job?.phase || (job ? 'downloading' : '')}
       {@const busy = activePhases.includes(phase)}
-      {@const title = row.kind === 'runtime' ? runtimeLabel(row) : row.label}
+      {@const title = row.kind === 'runtime' ? backendName(row.backend) : row.label}
       {@const bytes = row.kind === 'model' ? modelBytes(row) : row.bundled || installed ? 0 : size(row.id, actionId)}
       <article class="model-result" data-model-id={row.id}>
         <div class="model-copy">

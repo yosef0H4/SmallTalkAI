@@ -25,6 +25,7 @@ fn worker_config(model_name: &str, idle: Duration, grace: Duration) -> WorkerCon
         inference_device: InferenceDevice::Cpu,
         vulkan_adapter: None,
         speech_language: "en".into(),
+        transcription_language: "auto".into(),
         idle_timeout: idle,
         shutdown_grace: grace,
     }
@@ -321,6 +322,27 @@ fn language_switch_reuses_worker_when_model_path_is_unchanged() {
     worker.replace_config(second).unwrap();
     assert_eq!(worker.worker_pid(), Some(first_pid));
     worker.transcribe_pcm(2, &[2]).unwrap();
+    assert_eq!(worker.worker_pid(), Some(first_pid));
+    worker.shutdown_now().unwrap();
+}
+
+#[test]
+fn transcription_language_change_reuses_worker() {
+    let first = worker_config(
+        "echo-language.gguf",
+        Duration::from_secs(10),
+        Duration::from_millis(300),
+    );
+    let mut worker = WorkerSupervisor::new(first.clone());
+    assert_eq!(worker.transcribe_pcm(1, &[1]).unwrap(), "auto");
+    let first_pid = worker.worker_pid().unwrap();
+    let mut second = first;
+    second.transcription_language = "ar".into();
+    // Saving Settings keeps the warm worker; the next recording applies it.
+    worker.update_runtime_config(second.clone()).unwrap();
+    assert_eq!(worker.worker_pid(), Some(first_pid));
+    worker.replace_config(second).unwrap();
+    assert_eq!(worker.transcribe_pcm(2, &[2]).unwrap(), "ar");
     assert_eq!(worker.worker_pid(), Some(first_pid));
     worker.shutdown_now().unwrap();
 }

@@ -32,7 +32,8 @@
     if (!directory) return null;
     const runtime = modules.runtimes.find(runtime => runtime.feature === "stt"
       && runtime.directory !== null && normalizeDirectory(runtime.directory) === directory);
-    return runtime?.id ?? directory.split("/").pop() ?? null;
+    const folder = directory.split("/").pop();
+    return runtime?.id ?? modules.runtimes.find(runtime => runtime.asset === folder)?.id ?? folder ?? null;
   });
   const singleBinding = $derived(binding(""));
   const singleSpeech = $derived(single && feature === "tts");
@@ -55,6 +56,7 @@
         model: language ? speech?.language_models[language] || null : speech?.single_model_filename || null,
         device: (language ? speech?.language_devices?.[language] : undefined) ?? speech?.inference_device ?? "auto",
         vulkan_adapter: speech?.vulkan_adapter,
+        transcription_language: speech?.transcription_language,
       };
     }
     const choices = selection();
@@ -81,6 +83,7 @@
         set("speech.runtime_dir", modules.runtimes.find(runtime => runtime.feature === "stt" && runtime.id === value.runtime)?.directory ?? "");
       }
       set("speech.inference_device", value.device);
+      set("speech.transcription_language", value.transcription_language ?? "auto");
       return;
     }
     const remote = { ...speech.remote_languages };
@@ -185,6 +188,12 @@
     <RouteAssignment {feature} language="" path={`${feature}.single`} binding={singleBinding} {defaultRemote} {defaultFallback} {processing}
       onchange={value => update(value, "")} />
   {:else if !single && !(feature === "ocr" && defaultRemote)}
+    {#if feature === "stt" && mode === "follow_keyboard"}
+      <Combo label="stt.fallback" path="stt.fallback_language"
+        value={ui.config?.speech.fallback_language ?? ""}
+        items={["", ...languages].map(value => ({value,label:value ? languageName(value) : "ui.none.6eef66"}))}
+        onselect={value => set("speech.fallback_language", value || null)} />
+    {/if}
     {@render languageCards()}
   {/if}
 

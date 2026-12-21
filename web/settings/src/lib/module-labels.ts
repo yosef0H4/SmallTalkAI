@@ -8,9 +8,10 @@ const runtimeNames: Readonly<Record<string, string>> = {
   cpu: 'CPU',
 };
 
-export function runtimeLabel(runtime: Pick<Runtime, 'backend' | 'label'>): string {
-  return runtimeNames[runtime.backend] ?? runtime.label;
+export function backendName(backend: string): string {
+  return runtimeNames[backend] ?? backend;
 }
+
 
 export function runtimeHardware(runtime: Pick<Runtime, 'backend'>): string {
   return Object.hasOwn(runtimeNames, runtime.backend) ? t(`module.runtime.${runtime.backend}`) : '';

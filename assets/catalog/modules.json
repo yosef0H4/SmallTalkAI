@@ -1,6 +1,39 @@
 {
   "runtimes": [
     {
+      "id": "crispasr-cpu",
+      "feature": "stt",
+      "engine": "crispasr",
+      "backend": "cpu",
+      "label": "CrispASR · CPU",
+      "asset": "crispasr-cpu",
+      "platform_assets": {
+        "windows": "crispasr-cpu-windows"
+      }
+    },
+    {
+      "id": "crispasr-vulkan",
+      "feature": "stt",
+      "engine": "crispasr",
+      "backend": "vulkan",
+      "label": "CrispASR · Vulkan",
+      "asset": "crispasr-vulkan",
+      "platform_assets": {
+        "windows": "crispasr-vulkan-windows"
+      }
+    },
+    {
+      "id": "crispasr-cuda",
+      "feature": "stt",
+      "engine": "crispasr",
+      "backend": "cuda",
+      "label": "CrispASR · CUDA",
+      "asset": "crispasr-cuda",
+      "platform_assets": {
+        "windows": "crispasr-cuda-windows"
+      }
+    },
+    {
       "id": "parakeet-vulkan",
       "feature": "stt",
       "engine": "parakeet",

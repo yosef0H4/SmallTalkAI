@@ -1,4 +1,5 @@
 {
+  "notice.dictationLanguageFallback": "الإملاء غير متاح باللغة {requested}. تُستخدم اللغة {fallback}.",
   "settings.close_unsaved_warning": "لديك تغييرات غير محفوظة. ستفقدها إذا أغلقت الإعدادات دون حفظها.",
   "settings.keep_editing": "متابعة التحرير",
   "settings.discard_and_close": "تجاهل التغييرات والإغلاق",

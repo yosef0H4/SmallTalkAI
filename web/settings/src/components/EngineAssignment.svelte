@@ -3,96 +3,89 @@
  import {localVoiceOptions,matchesSupertonicVoice} from '../lib/voices';
  import ModelTest from './ModelTest.svelte';
  import {moduleSearchText} from '../lib/search';
- import {runtimeHardware, runtimeLabel} from '../lib/module-labels';
+ import {cardName,currentDevice,deviceLabel,deviceOptions,matchDevice,processorLabel} from '../lib/devices';
  import IconButton from './IconButton.svelte';
  import Help from './Help.svelte';
  import RangeInput from './RangeInput.svelte';
  import {dawnAdapters,loadDawnAdapters,modules,refreshModules,type Feature,type Binding} from '../lib/modules.svelte';
- import {t} from '../lib/i18n';
+ import {languageName,t} from '../lib/i18n';
  import {notice} from '../lib/state.svelte';
  let {feature,binding,language='',path,onchange}:{feature:Feature;binding:Binding;language?:string;path:string;onchange:(binding:Binding)=>void}=$props();
- const defaultRuntime=$derived(modules.runtimes.find(r=>r.feature===feature&&r.default));
- const runtimeId=$derived(binding.runtime||defaultRuntime?.id||'');
- const runtime=$derived(modules.runtimes.find(r=>r.id===runtimeId));
+ const defaultRuntime = $derived(modules.runtimes.find(r => r.feature === feature && r.default));
  const installedRuntimes = $derived(modules.runtimes.filter(r => r.feature === feature && r.installed));
- const cpuRuntime = $derived(installedRuntimes.find(r => r.backend === 'cpu') ??
-   (feature === 'stt' ? installedRuntimes.find(r => r.backend === 'vulkan') ??
-     installedRuntimes.find(r => r.backend === 'cuda') : undefined));
- const isCpu = $derived(runtime?.backend === 'cpu' || binding.device === 'cpu' ||
-   (feature === 'ocr' && !!runtime && binding.device === 'auto'));
- const selectedRuntime = $derived(isCpu ? 'cpu' : runtimeId);
- const selectedLabel = $derived(isCpu ? 'module.processor' : undefined);
- const showVulkanDevice = $derived(runtime?.backend === 'vulkan' && !isCpu);
- const gpuDevices = $derived(modules.vulkanAdapters.map(adapter => ({
-   value: adapter.id,
-   label: adapter.name,
-   meta: t(adapter.kind === 1 ? 'module.gpu_dedicated' : 'module.gpu_integrated'),
- })));
- const selectedVulkanDevice = $derived(binding.vulkan_adapter ?? gpuDevices[0]?.value ?? '');
- const showDawnDevices = $derived(runtime?.backend === 'webgpu' && !isCpu);
- const webgpuDevices = $derived(dawnAdapters.items.filter(adapter => adapter.available).map(adapter => ({
-   value: String(adapter.index),
-   label: adapter.name && !dawnAdapters.items.some(other => other.available && other.index !== adapter.index && other.name === adapter.name)
-     ? adapter.name : `${adapter.name ? `${adapter.name} · ` : ''}${t('module.gpu_adapter_number')} ${adapter.index}`,
-   meta: adapter.kind === 1 ? t('module.gpu_dedicated') : adapter.kind === 2 ? t('module.gpu_integrated') : undefined,
- })));
- const webgpuDevice = $derived(binding.webgpu_adapter == null ? webgpuDevices[0]?.value ?? '' : String(binding.webgpu_adapter));
- const dawnStatusLabel = $derived(dawnAdapters.status === 'ready' ? 'module.gpu_scan_unavailable'
-   : dawnAdapters.status === 'failed' ? 'module.gpu_scan_failed' : 'module.gpu_scan_loading');
- $effect(() => { if (showDawnDevices) void loadDawnAdapters(); });
- const scanDawn = () => loadDawnAdapters(true);
- const runtimes = $derived([
-   ...(defaultRuntime ? [] : [{ value: '', label: 'None' }]),
-   ...(cpuRuntime ? [{ value: 'cpu', label: 'module.processor', meta: runtimeHardware({ backend: 'cpu' }) }] : []),
-   ...installedRuntimes.filter(r => r.backend !== 'cpu')
-     .sort((a, b) => Number(!!b.recommended) - Number(!!a.recommended) || a.label.localeCompare(b.label))
-     .map(r => ({
-       value: r.id,
-       label: runtimeLabel(r),
-       meta: r.backend === 'vulkan' || r.backend === 'webgpu' ? t('module.runtime.compatible_gpu')
-         : runtimeHardware(r) + (feature === 'tts' && r.backend === 'cuda' ? ' ' + t('module.runtime.cuda_tradeoff') : ''),
-       search: moduleSearchText(r, modules.models, modules.runtimes, modules.assets?.assets, false),
-     })),
+ const runtime = $derived(modules.runtimes.find(r => r.id === (binding.runtime || defaultRuntime?.id)));
+ const selectedModel = $derived(modules.models.find(m => m.feature === feature && m.id === binding.model));
+ const devices = $derived(deviceOptions(feature, selectedModel?.engine));
+ const device = $derived(currentDevice(feature, binding, runtime));
+ const selectedDevice = $derived(matchDevice(feature, devices, device));
+ const scans = $derived(feature !== 'stt' && installedRuntimes.some(r => r.backend === 'webgpu'));
+ const deviceName = $derived.by(() => {
+   if (!runtime) return device ? undefined : 'None';
+   if (device === 'cpu') return processorLabel();
+   if (!runtime.installed) return undefined;
+   if (device === 'cuda' && selectedModel && selectedModel.engine !== runtime.engine) return selectedDevice?.label;
+   const name = cardName(feature, device) ?? (device === 'cuda' ? selectedDevice?.name ?? 'NVIDIA' : undefined);
+   if (name) return deviceLabel(name, runtime);
+   if (runtime.backend !== 'webgpu') return 'module.gpu_scan_unavailable';
+   return dawnAdapters.status === 'ready' ? 'module.gpu_scan_unavailable'
+     : dawnAdapters.status === 'failed' ? 'module.gpu_scan_failed' : 'module.gpu_scan_loading';
+ });
+ $effect(() => { if (runtime?.backend === 'webgpu' && device !== 'cpu') void loadDawnAdapters(); });
+ const models = $derived([
+   { value: '', label: 'None' },
+   ...modules.models.filter(m => m.feature === feature && m.installed
+     && installedRuntimes.some(r => r.engine === m.engine)
+     && (!language || !m.languages.length || m.languages.includes(language)))
+     .sort((a, b) => Number(b.recommended) - Number(a.recommended) || a.label.localeCompare(b.label))
+     .map(m => ({ value: m.id, label: m.label, search: moduleSearchText(m, modules.models, modules.runtimes, modules.assets?.assets, false) })),
  ]);
- const models=$derived([{value:'',label:'None'},...modules.models.filter(m=>m.feature===feature&&m.installed&&modules.runtimes.some(r=>r.feature===feature&&r.installed&&r.engine===m.engine)&&(!runtimeId||(runtime?.installed&&m.engine===runtime.engine))&&(!language||!m.languages.length||m.languages.includes(language))).sort((a,b)=>Number(b.recommended)-Number(a.recommended)||a.label.localeCompare(b.label)).map(m=>({value:m.id,label:m.label,search:moduleSearchText(m,modules.models,modules.runtimes,modules.assets?.assets,false)}))]);
- async function refresh(){try{await refreshModules();}catch(error){notice(t('ui.operation_failed.c4e6ed'),'error',String(error));}}
- function changeRuntime(value: string) {
-   const nextRuntime = value === 'cpu' ? cpuRuntime : installedRuntimes.find(r => r.id === value);
-   const model = modules.models.find(m => m.id === binding.model);
-   const clear = !!(nextRuntime && model && nextRuntime.engine !== model.engine);
+ async function refresh() {
+   try { await Promise.all([refreshModules(), scans && loadDawnAdapters(true)]); }
+   catch (error) { notice(t('ui.operation_failed.c4e6ed'), 'error', String(error)); }
+ }
+ function changeDevice(value: string) {
+   const option = devices.find(entry => entry.value === value);
+   if (option) onchange({ ...binding, ...option.binding });
+ }
+ function changeModel(value: string) {
+   const model = modules.models.find(m => m.feature === feature && m.id === value);
+   // Models from another engine keep the device and get that engine's runtime.
+   const options = model && model.engine !== runtime?.engine ? deviceOptions(feature, model.engine) : [];
+   const target = matchDevice(feature, options, device) ?? options.find(o => o.value === 'cpu') ?? options[0];
+   const same = value === binding.model;
    onchange({
-     ...binding,
-     runtime: nextRuntime?.id ?? null,
-     device: value === 'cpu' ? 'cpu' : nextRuntime ? 'gpu' : 'auto',
-     model: clear ? null : binding.model,
-     voice: clear ? null : binding.voice,
-     steps: clear ? null : binding.steps,
-     lowercase: clear ? false : binding.lowercase,
+     ...binding, ...target?.binding, model: value || null,
+     voice: same ? binding.voice : null, steps: same ? binding.steps : null, lowercase: same ? binding.lowercase : false,
    });
  }
+ const spokenLanguages = $derived.by(() => {
+   const model = selectedModel;
+   if (feature !== 'stt' || language || model?.engine !== 'crispasr') return [];
+   return [
+     { value: 'auto', label: 'module.spoken_language.auto' },
+     ...model.languages.map(code => ({ value: code, label: languageName(code), search: code }))
+       .sort((a, b) => a.label.localeCompare(b.label)),
+   ];
+ });
  const voices=$derived(localVoiceOptions(binding.model));
 </script>
 <div class="engine-assignment" data-module={feature} data-language={language||'single'}>
- <Combo label="module.runtime" path={`${path}.runtime`} value={selectedRuntime} {selectedLabel} items={runtimes} unavailable onselect={changeRuntime}>
+ <Combo label="module.device" path={`${path}.device`} value={selectedDevice?.value ?? device} selectedLabel={deviceName}
+   items={devices} help="module.device.help" unavailable onopen={() => { if (scans) void loadDawnAdapters(); }} onselect={changeDevice}>
  {#snippet extra()}<IconButton icon="refresh" label="module.refresh" onclick={refresh}/>{/snippet}
  </Combo>
- {#if showVulkanDevice}
-   <Combo label="module.gpu_device" path={`${path}.vulkan_adapter`} value={selectedVulkanDevice}
-     items={gpuDevices} selectedLabel={gpuDevices.length ? undefined : 'module.gpu_scan_unavailable'}
-     disabled={!gpuDevices.length} selectOnly unavailable onselect={(id) => onchange({...binding, vulkan_adapter: id})} />
- {/if}
- {#if showDawnDevices}
-   <Combo label="module.gpu_device" path={`${path}.webgpu_adapter`} value={webgpuDevice}
-     items={webgpuDevices} selectedLabel={webgpuDevices.length ? undefined : dawnStatusLabel}
-     disabled={!webgpuDevices.length} selectOnly unavailable onselect={(index) => onchange({...binding, webgpu_adapter: Number(index)})}>
-     {#snippet extra()}<IconButton icon="refresh" label="module.gpu_scan" disabled={dawnAdapters.status === 'loading'} onclick={scanDawn}/>{/snippet}
-   </Combo>
-   <p class="inline-status">{t('module.gpu_scan_warning')}</p>
+ {#if scans && (dawnAdapters.status === 'loading' || dawnAdapters.status === 'failed')}
+   <p class="inline-status">{t(dawnAdapters.status === 'loading' ? 'module.gpu_scan_loading' : 'module.gpu_scan_failed')}</p>
  {/if}
  {#if !installedRuntimes.length}<p class="inline-status">{t('module.install_runtime_first')}</p>{/if}
- <Combo label="ui.model.68c2cc" path={`${path}.model`} value={binding.model||''} items={models} unavailable onselect={(value)=>onchange({...binding,model:value||null,voice:value===binding.model?binding.voice:null,steps:value===binding.model?binding.steps:null,lowercase:value===binding.model?binding.lowercase:false,currency_words:binding.currency_words,clean_text:binding.clean_text})}>
+ <Combo label="ui.model.68c2cc" path={`${path}.model`} value={binding.model||''} items={models} unavailable onselect={changeModel}>
  {#snippet extra()}<IconButton icon="refresh" label="module.refresh" onclick={refresh}/>{/snippet}
  </Combo>
+ {#if spokenLanguages.length}
+   <Combo label="module.spoken_language" path={`${path}.transcription_language`} value={binding.transcription_language ?? 'auto'}
+     items={spokenLanguages} help="module.spoken_language.help"
+     onselect={(code) => onchange({...binding, transcription_language: code})} />
+ {/if}
  {#if feature==='tts' && (binding.model==='kokoro'||binding.model==='supertonic3')}
  <Combo label="reading.voice" path={`${path}.voice`} value={binding.voice||(binding.model==='kokoro'?'af_heart':'sid:0')} items={voices} searchMatcher={binding.model==='supertonic3'?matchesSupertonicVoice:undefined} onselect={(value)=>onchange({...binding,voice:value})}/>
  {#if binding.model==='kokoro'}

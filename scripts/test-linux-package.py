@@ -28,7 +28,8 @@ def main():
         result = subprocess.run(['ldd', str(executable)], capture_output=True, text=True, check=True)
         assert 'not found' not in result.stdout, result.stdout
     bundled = root / 'bundled-runtimes'
-    assert {path.name for path in bundled.iterdir()} == {'parakeet-vulkan', 'sherpa-cpu', 'paddle-webgpu-linux'}
+    assert {path.name for path in bundled.iterdir()} == {
+        'parakeet-vulkan', 'crispasr-cpu', 'crispasr-vulkan', 'sherpa-cpu', 'paddle-webgpu-linux'}
     assert all((path / '.verified').is_file() for path in bundled.iterdir())
     assert not list(bundled.rglob('*.gguf')) and not list(bundled.rglob('*.onnx'))
     adapter = root / 'sherpa-webgpu' / 'libsherpa-onnx-c-api.so'

@@ -1,0 +1,274 @@
+[
+  {
+    "file": "ggml-tiny-q5_1.bin",
+    "family": "Whisper Tiny",
+    "quant": "q5_1",
+    "size_mb": 32,
+    "languages": ["Afrikaans (af)", "Albanian (sq)", "Amharic (am)", "Arabic (ar)", "Armenian (hy)", "Assamese (as)", "Azerbaijani (az)", "Bashkir (ba)", "Basque (eu)", "Belarusian (be)", "Bengali (bn)", "Bosnian (bs)", "Breton (br)", "Bulgarian (bg)", "Cantonese (yue)", "Catalan (ca)", "Chinese (zh)", "Croatian (hr)", "Czech (cs)", "Danish (da)", "Dutch (nl)", "English (en)", "Estonian (et)", "Faroese (fo)", "Finnish (fi)", "French (fr)", "Galician (gl)", "Georgian (ka)", "German (de)", "Greek (el)", "Gujarati (gu)", "Haitian Creole (ht)", "Hausa (ha)", "Hawaiian (haw)", "Hebrew (he)", "Hindi (hi)", "Hungarian (hu)", "Icelandic (is)", "Indonesian (id)", "Italian (it)", "Japanese (ja)", "Javanese (jw)", "Kannada (kn)", "Kazakh (kk)", "Khmer (km)", "Korean (ko)", "Lao (lo)", "Latin (la)", "Latvian (lv)", "Lingala (ln)", "Lithuanian (lt)", "Luxembourgish (lb)", "Macedonian (mk)", "Malagasy (mg)", "Malay (ms)", "Malayalam (ml)", "Maltese (mt)", "Maori (mi)", "Marathi (mr)", "Mongolian (mn)", "Myanmar (my)", "Nepali (ne)", "Norwegian (no)", "Nynorsk (nn)", "Occitan (oc)", "Pashto (ps)", "Persian (fa)", "Polish (pl)", "Portuguese (pt)", "Punjabi (pa)", "Romanian (ro)", "Russian (ru)", "Sanskrit (sa)", "Serbian (sr)", "Shona (sn)", "Sindhi (sd)", "Sinhala (si)", "Slovak (sk)", "Slovenian (sl)", "Somali (so)", "Spanish (es)", "Sundanese (su)", "Swahili (sw)", "Swedish (sv)", "Tagalog (tl)", "Tajik (tg)", "Tamil (ta)", "Tatar (tt)", "Telugu (te)", "Thai (th)", "Tibetan (bo)", "Turkish (tr)", "Turkmen (tk)", "Ukrainian (uk)", "Urdu (ur)", "Uzbek (uz)", "Vietnamese (vi)", "Welsh (cy)", "Yiddish (yi)", "Yoruba (yo)"],
+    "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-tiny-q5_1.bin",
+    "sha256": "818710568da3ca15689e31a743197b520007872ff9576237bda97bd1b469c3d7"
+  },
+  {
+    "file": "ggml-base-q5_1.bin",
+    "family": "Whisper Base",
+    "quant": "q5_1",
+    "size_mb": 60,
+    "languages": ["Afrikaans (af)", "Albanian (sq)", "Amharic (am)", "Arabic (ar)", "Armenian (hy)", "Assamese (as)", "Azerbaijani (az)", "Bashkir (ba)", "Basque (eu)", "Belarusian (be)", "Bengali (bn)", "Bosnian (bs)", "Breton (br)", "Bulgarian (bg)", "Cantonese (yue)", "Catalan (ca)", "Chinese (zh)", "Croatian (hr)", "Czech (cs)", "Danish (da)", "Dutch (nl)", "English (en)", "Estonian (et)", "Faroese (fo)", "Finnish (fi)", "French (fr)", "Galician (gl)", "Georgian (ka)", "German (de)", "Greek (el)", "Gujarati (gu)", "Haitian Creole (ht)", "Hausa (ha)", "Hawaiian (haw)", "Hebrew (he)", "Hindi (hi)", "Hungarian (hu)", "Icelandic (is)", "Indonesian (id)", "Italian (it)", "Japanese (ja)", "Javanese (jw)", "Kannada (kn)", "Kazakh (kk)", "Khmer (km)", "Korean (ko)", "Lao (lo)", "Latin (la)", "Latvian (lv)", "Lingala (ln)", "Lithuanian (lt)", "Luxembourgish (lb)", "Macedonian (mk)", "Malagasy (mg)", "Malay (ms)", "Malayalam (ml)", "Maltese (mt)", "Maori (mi)", "Marathi (mr)", "Mongolian (mn)", "Myanmar (my)", "Nepali (ne)", "Norwegian (no)", "Nynorsk (nn)", "Occitan (oc)", "Pashto (ps)", "Persian (fa)", "Polish (pl)", "Portuguese (pt)", "Punjabi (pa)", "Romanian (ro)", "Russian (ru)", "Sanskrit (sa)", "Serbian (sr)", "Shona (sn)", "Sindhi (sd)", "Sinhala (si)", "Slovak (sk)", "Slovenian (sl)", "Somali (so)", "Spanish (es)", "Sundanese (su)", "Swahili (sw)", "Swedish (sv)", "Tagalog (tl)", "Tajik (tg)", "Tamil (ta)", "Tatar (tt)", "Telugu (te)", "Thai (th)", "Tibetan (bo)", "Turkish (tr)", "Turkmen (tk)", "Ukrainian (uk)", "Urdu (ur)", "Uzbek (uz)", "Vietnamese (vi)", "Welsh (cy)", "Yiddish (yi)", "Yoruba (yo)"],
+    "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-base-q5_1.bin",
+    "sha256": "422f1ae452ade6f30a004d7e5c6a43195e4433bc370bf23fac9cc591f01a8898"
+  },
+  {
+    "file": "ggml-small-q5_1.bin",
+    "family": "Whisper Small",
+    "quant": "q5_1",
+    "size_mb": 190,
+    "languages": ["Afrikaans (af)", "Albanian (sq)", "Amharic (am)", "Arabic (ar)", "Armenian (hy)", "Assamese (as)", "Azerbaijani (az)", "Bashkir (ba)", "Basque (eu)", "Belarusian (be)", "Bengali (bn)", "Bosnian (bs)", "Breton (br)", "Bulgarian (bg)", "Cantonese (yue)", "Catalan (ca)", "Chinese (zh)", "Croatian (hr)", "Czech (cs)", "Danish (da)", "Dutch (nl)", "English (en)", "Estonian (et)", "Faroese (fo)", "Finnish (fi)", "French (fr)", "Galician (gl)", "Georgian (ka)", "German (de)", "Greek (el)", "Gujarati (gu)", "Haitian Creole (ht)", "Hausa (ha)", "Hawaiian (haw)", "Hebrew (he)", "Hindi (hi)", "Hungarian (hu)", "Icelandic (is)", "Indonesian (id)", "Italian (it)", "Japanese (ja)", "Javanese (jw)", "Kannada (kn)", "Kazakh (kk)", "Khmer (km)", "Korean (ko)", "Lao (lo)", "Latin (la)", "Latvian (lv)", "Lingala (ln)", "Lithuanian (lt)", "Luxembourgish (lb)", "Macedonian (mk)", "Malagasy (mg)", "Malay (ms)", "Malayalam (ml)", "Maltese (mt)", "Maori (mi)", "Marathi (mr)", "Mongolian (mn)", "Myanmar (my)", "Nepali (ne)", "Norwegian (no)", "Nynorsk (nn)", "Occitan (oc)", "Pashto (ps)", "Persian (fa)", "Polish (pl)", "Portuguese (pt)", "Punjabi (pa)", "Romanian (ro)", "Russian (ru)", "Sanskrit (sa)", "Serbian (sr)", "Shona (sn)", "Sindhi (sd)", "Sinhala (si)", "Slovak (sk)", "Slovenian (sl)", "Somali (so)", "Spanish (es)", "Sundanese (su)", "Swahili (sw)", "Swedish (sv)", "Tagalog (tl)", "Tajik (tg)", "Tamil (ta)", "Tatar (tt)", "Telugu (te)", "Thai (th)", "Tibetan (bo)", "Turkish (tr)", "Turkmen (tk)", "Ukrainian (uk)", "Urdu (ur)", "Uzbek (uz)", "Vietnamese (vi)", "Welsh (cy)", "Yiddish (yi)", "Yoruba (yo)"],
+    "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-small-q5_1.bin",
+    "sha256": "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb"
+  },
+  {
+    "file": "ggml-medium-q5_0.bin",
+    "family": "Whisper Medium",
+    "quant": "q5_0",
+    "size_mb": 539,
+    "languages": ["Afrikaans (af)", "Albanian (sq)", "Amharic (am)", "Arabic (ar)", "Armenian (hy)", "Assamese (as)", "Azerbaijani (az)", "Bashkir (ba)", "Basque (eu)", "Belarusian (be)", "Bengali (bn)", "Bosnian (bs)", "Breton (br)", "Bulgarian (bg)", "Cantonese (yue)", "Catalan (ca)", "Chinese (zh)", "Croatian (hr)", "Czech (cs)", "Danish (da)", "Dutch (nl)", "English (en)", "Estonian (et)", "Faroese (fo)", "Finnish (fi)", "French (fr)", "Galician (gl)", "Georgian (ka)", "German (de)", "Greek (el)", "Gujarati (gu)", "Haitian Creole (ht)", "Hausa (ha)", "Hawaiian (haw)", "Hebrew (he)", "Hindi (hi)", "Hungarian (hu)", "Icelandic (is)", "Indonesian (id)", "Italian (it)", "Japanese (ja)", "Javanese (jw)", "Kannada (kn)", "Kazakh (kk)", "Khmer (km)", "Korean (ko)", "Lao (lo)", "Latin (la)", "Latvian (lv)", "Lingala (ln)", "Lithuanian (lt)", "Luxembourgish (lb)", "Macedonian (mk)", "Malagasy (mg)", "Malay (ms)", "Malayalam (ml)", "Maltese (mt)", "Maori (mi)", "Marathi (mr)", "Mongolian (mn)", "Myanmar (my)", "Nepali (ne)", "Norwegian (no)", "Nynorsk (nn)", "Occitan (oc)", "Pashto (ps)", "Persian (fa)", "Polish (pl)", "Portuguese (pt)", "Punjabi (pa)", "Romanian (ro)", "Russian (ru)", "Sanskrit (sa)", "Serbian (sr)", "Shona (sn)", "Sindhi (sd)", "Sinhala (si)", "Slovak (sk)", "Slovenian (sl)", "Somali (so)", "Spanish (es)", "Sundanese (su)", "Swahili (sw)", "Swedish (sv)", "Tagalog (tl)", "Tajik (tg)", "Tamil (ta)", "Tatar (tt)", "Telugu (te)", "Thai (th)", "Tibetan (bo)", "Turkish (tr)", "Turkmen (tk)", "Ukrainian (uk)", "Urdu (ur)", "Uzbek (uz)", "Vietnamese (vi)", "Welsh (cy)", "Yiddish (yi)", "Yoruba (yo)"],
+    "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-medium-q5_0.bin",
+    "sha256": "19fea4b380c3a618ec4723c3eef2eb785ffba0d0538cf43f8f235e7b3b34220f"
+  },
+  {
+    "file": "ggml-large-v3-q5_0.bin",
+    "family": "Whisper Large v3",
+    "quant": "q5_0",
+    "size_mb": 1081,
+    "languages": ["Afrikaans (af)", "Albanian (sq)", "Amharic (am)", "Arabic (ar)", "Armenian (hy)", "Assamese (as)", "Azerbaijani (az)", "Bashkir (ba)", "Basque (eu)", "Belarusian (be)", "Bengali (bn)", "Bosnian (bs)", "Breton (br)", "Bulgarian (bg)", "Cantonese (yue)", "Catalan (ca)", "Chinese (zh)", "Croatian (hr)", "Czech (cs)", "Danish (da)", "Dutch (nl)", "English (en)", "Estonian (et)", "Faroese (fo)", "Finnish (fi)", "French (fr)", "Galician (gl)", "Georgian (ka)", "German (de)", "Greek (el)", "Gujarati (gu)", "Haitian Creole (ht)", "Hausa (ha)", "Hawaiian (haw)", "Hebrew (he)", "Hindi (hi)", "Hungarian (hu)", "Icelandic (is)", "Indonesian (id)", "Italian (it)", "Japanese (ja)", "Javanese (jw)", "Kannada (kn)", "Kazakh (kk)", "Khmer (km)", "Korean (ko)", "Lao (lo)", "Latin (la)", "Latvian (lv)", "Lingala (ln)", "Lithuanian (lt)", "Luxembourgish (lb)", "Macedonian (mk)", "Malagasy (mg)", "Malay (ms)", "Malayalam (ml)", "Maltese (mt)", "Maori (mi)", "Marathi (mr)", "Mongolian (mn)", "Myanmar (my)", "Nepali (ne)", "Norwegian (no)", "Nynorsk (nn)", "Occitan (oc)", "Pashto (ps)", "Persian (fa)", "Polish (pl)", "Portuguese (pt)", "Punjabi (pa)", "Romanian (ro)", "Russian (ru)", "Sanskrit (sa)", "Serbian (sr)", "Shona (sn)", "Sindhi (sd)", "Sinhala (si)", "Slovak (sk)", "Slovenian (sl)", "Somali (so)", "Spanish (es)", "Sundanese (su)", "Swahili (sw)", "Swedish (sv)", "Tagalog (tl)", "Tajik (tg)", "Tamil (ta)", "Tatar (tt)", "Telugu (te)", "Thai (th)", "Tibetan (bo)", "Turkish (tr)", "Turkmen (tk)", "Ukrainian (uk)", "Urdu (ur)", "Uzbek (uz)", "Vietnamese (vi)", "Welsh (cy)", "Yiddish (yi)", "Yoruba (yo)"],
+    "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-large-v3-q5_0.bin",
+    "sha256": "d75795ecff3f83b5faa89d1900604ad8c780abd5739fae406de19f23ecd98ad1"
+  },
+  {
+    "file": "ggml-large-v3-turbo-q5_0.bin",
+    "family": "Whisper Large v3 Turbo",
+    "quant": "q5_0",
+    "size_mb": 574,
+    "languages": ["Afrikaans (af)", "Albanian (sq)", "Amharic (am)", "Arabic (ar)", "Armenian (hy)", "Assamese (as)", "Azerbaijani (az)", "Bashkir (ba)", "Basque (eu)", "Belarusian (be)", "Bengali (bn)", "Bosnian (bs)", "Breton (br)", "Bulgarian (bg)", "Cantonese (yue)", "Catalan (ca)", "Chinese (zh)", "Croatian (hr)", "Czech (cs)", "Danish (da)", "Dutch (nl)", "English (en)", "Estonian (et)", "Faroese (fo)", "Finnish (fi)", "French (fr)", "Galician (gl)", "Georgian (ka)", "German (de)", "Greek (el)", "Gujarati (gu)", "Haitian Creole (ht)", "Hausa (ha)", "Hawaiian (haw)", "Hebrew (he)", "Hindi (hi)", "Hungarian (hu)", "Icelandic (is)", "Indonesian (id)", "Italian (it)", "Japanese (ja)", "Javanese (jw)", "Kannada (kn)", "Kazakh (kk)", "Khmer (km)", "Korean (ko)", "Lao (lo)", "Latin (la)", "Latvian (lv)", "Lingala (ln)", "Lithuanian (lt)", "Luxembourgish (lb)", "Macedonian (mk)", "Malagasy (mg)", "Malay (ms)", "Malayalam (ml)", "Maltese (mt)", "Maori (mi)", "Marathi (mr)", "Mongolian (mn)", "Myanmar (my)", "Nepali (ne)", "Norwegian (no)", "Nynorsk (nn)", "Occitan (oc)", "Pashto (ps)", "Persian (fa)", "Polish (pl)", "Portuguese (pt)", "Punjabi (pa)", "Romanian (ro)", "Russian (ru)", "Sanskrit (sa)", "Serbian (sr)", "Shona (sn)", "Sindhi (sd)", "Sinhala (si)", "Slovak (sk)", "Slovenian (sl)", "Somali (so)", "Spanish (es)", "Sundanese (su)", "Swahili (sw)", "Swedish (sv)", "Tagalog (tl)", "Tajik (tg)", "Tamil (ta)", "Tatar (tt)", "Telugu (te)", "Thai (th)", "Tibetan (bo)", "Turkish (tr)", "Turkmen (tk)", "Ukrainian (uk)", "Urdu (ur)", "Uzbek (uz)", "Vietnamese (vi)", "Welsh (cy)", "Yiddish (yi)", "Yoruba (yo)"],
+    "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-large-v3-turbo-q5_0.bin",
+    "sha256": "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2"
+  },
+  {
+    "file": "parakeet-tdt_ctc-110m-q8_0.gguf",
+    "family": "Parakeet TDT-CTC 110M",
+    "quant": "q8_0",
+    "size_mb": 127,
+    "languages": ["English (en)"],
+    "url": "https://huggingface.co/cstr/parakeet-tdt_ctc-110m-GGUF/resolve/6432cc0f804c91dae1e8d4dacf27c02c3627a7e7/parakeet-tdt_ctc-110m-q8_0.gguf",
+    "sha256": "5f98a5f29a02c8164ff2288a24bf24f98c7cd9ffd1a206747b9360d0193cfc78"
+  },
+  {
+    "file": "parakeet-tdt-0.6b-v3-q8_0.gguf",
+    "family": "Parakeet TDT 0.6B v3",
+    "quant": "q8_0",
+    "size_mb": 674,
+    "languages": ["Bulgarian (bg)", "Croatian (hr)", "Czech (cs)", "Danish (da)", "Dutch (nl)", "English (en)", "Estonian (et)", "Finnish (fi)", "French (fr)", "German (de)", "Greek (el)", "Hungarian (hu)", "Italian (it)", "Latvian (lv)", "Lithuanian (lt)", "Maltese (mt)", "Polish (pl)", "Portuguese (pt)", "Romanian (ro)", "Russian (ru)", "Slovak (sk)", "Slovenian (sl)", "Spanish (es)", "Swedish (sv)", "Ukrainian (uk)"],
+    "url": "https://huggingface.co/cstr/parakeet-tdt-0.6b-v3-GGUF/resolve/dff69b0e675921ffd5a6133f5fbe2aac690d3ec3/parakeet-tdt-0.6b-v3-q8_0.gguf",
+    "sha256": "300de963db10e991a8c3c1674000245546f2e99d396f860aecbde2dd0534e43f"
+  },
+  {
+    "file": "parakeet-redux-q2_0.gguf",
+    "family": "Parakeet Redux",
+    "quant": "q2_0",
+    "size_mb": 217,
+    "languages": ["Bulgarian (bg)", "Croatian (hr)", "Czech (cs)", "Danish (da)", "Dutch (nl)", "English (en)", "Estonian (et)", "Finnish (fi)", "French (fr)", "German (de)", "Greek (el)", "Hungarian (hu)", "Italian (it)", "Latvian (lv)", "Lithuanian (lt)", "Maltese (mt)", "Polish (pl)", "Portuguese (pt)", "Romanian (ro)", "Russian (ru)", "Slovak (sk)", "Slovenian (sl)", "Spanish (es)", "Swedish (sv)", "Ukrainian (uk)"],
+    "url": "https://huggingface.co/cstr/parakeet-redux-GGUF/resolve/da54375705b594a5b8bedc0d36b75f068bd66e12/parakeet-redux-q2_0.gguf",
+    "sha256": "227c2a59d5bb7f543edfe40fda44b380c8e7100f2409468029be99fc9b0caaf9"
+  },
+  {
+    "file": "canary-1b-v2-q4_k.gguf",
+    "family": "Canary 1B v2",
+    "quant": "q4_k",
+    "size_mb": 611,
+    "languages": ["Bulgarian (bg)", "Croatian (hr)", "Czech (cs)", "Danish (da)", "Dutch (nl)", "English (en)", "Estonian (et)", "Finnish (fi)", "French (fr)", "German (de)", "Greek (el)", "Hungarian (hu)", "Italian (it)", "Latvian (lv)", "Lithuanian (lt)", "Maltese (mt)", "Polish (pl)", "Portuguese (pt)", "Romanian (ro)", "Russian (ru)", "Slovak (sk)", "Slovenian (sl)", "Spanish (es)", "Swedish (sv)", "Ukrainian (uk)"],
+    "url": "https://huggingface.co/cstr/canary-1b-v2-GGUF/resolve/f4a12db73daa964aa56a188826682f6b11fdc960/canary-1b-v2-q4_k.gguf",
+    "sha256": "5027f74ba0eb9bb707b14a11c7a68510a704748bb392e5f3af45115329ee501d"
+  },
+  {
+    "file": "qwen3-asr-0.6b-q4_k.gguf",
+    "family": "Qwen3-ASR 0.6B",
+    "quant": "q4_k",
+    "size_mb": 669,
+    "languages": ["Arabic (ar)", "Cantonese (yue)", "Chinese (zh)", "Czech (cs)", "Danish (da)", "Dutch (nl)", "English (en)", "Finnish (fi)", "French (fr)", "German (de)", "Greek (el)", "Hindi (hi)", "Hungarian (hu)", "Indonesian (id)", "Italian (it)", "Japanese (ja)", "Korean (ko)", "Macedonian (mk)", "Malay (ms)", "Persian (fa)", "Polish (pl)", "Portuguese (pt)", "Romanian (ro)", "Russian (ru)", "Spanish (es)", "Swedish (sv)", "Thai (th)", "Turkish (tr)", "Vietnamese (vi)"],
+    "url": "https://huggingface.co/cstr/qwen3-asr-0.6b-GGUF/resolve/9583ae4cc0f74c1d1fa0e82f85657dbf876deb30/qwen3-asr-0.6b-q4_k.gguf",
+    "sha256": "968e5695eaa8a6cafa2da1e080869072fdba8f3509c4b8dc1f489d519629bc91"
+  },
+  {
+    "file": "qwen3-asr-1.7b-q4_k.gguf",
+    "family": "Qwen3-ASR 1.7B",
+    "quant": "q4_k",
+    "size_mb": 1607,
+    "languages": ["Chinese (zh)", "English (en)", "French (fr)", "German (de)", "Italian (it)", "Japanese (ja)", "Korean (ko)", "Portuguese (pt)", "Russian (ru)", "Spanish (es)"],
+    "url": "https://huggingface.co/cstr/qwen3-asr-1.7b-GGUF/resolve/4ce923c5130a538937b4e692d97f80e92414aea7/qwen3-asr-1.7b-q4_k.gguf",
+    "sha256": "c63ddb13133829495c8317f5135b2b3a81dd5e4c5f9e3691f5e18c1b87ed8626"
+  },
+  {
+    "file": "voxtral-mini-3b-2507-q4_k.gguf",
+    "family": "Voxtral Mini 3B",
+    "quant": "q4_k",
+    "size_mb": 2653,
+    "languages": ["Dutch (nl)", "English (en)", "French (fr)", "German (de)", "Hindi (hi)", "Italian (it)", "Portuguese (pt)", "Spanish (es)"],
+    "url": "https://huggingface.co/cstr/voxtral-mini-3b-2507-GGUF/resolve/cfe490428a44f70fcf6832a4828987ca29427305/voxtral-mini-3b-2507-q4_k.gguf",
+    "sha256": "306088d884e36aa512aa41ea66087b9fd7f3e11e1568ccf6ca5df12dc97595a2"
+  },
+  {
+    "file": "voxtral-mini-4b-realtime-q4_k.gguf",
+    "family": "Voxtral Mini 4B Realtime",
+    "quant": "q4_k",
+    "size_mb": 2524,
+    "languages": ["Arabic (ar)", "Chinese (zh)", "Dutch (nl)", "English (en)", "French (fr)", "German (de)", "Hindi (hi)", "Italian (it)", "Japanese (ja)", "Korean (ko)", "Portuguese (pt)", "Russian (ru)", "Spanish (es)"],
+    "url": "https://huggingface.co/cstr/voxtral-mini-4b-realtime-GGUF/resolve/1c61dc461970d53264d784363b31ca113c7e01fd/voxtral-mini-4b-realtime-q4_k.gguf",
+    "sha256": "7dda1dba692f18c9d30a6064943b92c562853b399e96320929d2e1399c9d41cc"
+  },
+  {
+    "file": "granite-speech-5.0-2b-q4_k.gguf",
+    "family": "Granite Speech 5.0 2B",
+    "quant": "q4_k",
+    "size_mb": 4075,
+    "languages": ["English (en)", "French (fr)", "German (de)", "Japanese (ja)", "Portuguese (pt)", "Spanish (es)"],
+    "url": "https://huggingface.co/cstr/granite-speech-5.0-2b-GGUF/resolve/e1df7d2cabb0ddba9863d7fc90cb6e78e8f19a6d/granite-speech-5.0-2b-q4_k.gguf",
+    "sha256": "63324167e3a85a67539a44712aef1a4624882561a939597cc20e1a31e864674d"
+  },
+  {
+    "file": "granite-speech-4.1-2b-q4_k.gguf",
+    "family": "Granite Speech 4.1 2B",
+    "quant": "q4_k",
+    "size_mb": 2941,
+    "languages": ["English (en)", "French (fr)", "German (de)", "Japanese (ja)", "Portuguese (pt)", "Spanish (es)"],
+    "url": "https://huggingface.co/cstr/granite-speech-4.1-2b-GGUF/resolve/22387903f310805b3b6fd7fd93fd91a8afab2b98/granite-speech-4.1-2b-q4_k.gguf",
+    "sha256": "d2fd66c801c37eb12b9ae1792994e406ce5a53ff0c864cc8cfe33f91d8eb7920"
+  },
+  {
+    "file": "granite-speech-4.1-2b-plus-q4_k.gguf",
+    "family": "Granite Speech 4.1 2B Plus",
+    "quant": "q4_k",
+    "size_mb": 2958,
+    "languages": ["English (en)", "French (fr)", "German (de)", "Portuguese (pt)", "Spanish (es)"],
+    "url": "https://huggingface.co/cstr/granite-speech-4.1-2b-plus-GGUF/resolve/141758f7f75c11305776f0bf281b4d2da1555f16/granite-speech-4.1-2b-plus-q4_k.gguf",
+    "sha256": "797ad005c53305d4fdea1fadd7baa62bd3310a3e2975c7964e48c76a41198dd4"
+  },
+  {
+    "file": "granite-speech-4.1-2b-nar-q4_k.gguf",
+    "family": "Granite Speech 4.1 2B NAR",
+    "quant": "q4_k",
+    "size_mb": 3413,
+    "languages": ["English (en)", "French (fr)", "German (de)", "Portuguese (pt)", "Spanish (es)"],
+    "url": "https://huggingface.co/cstr/granite-speech-4.1-2b-nar-GGUF/resolve/7e8ef538a1a9eac847f670e3831e52fb36730241/granite-speech-4.1-2b-nar-q4_k.gguf",
+    "sha256": "7ffa9fd63b20c72cdc72c114631d5f6dfc2d81bf0e1e5255c350a9b6826f2ba4"
+  },
+  {
+    "file": "granite-speech-4.0-1b-q4_k.gguf",
+    "family": "Granite Speech 4.0 1B",
+    "quant": "q4_k",
+    "size_mb": 2941,
+    "languages": ["English (en)", "French (fr)", "German (de)", "Japanese (ja)", "Portuguese (pt)", "Spanish (es)"],
+    "url": "https://huggingface.co/cstr/granite-speech-4.0-1b-GGUF/resolve/a37b81432a26af97a5fe4948bba3a16d98c93030/granite-speech-4.0-1b-q4_k.gguf",
+    "sha256": "4ab89d22379b0286033d5c958d7d0759860c4cb9e8ce81cab2e9272303321301"
+  },
+  {
+    "file": "granite-speech-3.3-2b-q4_k.gguf",
+    "family": "Granite Speech 3.3 2B",
+    "quant": "q4_k",
+    "size_mb": 3387,
+    "languages": ["English (en)", "French (fr)", "German (de)", "Portuguese (pt)", "Spanish (es)"],
+    "url": "https://huggingface.co/cstr/granite-speech-3.3-2b-GGUF/resolve/e96e8ee6738b59e8e5bad43796ca247be485a448/granite-speech-3.3-2b-q4_k.gguf",
+    "sha256": "c244ebe7fdc6675322aab146f914e64124344749f8701d40d9523795c3fcaed4"
+  },
+  {
+    "file": "granite-speech-3.3-8b-q4_k.gguf",
+    "family": "Granite Speech 3.3 8B",
+    "quant": "q4_k",
+    "size_mb": 6624,
+    "languages": ["English (en)", "French (fr)", "German (de)", "Portuguese (pt)", "Spanish (es)"],
+    "url": "https://huggingface.co/cstr/granite-speech-3.3-8b-GGUF/resolve/95550b221ca5db9daf596fd39a11c51ccc207f1d/granite-speech-3.3-8b-q4_k.gguf",
+    "sha256": "0417b740ee0aeeccf349dfb9896b6e1565b0b69078d155a57396abf093dea178"
+  },
+  {
+    "file": "granite-speech-3.2-8b-q4_k.gguf",
+    "family": "Granite Speech 3.2 8B",
+    "quant": "q4_k",
+    "size_mb": 5963,
+    "languages": ["English (en)"],
+    "url": "https://huggingface.co/cstr/granite-speech-3.2-8b-GGUF/resolve/08819b8f26e03f7a4cb7189450fad1e4d798f771/granite-speech-3.2-8b-q4_k.gguf",
+    "sha256": "b394d46da96969219e1b279704e550eb5305e1d66eb939586c165bca3252985c"
+  },
+  {
+    "file": "moonshine-tiny-q4_k.gguf",
+    "family": "Moonshine Tiny",
+    "quant": "q4_k",
+    "size_mb": 21,
+    "languages": ["English (en)"],
+    "url": "https://huggingface.co/cstr/moonshine-tiny-GGUF/resolve/f9d70fd5b08609291b0e1e41a69eed04e3f30009/moonshine-tiny-q4_k.gguf",
+    "sha256": "333bb4a7df0c51da04fa2694fdc944936e75e79e57745c7ac3fd11f3176a8368",
+    "tokenizer": {"url": "https://huggingface.co/cstr/moonshine-tiny-GGUF/resolve/f9d70fd5b08609291b0e1e41a69eed04e3f30009/tokenizer.bin", "sha256": "0e90e02b765a10f0fa35b7d67877df29dd22a1fd4890899c9b1b203a19bc8999"}
+  },
+  {
+    "file": "moonshine-base-q4_k.gguf",
+    "family": "Moonshine Base",
+    "quant": "q4_k",
+    "size_mb": 47,
+    "languages": ["English (en)"],
+    "url": "https://huggingface.co/cstr/moonshine-base-GGUF/resolve/ccc6dc6e0fc1fd0fdf3dfb9448e09bb9bd8aa370/moonshine-base-q4_k.gguf",
+    "sha256": "9a36f6e390f76405e03ecdf7c2a04fa93bc07dcb6db0eea47c161d98109f830d",
+    "tokenizer": {"url": "https://huggingface.co/cstr/moonshine-base-GGUF/resolve/ccc6dc6e0fc1fd0fdf3dfb9448e09bb9bd8aa370/tokenizer.bin", "sha256": "0e90e02b765a10f0fa35b7d67877df29dd22a1fd4890899c9b1b203a19bc8999"}
+  },
+  {
+    "file": "phonon2-q4_k.gguf",
+    "family": "Phonon-2",
+    "quant": "q4_k",
+    "size_mb": 402,
+    "languages": ["English (en)"],
+    "url": "https://huggingface.co/cstr/phonon2-GGUF/resolve/3ed3e6ad6e7ce63affffeede37328ff756efaa2f/phonon2-q4_k.gguf",
+    "sha256": "c8a55e1009da474f9ae96b1500a6901e739e862cc7b1c3923251bc37e72b16db"
+  },
+  {
+    "file": "gemma4-e2b-it-q4_k.gguf",
+    "family": "Gemma 4 E2B",
+    "quant": "q4_k",
+    "size_mb": 2793,
+    "languages": [],
+    "url": "https://huggingface.co/cstr/gemma4-e2b-it-GGUF/resolve/22f55582b68e5029a3e3920aae61589bb0b690f5/gemma4-e2b-it-q4_k.gguf",
+    "sha256": "c287047ab867cd38acab7b8a5d47e07f7d7260a6fa130138742398a8c80b848a"
+  },
+  {
+    "file": "gemma4-e4b-it-q4_k.gguf",
+    "family": "Gemma 4 E4B",
+    "quant": "q4_k",
+    "size_mb": 4410,
+    "languages": [],
+    "url": "https://huggingface.co/cstr/gemma4-e4b-it-GGUF/resolve/725806cec4b76f46729311d590ba32a9c4debcab/gemma4-e4b-it-q4_k.gguf",
+    "sha256": "bf3ef7a7881704f817695405b9dfed33f735fbe84c34ed2b8d6a030f3e9fc330"
+  },
+  {
+    "file": "firered-asr2-aed-q4_k.gguf",
+    "family": "FireRedASR2 AED",
+    "quant": "q4_k",
+    "size_mb": 963,
+    "languages": ["Chinese (zh)", "English (en)"],
+    "url": "https://huggingface.co/cstr/firered-asr2-aed-GGUF/resolve/ccff17634cee46ed679bd6ab04cbd5cc2808d9da/firered-asr2-aed-q4_k.gguf",
+    "sha256": "c5f40fe5b467296395027c7397d87043a39e3223fcd049056ed5ba88974e9e0d"
+  },
+  {
+    "file": "jais-asr-q4_k.gguf",
+    "family": "Jais-ASR",
+    "quant": "q4_k",
+    "size_mb": 3235,
+    "languages": ["Arabic (ar)", "English (en)"],
+    "url": "https://huggingface.co/cstr/jais-asr-GGUF/resolve/94219ce6fdadbfead058824730a727d89c15dd25/jais-asr-q4_k.gguf",
+    "sha256": "dd51254b0df4afec331a11de67a96bfdb480175722c40030205e653d51882202"
+  },
+  {
+    "file": "gigaam-v4-e2e-rnnt-q8_0.gguf",
+    "family": "GigaAM v4 E2E RNNT",
+    "quant": "q8_0",
+    "size_mb": 263,
+    "languages": ["Russian (ru)"],
+    "url": "https://huggingface.co/cstr/gigaam-v4-GGUF/resolve/e871032515f71694ac45ee2cc9e1790ec58a718f/gigaam-v4-e2e-rnnt-q8_0.gguf",
+    "sha256": "9347ba5afa046e1080f8bed334ac11a5bc1283bfcba81fe4b3cfe79cff59623a"
+  }
+]

@@ -5,18 +5,186 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
 const ENGLISH_Q8_SHA256: &str = "614feee3a990cf0e672b0314f4da0c80ae8da9094507f5ccb7c42e43b5fc5a12";
 const ARABIC_Q8_SHA256: &str = "b0aa3f0f316551a45bbd76d1ac7674102a3b221d5fd8c4cd6cac1c2bc4ccce86";
-pub const DEFAULT_RECOMMENDED_MODEL: &str = "tdt_ctc-110m-q8_0.gguf";
+pub const DEFAULT_RECOMMENDED_MODEL: &str = "cohere-transcribe-2-nano-q8_0.gguf";
+const ENGLISH_PARAKEET_MODEL: &str = "tdt_ctc-110m-q8_0.gguf";
+type CohereVariant = (&'static str, &'static str, u32, &'static str);
+
+struct CohereFamily {
+    name: &'static str,
+    url: &'static str,
+    languages: &'static [&'static str],
+    variants: &'static [CohereVariant],
+}
+
+const COHERE_FAMILIES: &[CohereFamily] = &[
+    CohereFamily {
+        name: "Cohere Transcribe 2.0 Nano",
+        url: "https://huggingface.co/cstr/cohere-transcribe-2.0-nano-GGUF/resolve/e6ea048e799a67d0d41085ccb48d72f34a6aaecb",
+        languages: COHERE_LANGUAGES,
+        variants: &[
+            ("cohere-transcribe-2-nano-f16.gguf", "f16", 918, "c3dca05556a881d37d9af2aeeb0b0fe90b2c11be9fda668369522524887f824c"),
+            ("cohere-transcribe-2-nano-q4_k.gguf", "q4_k", 283, "8371a9b6f043166d2775094de78bf070f949959abb5739be247c5300b8deb3b6"),
+            ("cohere-transcribe-2-nano-q5_0.gguf", "q5_0", 338, "7e5210d82e3912b26619ab586479a6ba06025fe2bcc65570063792aab4d49b1b"),
+            ("cohere-transcribe-2-nano-q5_k.gguf", "q5_k", 338, "3382370e11f8bc6bf69e98873af20fc8fdb04f30bdc57521640f740405f5acbe"),
+            ("cohere-transcribe-2-nano-q6_k.gguf", "q6_k", 397, "77919e89a45e898e34c73c91a2cecf1d7376ff7aed42422776596a3b3753a968"),
+            ("cohere-transcribe-2-nano-q8_0-dec-q4_k.gguf", "q8_0-dec-q4_k", 462, "e24f2d6a974075edad352e304a7a89bc05e4b0c81dd7f427146272beba9b9aed"),
+            (DEFAULT_RECOMMENDED_MODEL, "q8_0", 504, "190d17c4cc5eb57cea55d4b8dae41ec1c033c6f7e8a7bd1efcd526d0cc4e9037"),
+        ],
+    },
+    CohereFamily {
+        name: "Cohere Transcribe 2.0",
+        url: "https://huggingface.co/cstr/cohere-transcribe-2.0-GGUF/resolve/22225efed010d41d55c7b6e188111088fab07be4",
+        languages: COHERE_LANGUAGES,
+        variants: &[
+            ("cohere-transcribe-2-f16.gguf", "f16", 4304, "2b15a870c4db0a3777143ecb8679b48d27b3aed22b66b4b49a7371444a8f511a"),
+            ("cohere-transcribe-2-q4_k-down-q5_k.gguf", "q4_k-down-q5_k", 1314, "0fb90b30b175b2febd6dd1f655fe9dafa7373d34c7e35afa5e64c08440f190bb"),
+            ("cohere-transcribe-2-q4_k.gguf", "q4_k", 1251, "1d20179c4e6a1025b88be8b688e0fd3889064d81e78ba035c5dc9d1e1a722960"),
+            ("cohere-transcribe-2-q5_0.gguf", "q5_0", 1517, "8d2d99e7e25647aba22f24abed561cf3effb0c8696d878bd81cb24a35c8b3d2d"),
+            ("cohere-transcribe-2-q5_k.gguf", "q5_k", 1517, "f13ebce25f139a2cff7055b185a54238bc63f47f849ca41cedc5592a9761bb41"),
+            ("cohere-transcribe-2-q6_k.gguf", "q6_k", 1799, "ec82474c15aaa0b071b58fdb94fb989224fd4d44b1916dbcd0038b8d11a35fc9"),
+            ("cohere-transcribe-2-q8_0.gguf", "q8_0", 2313, "4f9e7fa9b5af1f4f993d6984f2218ffa38502a8578dc821f99aecefbea561820"),
+        ],
+    },
+    CohereFamily {
+        name: "Cohere Transcribe 03-2026",
+        url: "https://huggingface.co/cstr/cohere-transcribe-03-2026-GGUF/resolve/4e98a8c31c95a92d651e60e3bfae4fe29fc6e026",
+        languages: COHERE_LANGUAGES,
+        variants: &[
+            ("cohere-transcribe-q4_k.gguf", "q4_k", 1289, "116f4c4f7ff1b03997100d3a097e13fecd84350555b9979867b241cd6803e4f5"),
+            ("cohere-transcribe-q5_0.gguf", "q5_0", 1738, "0ee052d15d7f7cbc6831c8816d64880347bd99289600aaaac1e33abf21d9deb6"),
+            ("cohere-transcribe-q5_1.gguf", "q5_1", 1852, "8c16a55f62e65c47473b01affc965e7bcc7c9f33bbccced1a391b7d41e129753"),
+            ("cohere-transcribe-q6_k.gguf", "q6_k", 1981, "36ba543ce576587aae88817351cfe122d1ad9e9cfcb5e11d1509ce26095e939d"),
+            ("cohere-transcribe-q8_0.gguf", "q8_0", 2423, "e725a5ec9b5b9c0b7aba07b071753cae9b39ec3fbaf9f6a622c6810d5a11e3f4"),
+            ("cohere-transcribe.gguf", "f16", 4136, "f38225c97dd8185823167cd5107370cda4bf7f77e5042cae7e254f1e6dabced4"),
+        ],
+    },
+    CohereFamily {
+        name: "Cohere Transcribe Arabic",
+        url: "https://huggingface.co/cstr/cohere-transcribe-arabic-07-2026-GGUF/resolve/dfd6d279cd26c4a8862e5af601976e5c552e709e",
+        languages: &["Arabic (ar)", "English (en)"],
+        variants: &[
+            ("cohere-transcribe-arabic-f16.gguf", "f16", 4136, "34cddbb4f68c87b64e2354ba5a08df1a5bf63ec18a981c15ff457ca9499a7e97"),
+            ("cohere-transcribe-arabic-q4_k-imatrix.gguf", "q4_k-imatrix", 1510, "a8b64ca1273072a99645ba154d3ef52a64ec167a0beca316d7e094cd187e6d96"),
+            ("cohere-transcribe-arabic-q4_k.gguf", "q4_k", 1510, "909f8167ae7da0d3d0f9debbdf6b36b897965236e00abc2bdf1ebc363850330f"),
+            ("cohere-transcribe-arabic-q8_0.gguf", "q8_0", 2423, "06c8d0acc4350b325dc9677760601c7ac16281fc3c31b09960513b3bb99a2552"),
+        ],
+    },
+];
+
+fn cohere_variant(filename: &str) -> Option<(&'static CohereFamily, &'static CohereVariant)> {
+    COHERE_FAMILIES.iter().find_map(|family| {
+        family
+            .variants
+            .iter()
+            .find(|variant| variant.0 == filename)
+            .map(|variant| (family, variant))
+    })
+}
+
+#[derive(serde::Deserialize)]
+struct CrispAsrModel {
+    file: String,
+    family: String,
+    quant: String,
+    size_mb: u32,
+    languages: Vec<String>,
+    url: String,
+    sha256: String,
+    tokenizer: Option<ModelCompanion>,
+}
+
+#[derive(serde::Deserialize)]
+struct ModelCompanion {
+    url: String,
+    sha256: String,
+}
+
+static CRISPASR_MODELS: LazyLock<Vec<CrispAsrModel>> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("../assets/catalog/crispasr-models.json"))
+        .expect("validated CrispASR model catalog")
+});
+
+fn crispasr_model(filename: &str) -> Option<&'static CrispAsrModel> {
+    CRISPASR_MODELS.iter().find(|model| model.file == filename)
+}
+
+pub(crate) fn is_model_filename(filename: &str) -> bool {
+    filename.ends_with(".gguf") || crispasr_model(filename).is_some()
+}
+
+fn tokenizer_path(model_path: &Path) -> PathBuf {
+    model_path.with_extension("gguf.tokenizer.bin")
+}
+
+pub fn model_engine(filename: &str) -> &'static str {
+    if cohere_variant(filename).is_some() || crispasr_model(filename).is_some() {
+        "crispasr"
+    } else {
+        "parakeet"
+    }
+}
+
+const COHERE_LANGUAGES: &[&str] = &[
+    "Arabic (ar)",
+    "Chinese (zh)",
+    "Dutch (nl)",
+    "English (en)",
+    "French (fr)",
+    "German (de)",
+    "Greek (el)",
+    "Italian (it)",
+    "Japanese (ja)",
+    "Korean (ko)",
+    "Polish (pl)",
+    "Portuguese (pt)",
+    "Spanish (es)",
+    "Vietnamese (vi)",
+];
+
+/// Language passed to the model: the saved choice for one model, otherwise the
+/// active keyboard language. Parakeet has no language input, and a language
+/// the model does not know falls back to detection.
+pub fn transcription_language(
+    speech: &crate::config::SpeechConfig,
+    route: &str,
+    model: &Path,
+) -> String {
+    let filename = model
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default();
+    let language = match route {
+        "single" | "idle" => speech.transcription_language.clone(),
+        _ => reader_core::routing::primary(route),
+    };
+    let tag = format!("({language})");
+    let supported = if let Some((family, _)) = cohere_variant(filename) {
+        family.languages.iter().any(|name| name.ends_with(&tag))
+    } else if let Some(model) = crispasr_model(filename) {
+        model.languages.iter().any(|name| name.ends_with(&tag))
+    } else {
+        false
+    };
+    if supported {
+        language
+    } else {
+        "auto".into()
+    }
+}
 const RECOMMENDED_ARABIC_MODEL: &str = "lemura-arabic-asr-lite-q8_0.gguf";
 pub const ARABIC_Q8_URL: &str = "https://huggingface.co/yosef0H4/lemura-arabic-asr-lite-GGUF/resolve/main/lemura-arabic-asr-lite-q8_0.gguf";
 
 pub fn pinned_model_sha256(filename: &str) -> Option<&'static str> {
     match filename {
-        DEFAULT_RECOMMENDED_MODEL => Some(ENGLISH_Q8_SHA256),
+        ENGLISH_PARAKEET_MODEL => Some(ENGLISH_Q8_SHA256),
         RECOMMENDED_ARABIC_MODEL => Some(ARABIC_Q8_SHA256),
-        _ => None,
+        _ => cohere_variant(filename)
+            .map(|(_, variant)| variant.3)
+            .or_else(|| crispasr_model(filename).map(|model| model.sha256.as_str())),
     }
 }
 
@@ -191,6 +359,35 @@ pub fn catalog() -> Vec<ModelSpec> {
                 download_url: Some(format!("{BASE_URL}/{family}-{quant}.gguf")),
             })
         })
+        .chain(COHERE_FAMILIES.iter().flat_map(|family| {
+            family
+                .variants
+                .iter()
+                .map(|&(file, quant, size_mb, _)| ModelSpec {
+                    family: family.name.into(),
+                    quant: quant.into(),
+                    file: file.into(),
+                    size_mb,
+                    recommended: false,
+                    installed: false,
+                    languages: family
+                        .languages
+                        .iter()
+                        .map(|language| (*language).into())
+                        .collect(),
+                    download_url: Some(format!("{}/{file}", family.url)),
+                })
+        }))
+        .chain(CRISPASR_MODELS.iter().map(|model| ModelSpec {
+            family: model.family.clone(),
+            quant: model.quant.clone(),
+            file: model.file.clone(),
+            size_mb: model.size_mb,
+            recommended: false,
+            installed: false,
+            languages: model.languages.clone(),
+            download_url: Some(model.url.clone()),
+        }))
         .chain(std::iter::once(ModelSpec {
             family: "Lemura Arabic ASR Lite".into(),
             quant: "q8_0".into(),
@@ -335,7 +532,12 @@ pub fn installed_model_files(config: &AppConfig) -> Vec<String> {
     if let Ok(entries) = fs::read_dir(config.model_dir_path()) {
         for entry in entries.flatten() {
             let file = entry.file_name().to_string_lossy().into_owned();
-            if file.ends_with(".gguf") {
+            if is_model_filename(&file)
+                && entry.path().is_file()
+                && crispasr_model(&file)
+                    .and_then(|model| model.tokenizer.as_ref())
+                    .is_none_or(|_| tokenizer_path(&entry.path()).is_file())
+            {
                 files.push(file);
             }
         }
@@ -441,7 +643,17 @@ where
     let dir = config.model_dir_path();
     fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
     let target = dir.join(&spec.file);
-    if target.exists() {
+    if let Some(tokenizer) = crispasr_model(filename).and_then(|model| model.tokenizer.as_ref()) {
+        download_from_url(
+            &tokenizer.url,
+            &tokenizer_path(&target),
+            Some(&tokenizer.sha256),
+            cancellation,
+            false,
+            |_, _| {},
+        )?;
+    }
+    if target.is_file() {
         let mut state = cancellation
             .0
             .lock()
@@ -459,6 +671,7 @@ where
         &target,
         pinned_model_sha256(&spec.file),
         cancellation,
+        true,
         on_progress,
     )
 }
@@ -468,6 +681,7 @@ fn download_from_url<F>(
     target: &Path,
     expected_hash: Option<&str>,
     cancellation: &DownloadCancellation,
+    finish: bool,
     mut on_progress: F,
 ) -> Result<PathBuf>
 where
@@ -479,8 +693,8 @@ where
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         anyhow::ensure!(!state.cancelled, "download canceled");
-        if target.exists() {
-            state.finished = true;
+        if target.is_file() {
+            state.finished = finish;
             return Ok(target.to_path_buf());
         }
     }
@@ -531,7 +745,7 @@ where
             anyhow::ensure!(!state.cancelled, "download canceled");
             replace_file_atomic(&partial, target)
                 .with_context(|| format!("renaming partial model to {}", target.display()))?;
-            state.finished = true;
+            state.finished = finish;
             Ok(downloaded)
         })
     })();
@@ -578,8 +792,14 @@ fn remove_model_from(
         }
     }
     anyhow::ensure!(!path.is_dir(), "model path is a directory");
-    crate::assets::remove_download(
-        &path,
+    let mut files = vec![path.clone()];
+    if crispasr_model(filename).is_some_and(|model| model.tokenizer.is_some()) {
+        let companion = tokenizer_path(&path);
+        anyhow::ensure!(!companion.is_dir(), "model tokenizer path is a directory");
+        files.push(companion);
+    }
+    crate::assets::remove_downloads(
+        files,
         |path| fs::remove_file(path),
         || {
             if next.speech != config.speech {
@@ -649,6 +869,7 @@ mod tests {
                 &path,
                 None,
                 &token,
+                true,
                 |_, _| {
                     let _ = progress_tx.send(());
                 },
@@ -704,6 +925,21 @@ mod tests {
         }
     }
     #[test]
+    fn transcription_language_uses_the_choice_or_keyboard_and_falls_back_to_auto() {
+        let mut speech = crate::config::AppConfig::default().speech;
+        let cohere = Path::new(DEFAULT_RECOMMENDED_MODEL);
+        assert_eq!(transcription_language(&speech, "single", cohere), "auto");
+        speech.transcription_language = "ar".into();
+        assert_eq!(transcription_language(&speech, "single", cohere), "ar");
+        assert_eq!(transcription_language(&speech, "en", cohere), "en");
+        assert_eq!(transcription_language(&speech, "uk", cohere), "auto");
+        speech.transcription_language = "uk".into();
+        assert_eq!(transcription_language(&speech, "single", cohere), "auto");
+        let parakeet = Path::new(ENGLISH_PARAKEET_MODEL);
+        assert_eq!(transcription_language(&speech, "en", parakeet), "auto");
+    }
+
+    #[test]
     fn catalog_exposes_authoritative_language_metadata() {
         let english = find_by_file("tdt-0.6b-v2-f16.gguf").unwrap();
         assert_eq!(english.languages, ["English (en)"]);
@@ -719,7 +955,7 @@ mod tests {
             .any(|value| value == "Ukrainian (uk)"));
     }
     #[test]
-    fn recommends_only_the_english_and_arabic_q8_models_on_all_devices() {
+    fn recommends_cohere_nano_and_lemura_q8_on_all_devices() {
         use crate::config::InferenceDevice;
 
         let temp = tempfile::tempdir().unwrap();
@@ -740,6 +976,19 @@ mod tests {
                     .collect::<Vec<_>>(),
                 [DEFAULT_RECOMMENDED_MODEL, RECOMMENDED_ARABIC_MODEL]
             );
+            let cohere_models = models
+                .iter()
+                .filter(|model| cohere_variant(&model.file).is_some())
+                .collect::<Vec<_>>();
+            assert_eq!(cohere_models.len(), 24);
+            for model in cohere_models {
+                assert!(model
+                    .download_url
+                    .as_deref()
+                    .unwrap()
+                    .starts_with("https://huggingface.co/cstr/cohere-transcribe-"));
+                assert_eq!(pinned_model_sha256(&model.file).unwrap().len(), 64);
+            }
             assert!(models
                 .iter()
                 .any(|model| model.file == "tdt_ctc-110m-q4_k.gguf"));
@@ -751,6 +1000,28 @@ mod tests {
     #[test]
     fn only_approved_names_are_downloadable() {
         assert!(find_by_file("..\\evil.gguf").is_none());
+    }
+
+    #[test]
+    fn discovers_pinned_whisper_weights_and_requires_the_moonshine_tokenizer() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut config = AppConfig::default();
+        config.speech.model_dir = temp.path().display().to_string();
+        let whisper = "ggml-tiny-q5_1.bin";
+        let moonshine = "moonshine-tiny-q4_k.gguf";
+        let moonshine_path = temp.path().join(moonshine);
+        fs::write(temp.path().join(whisper), []).unwrap();
+        fs::write(temp.path().join("unrelated.bin"), []).unwrap();
+        fs::write(&moonshine_path, []).unwrap();
+        assert_eq!(model_engine(whisper), "crispasr");
+        assert_eq!(installed_model_files(&config), [whisper]);
+
+        let companion = tokenizer_path(&moonshine_path);
+        fs::write(&companion, []).unwrap();
+        assert_eq!(installed_model_files(&config), [whisper, moonshine]);
+        remove_model_from(&mut config, moonshine, |_| Ok(())).unwrap();
+        assert_eq!(installed_model_files(&config), [whisper]);
+        assert!(!companion.exists());
     }
     #[test]
     fn installed_non_selected_model_can_be_removed() {

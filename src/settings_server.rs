@@ -943,7 +943,7 @@ fn state_response(state: &AppState) -> Result<Response<std::io::Cursor<Vec<u8>>>
             "config_hash":hash_bytes(&raw),
             "config_path":AppConfig::config_path(),
             "resolved_runtime_dir":config.parakeet_runtime_dir_path(),
-            "runtime_ready":crate::config::parakeet_native_library_candidates(&config.parakeet_runtime_dir_path()).iter().any(|p|p.is_file()),
+            "runtime_ready":crate::modules::runtime_ready(Some(&config.parakeet_runtime_dir_path())),
             "resolved_model_dir":config.model_dir_path(),
             "ui_localization":crate::localization::state(config.general.ui_language),
             "platform":if cfg!(windows){"windows"}else if cfg!(target_os="linux"){"linux"}else{"other"},

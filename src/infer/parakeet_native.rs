@@ -212,7 +212,7 @@ unsafe fn select_windows_vulkan_device() -> Result<()> {
 }
 
 #[cfg(windows)]
-unsafe fn set_windows_native_env(key: &str, value: &str) -> Result<()> {
+pub(super) unsafe fn set_windows_native_env(key: &str, value: &str) -> Result<()> {
     // Rust updates the Win32 environment; the MSVC DLL reads UCRT's getenv.
     // Keep both views synchronized even if UCRT initialized before DLL load.
     let crt = Library::new("ucrtbase.dll").context("loading native runtime environment API")?;
@@ -354,6 +354,24 @@ fn requested_vulkan_adapter(devices: &[VulkanAdapter]) -> Result<Option<&VulkanA
         .find(|device| id == std::ffi::OsStr::new(&device.id))
         .map(Some)
         .context("gpu_unavailable: the selected Vulkan GPU is unavailable")
+}
+
+// CrispASR's explicit Vulkan runtime prefers a discrete GPU when the user
+// has no saved adapter. The UUID keeps manual selection stable across boots.
+#[cfg(any(windows, target_os = "linux"))]
+pub(super) fn pin_crispasr_vulkan_adapter() -> Result<String> {
+    let devices = unsafe { vulkan_devices() }?;
+    let device = requested_vulkan_adapter(&devices)?
+        .or_else(|| devices.iter().min_by_key(|device| device.kind))
+        .context("gpu_unavailable: no physical Vulkan GPU is available")?;
+    let index = device.index.to_string();
+    #[cfg(windows)]
+    unsafe {
+        set_windows_native_env("GGML_VK_VISIBLE_DEVICES", &index)?;
+    }
+    #[cfg(target_os = "linux")]
+    std::env::set_var("GGML_VK_VISIBLE_DEVICES", index);
+    Ok(device.name.clone())
 }
 
 // Keep native backend enumeration inside the disposable inference process.

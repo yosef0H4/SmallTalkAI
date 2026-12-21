@@ -639,7 +639,7 @@ fn assets(command: AssetCommand) -> Result<()> {
             }))
         }
         AssetCommand::Install { id } => {
-            if id.ends_with(".gguf") {
+            if crate::models::is_model_filename(&id) {
                 let cancellation = Arc::new(crate::models::DownloadCancellation::default());
                 let signal = cancellation.clone();
                 ctrlc::set_handler(move || {
@@ -683,7 +683,7 @@ fn assets(command: AssetCommand) -> Result<()> {
             }
         }
         AssetCommand::Remove { id } => {
-            if id.ends_with(".gguf") {
+            if crate::models::is_model_filename(&id) {
                 crate::models::remove_model(&id)?;
             } else {
                 crate::assets::Manager::default().remove(&id)?;

@@ -7,9 +7,9 @@ export interface ModuleModel {id:string;feature:Feature;engine:string;label:stri
 export interface VulkanAdapter {id:string;name:string;vendor_id:number;kind:number}
 export interface Connection {base_url:string;model:string;voice:string;format:string;prompt?:string;key_slot:string|null;timeout_ms:number}
 export interface RemoteRoute {enabled:boolean;primary:Connection;fallback_to_local:boolean}
-export interface Binding {remote?:RemoteRoute|null;runtime:string|null;model:string|null;device:'auto'|'cpu'|'gpu';vulkan_adapter?:string;webgpu_adapter?:number;voice?:string|null;steps?:number|null;speed_percent?:number|null;lowercase?:boolean;currency_words?:boolean;clean_text?:boolean}
+export interface Binding {remote?:RemoteRoute|null;runtime:string|null;model:string|null;device:'auto'|'cpu'|'gpu';vulkan_adapter?:string;transcription_language?:string;webgpu_adapter?:number;voice?:string|null;steps?:number|null;speed_percent?:number|null;lowercase?:boolean;currency_words?:boolean;clean_text?:boolean}
 export interface Selection {mode:'single_model'|'follow_keyboard'|'auto_detect';single:Binding;languages:Record<string,Binding>}
-export const modules=$state({runtimes:[] as Runtime[],models:[] as ModuleModel[],vulkanAdapters:[] as VulkanAdapter[],assets:null as AssetState|null});
+export const modules=$state({runtimes:[] as Runtime[],models:[] as ModuleModel[],vulkanAdapters:[] as VulkanAdapter[],cpuName:'',assets:null as AssetState|null});
 interface DawnAdapter {index:number;name:string|null;available:boolean;kind:number|null}
 export const dawnAdapters = $state<{
  items: DawnAdapter[];
@@ -35,7 +35,7 @@ export function onAutomaticSelection(refresh?:()=>Promise<boolean>){selectionRef
 let catalogStamp = '', assetStamp = '', requestedRefresh = 0, appliedRefresh = 0;
 export async function refreshModules(){
  const request = ++requestedRefresh;
- const [catalog,assets]=await Promise.all([api<{runtimes:Runtime[];models:ModuleModel[];vulkan_adapters?:VulkanAdapter[]}>('/api/modules'),api<AssetState>('/api/assets')]);
+ const [catalog,assets]=await Promise.all([api<{runtimes:Runtime[];models:ModuleModel[];vulkan_adapters?:VulkanAdapter[];cpu_name?:string|null}>('/api/modules'),api<AssetState>('/api/assets')]);
  if (request < appliedRefresh) return;
  appliedRefresh = request;
  const nextCatalog = JSON.stringify(catalog), nextAssets = JSON.stringify(assets);
@@ -43,6 +43,7 @@ export async function refreshModules(){
   modules.runtimes = catalog.runtimes;
   modules.models = catalog.models;
   modules.vulkanAdapters = catalog.vulkan_adapters ?? [];
+  modules.cpuName = catalog.cpu_name ?? '';
   catalogStamp = nextCatalog;
  }
  if (nextAssets !== assetStamp) {

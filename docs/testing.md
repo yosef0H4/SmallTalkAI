@@ -162,6 +162,34 @@ Unicode transcript transport across child pipes
 
 The release build script names `smalltalkai-capture`, `smalltalkai-infer`, `smalltalkai-ctl`, and `smalltalkai-settings`, so the mock binary is not staged.
 
+## Cohere dictation
+
+The CrispASR CPU and Vulkan runtimes ship with the app; the shared NVIDIA download
+adds CUDA. Install a Cohere Transcribe 2.0 Nano model from Settings → Models, then
+choose a device and the GGUF variant for dictation. The device decides the runtime:
+a CPU build on the processor and Vulkan on graphics cards. An NVIDIA card is listed
+a second time with CUDA once that download is installed.
+Q8 is recommended. Q4 uses less storage and F16 uses more.
+The existing model selection continues to apply on upgrade.
+
+Exercise the worker with real English and Arabic fixtures without capturing
+microphone audio:
+
+```sh
+python3 scripts/test-cohere-inference.py --infer /usr/lib/smalltalkai/smalltalkai-infer \
+  --runtime-dir /path/to/crispasr-cpu --model-path /path/to/cohere-transcribe-2-nano-q8_0.gguf \
+  --device cpu
+```
+
+For GPU checks, use the CrispASR Vulkan or CUDA runtime, `--device gpu`,
+and `--expected-backend Vulkan0` or `--expected-backend CUDA0`. For Vulkan, select a
+physical adapter in Settings and check its name with `--expected-gpu`.
+
+Run once each with `--language auto`, `--language ar`, and `--language en`. The
+chosen language is a strong hint, not a filter: it decides short or unclear
+speech, while clear speech in another language is still written as spoken. When
+Settings follows the keyboard, the active keyboard language is used.
+
 ## Run source and IPC checks only
 
 ```powershell

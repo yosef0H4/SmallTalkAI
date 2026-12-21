@@ -1021,6 +1021,13 @@ fn handle_control(command: ShellCommand, context: ControlContext<'_>) -> ShellRe
             } else {
                 None
             };
+            let requested_language = language.as_deref().filter(|_| !preview);
+            let fallback = requested_language
+                .and_then(|id| smalltalkai::modules::keyboard_fallback(config, id));
+            let fallback_from = requested_language
+                .filter(|_| fallback.is_some())
+                .map(str::to_owned);
+            let language = fallback.map(str::to_owned).or(language);
             let route_language = language.as_deref().unwrap_or("single");
             let remote_stt = !preview
                 && config.speech.provider_for(route_language)
@@ -1032,7 +1039,12 @@ fn handle_control(command: ShellCommand, context: ControlContext<'_>) -> ShellRe
                     config.model_dir_path().join("__remote_stt__.gguf"),
                 )
             } else {
-                let runtime = smalltalkai::modules::stt_runtime(config, route_language);
+                let runtime = config.model_path_for(route_language).map_or_else(
+                    || smalltalkai::modules::stt_runtime(config, route_language),
+                    |model| {
+                        smalltalkai::modules::stt_runtime_for_model(config, route_language, &model)
+                    },
+                );
                 let runtime_ready = smalltalkai::modules::runtime_ready(runtime.as_deref());
                 let model_ready = smalltalkai::modules::stt_model_ready(config, route_language);
                 if !runtime_ready || !model_ready {
@@ -1167,6 +1179,25 @@ fn handle_control(command: ShellCommand, context: ControlContext<'_>) -> ShellRe
                 .values
                 .insert("language".into(), language.as_str().into());
             events.push(event);
+            if let Some(requested) = fallback_from {
+                let requested =
+                    smalltalkai::capture::input_language::normalize_language(&requested)
+                        .map_or(requested, |language| language.name);
+                let fallback = smalltalkai::capture::input_language::normalize_language(&language)
+                    .map_or_else(|| language.clone(), |language| language.name);
+                let args = [
+                    ("requested", requested.as_str()),
+                    ("fallback", fallback.as_str()),
+                ];
+                let id = "notice.dictationLanguageFallback";
+                let text = smalltalkai::localization::format(id, &args);
+                overlay.notify_warning(&text, Duration::from_secs(4));
+                let mut notice = notice_event_for_session(NoticeLevel::Warning, &text, session_id);
+                notice
+                    .values
+                    .extend(smalltalkai::localization::message_values(id, &args));
+                events.push(notice);
+            }
             if !remote_stt {
                 warming.insert(session_id);
                 let worker = Arc::clone(worker);
@@ -1366,7 +1397,8 @@ fn handle_control(command: ShellCommand, context: ControlContext<'_>) -> ShellRe
                     "no installed model assigned for language {language}"
                 ));
             };
-            let runtime = smalltalkai::modules::stt_runtime(config, &language);
+            let runtime =
+                smalltalkai::modules::stt_runtime_for_model(config, &language, &model_path);
             if !smalltalkai::modules::runtime_ready(runtime.as_deref()) {
                 return ShellResponse::error(format!(
                     "STT runtime is not ready for language {language}"
@@ -2718,12 +2750,18 @@ fn idle_worker_config(config: &AppConfig) -> Result<WorkerConfig> {
 }
 
 fn worker_config(config: &AppConfig, language: &str, model_path: PathBuf) -> Result<WorkerConfig> {
-    let runtime_dir = smalltalkai::modules::stt_runtime(config, language)
+    let runtime_dir = smalltalkai::modules::stt_runtime_for_model(config, language, &model_path)
+        .or_else(|| smalltalkai::modules::stt_runtime(config, language))
         .unwrap_or_else(|| config.parakeet_runtime_dir_path());
     Ok(WorkerConfig {
         executable: sibling_executable("smalltalkai-infer")?,
         vulkan_adapter: smalltalkai::modules::dictation_vulkan_adapter(config, &runtime_dir),
         runtime_dir,
+        transcription_language: smalltalkai::models::transcription_language(
+            &config.speech,
+            language,
+            &model_path,
+        ),
         model_path,
         log_path: AppConfig::infer_log_path(),
         log_level: config.diagnostics.log_level.clone(),

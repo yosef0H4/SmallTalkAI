@@ -1,4 +1,5 @@
 {
+  "notice.dictationLanguageFallback": "Dictation is unavailable for {requested}. Using {fallback}.",
   "settings.close_unsaved_warning": "You have unsaved changes. Closing Settings without saving will discard them.",
   "settings.keep_editing": "Keep editing",
   "settings.discard_and_close": "Discard and close",

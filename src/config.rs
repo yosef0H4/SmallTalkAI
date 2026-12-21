@@ -411,6 +411,11 @@ pub struct SpeechConfig {
     pub selection_mode: ModelSelectionMode,
     pub single_model_filename: Option<String>,
     pub language_models: std::collections::BTreeMap<String, Option<String>>,
+    #[serde(default)]
+    pub fallback_language: Option<String>,
+    /// Spoken language for the single model: "auto" or an ISO 639-1 code.
+    #[serde(default = "auto_transcription_language")]
+    pub transcription_language: String,
     pub idle_worker_timeout_secs: u64,
     pub worker_shutdown_grace_ms: u64,
 }
@@ -430,6 +435,10 @@ pub struct RemoteSttConfig {
     pub model: String,
     pub fallback_to_local: bool,
     pub timeout_ms: u64,
+}
+
+fn auto_transcription_language() -> String {
+    "auto".into()
 }
 
 fn remote_feature_key_default(value: &bool) -> bool {
@@ -655,6 +664,8 @@ impl Default for AppConfig {
                 selection_mode: ModelSelectionMode::FollowKeyboard,
                 single_model_filename: None,
                 language_models: Default::default(),
+                transcription_language: auto_transcription_language(),
+                fallback_language: None,
                 idle_worker_timeout_secs: 180,
                 worker_shutdown_grace_ms: 2_000,
             },
@@ -859,6 +870,10 @@ impl AppConfig {
             anyhow::ensure!(valid_language_id(language), "Invalid remote route language");
             route.validate(reader_core::routing::Feature::Stt)?;
         }
+        anyhow::ensure!(
+            valid_language_id(&self.speech.transcription_language),
+            "invalid transcription language"
+        );
         for language in self.speech.language_models.keys() {
             anyhow::ensure!(valid_language_id(language), "invalid language identifier");
         }
@@ -1015,6 +1030,17 @@ impl AppConfig {
                 }
             }
         }
+        if !valid_language_id(&normalized.speech.transcription_language) {
+            normalized.speech.transcription_language = auto_transcription_language();
+        }
+        if normalized
+            .speech
+            .fallback_language
+            .as_deref()
+            .is_some_and(|id| id == "auto" || id == "single" || !valid_language_id(id))
+        {
+            normalized.speech.fallback_language = None;
+        }
         normalized.speech.vulkan_adapter = input["speech"]["vulkan_adapter"]
             .as_str()
             .filter(|id| id.len() == 32 && id.bytes().all(|digit| digit.is_ascii_hexdigit()))
@@ -1032,12 +1058,16 @@ impl AppConfig {
             }
         }
         if let Some(map) = input["speech"]["language_runtimes"].as_object() {
+            let registry = reader_core::routing::registry();
             for (language, value) in map.iter().take(128) {
                 if valid_language_id(language)
                     && (value.is_null()
-                        || value
-                            .as_str()
-                            .is_some_and(|v| v == "parakeet-vulkan" || v == "parakeet-cuda"))
+                        || value.as_str().is_some_and(|id| {
+                            registry.runtimes.iter().any(|runtime| {
+                                runtime.feature == reader_core::routing::Feature::Stt
+                                    && runtime.id == id
+                            })
+                        }))
                 {
                     normalized
                         .speech
@@ -1403,8 +1433,8 @@ pub fn validate_model_filename(filename: &str) -> Result<()> {
         "model filename must not be empty"
     );
     anyhow::ensure!(
-        filename.ends_with(".gguf"),
-        "model filename must end with .gguf"
+        crate::models::is_model_filename(filename),
+        "model filename must end with .gguf or match a catalogued model"
     );
     anyhow::ensure!(
         !filename.contains('/') && !filename.contains('\\') && !filename.contains(".."),
@@ -1996,6 +2026,51 @@ mod tests {
             output.delivery_for_app(Some("org.kitty")),
             TextDeliveryMode::Type
         );
+    }
+
+    #[test]
+    fn transcription_language_defaults_to_auto_and_round_trips() {
+        let language = |speech: serde_json::Value| {
+            AppConfig::normalize_json(&serde_json::json!({ "speech": speech }))
+                .speech
+                .transcription_language
+        };
+        assert_eq!(language(serde_json::json!({})), "auto");
+        for saved in ["ar", "en"] {
+            assert_eq!(
+                language(serde_json::json!({"transcription_language": saved})),
+                saved
+            );
+        }
+        for invalid in [serde_json::json!("AR!"), serde_json::json!(""), 7.into()] {
+            assert_eq!(
+                language(serde_json::json!({"transcription_language": invalid})),
+                "auto"
+            );
+        }
+    }
+
+    #[test]
+    fn saved_dictation_runtime_choices_round_trip() {
+        let config = AppConfig::normalize_json(&serde_json::json!({
+            "speech": {"language_runtimes": {
+                "en": "crispasr-vulkan", "ar": "crispasr-cuda", "fr": "crispasr-cpu",
+                "es": "parakeet-vulkan", "de": "paddle-webgpu", "it": "unknown"
+            }}
+        }));
+        let expected = [
+            ("en", "crispasr-vulkan"),
+            ("ar", "crispasr-cuda"),
+            ("fr", "crispasr-cpu"),
+            ("es", "parakeet-vulkan"),
+        ];
+        assert_eq!(config.speech.language_runtimes.len(), expected.len());
+        for (language, runtime) in expected {
+            assert_eq!(
+                config.speech.language_runtimes[language].as_deref(),
+                Some(runtime)
+            );
+        }
     }
 
     #[test]

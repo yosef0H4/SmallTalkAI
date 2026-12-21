@@ -5726,6 +5726,7 @@ dependencies = [
  "flate2",
  "futures-lite",
  "futures-util",
+ "hound",
  "image",
  "isolang",
  "ksni",

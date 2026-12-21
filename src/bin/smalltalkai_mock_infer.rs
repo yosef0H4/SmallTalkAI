@@ -51,12 +51,17 @@ fn main() -> Result<()> {
     );
     let mut input = BufReader::new(stdin());
     let mut output = stdout();
+    let mut language = args.language;
     loop {
         let frame = read_frame(&mut input)?;
         match frame.kind {
             MessageType::Hello if mode.contains("hang-handshake") => sleep_forever(),
             MessageType::Hello => write_frame(&mut output, &Frame::empty(MessageType::HelloAck))?,
             MessageType::Ping => write_frame(&mut output, &Frame::empty(MessageType::Pong))?,
+            MessageType::SetLanguage => {
+                language = frame.body_as_text()?;
+                write_frame(&mut output, &Frame::empty(MessageType::SetLanguageAck))?;
+            }
             MessageType::WarmUp => {
                 write_frame(&mut output, &Frame::empty(MessageType::ModelLoaded))?;
                 write_frame(&mut output, &Frame::empty(MessageType::WarmUpAck))?;
@@ -87,7 +92,11 @@ fn main() -> Result<()> {
                     &Frame::text(
                         MessageType::Transcript,
                         frame.session_id,
-                        "mock مرحبا 世界 🙂",
+                        if mode == "echo-language.gguf" {
+                            language.as_str()
+                        } else {
+                            "mock مرحبا 世界 🙂"
+                        },
                     ),
                 )?;
             }

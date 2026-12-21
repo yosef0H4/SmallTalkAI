@@ -8,6 +8,7 @@ build = "build.rs"
 autobins = false
 
 [dependencies]
+hound = "3.5"
 tokio = { version = "1", features = ["rt", "time", "macros"] }
 reader-core = { path = "reader/crates/reader-core", features = ["desktop-audio"] }
 flate2 = "1"

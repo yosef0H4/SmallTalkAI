@@ -18,6 +18,11 @@ const f = require('./settings-fixture.cjs');
     let whisperInstalled = false;
     await page.route('**/api/modules', route => {
       const catalog = f.inventory();
+      catalog.runtimes.unshift({
+        id: 'crispasr-cuda', feature: 'stt', engine: 'crispasr', backend: 'cuda',
+        label: 'CrispASR · CUDA', asset: 'crispasr-cuda', action_asset: 'nvidia-runtime',
+        installed: false, directory: '/assets/crispasr-cuda',
+      });
       catalog.runtimes.push({id:'whisper-gpu',feature:'stt',engine:'whisper',backend:'vulkan',label:'Whisper Vulkan',asset:null,installed:whisperInstalled,directory:null});
       catalog.models.push({id:'whisper-tiny',feature:'stt',engine:'whisper',label:'Whisper Tiny',languages:['en'],asset:null,installed:false});
       return route.fulfill({json:catalog});

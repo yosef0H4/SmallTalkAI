@@ -16,6 +16,24 @@ Vulkan and Sherpa-ONNX CPU shared-library releases.
 - Parakeet/GGUF speech model files under `runtime/external/parakeet-runtime/.../models/`, when included in a packaged build.
 - Rust crate dependencies compiled into the SmallTalkAI binaries, as recorded in `Cargo.lock`.
 
+SmallTalkAI includes [CrispASR v0.8.57](https://github.com/CrispStrobe/CrispASR/releases/tag/v0.8.57)
+CPU and Vulkan runtimes, and can download its CUDA runtime, under the MIT license. The Linux
+runtimes carry OpenBLAS and reference BLAS (BSD 3-Clause) and the GCC runtime libraries libgomp and
+libgfortran (GPL-3.0 with the GCC Runtime Library Exception) and libquadmath (LGPL-2.1-or-later).
+The optional Cohere transcription weights are Apache 2.0 GGUF conversions
+from the CrispASR maintainer, derived from the Cohere Labs models.
+
+- [Transcribe 2.0 Nano GGUF](https://huggingface.co/cstr/cohere-transcribe-2.0-nano-GGUF)
+- [Transcribe 2.0 GGUF](https://huggingface.co/cstr/cohere-transcribe-2.0-GGUF)
+- [Transcribe 03-2026 GGUF](https://huggingface.co/cstr/cohere-transcribe-03-2026-GGUF)
+- [Transcribe Arabic GGUF](https://huggingface.co/cstr/cohere-transcribe-arabic-07-2026-GGUF)
+
+Other optional CrispASR model downloads retain their upstream model licenses.
+The pinned GGUF model cards are linked from the download URLs in
+`assets/catalog/crispasr-models.json`. Whisper weights use the
+[whisper.cpp project’s GGML conversions](https://huggingface.co/ggerganov/whisper.cpp).
+
+
 The optional Arabic model `lemura-arabic-asr-lite-q8_0.gguf` is converted from
 [`lemuralabs/lemura-arabic-asr-lite`](https://huggingface.co/lemuralabs/lemura-arabic-asr-lite)
 by Lemura AI Labs. The source model is licensed under Creative Commons

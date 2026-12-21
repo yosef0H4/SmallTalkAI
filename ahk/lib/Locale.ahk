@@ -1,5 +1,5 @@
 ; Generated from desktop catalogs and tray menu. Run node web/settings/tools/locales.mjs.
-; catalog-sha256: 77ad49b5c8881dd4fa13af2d8597477f2a136cd8ea27e72278e80f8c005c5dae
+; catalog-sha256: 98b5ec20612f6d69e6aa4694efb1c257a25dd3c640722a40e84c5620e1f0ac58
 UiSetLanguage(language := "auto") {
     global SmallTalkAIUiLocale
     if language = "auto"
@@ -9,6 +9,7 @@ UiSetLanguage(language := "auto") {
 UiText(id, args := unset) {
     global SmallTalkAIUiLocale
     static english := Map(
+        "notice.dictationLanguageFallback", "Dictation is unavailable for {requested}. Using {fallback}.",
         "settings.close_unsaved_warning", "You have unsaved changes. Closing Settings without saving will discard them.",
         "settings.keep_editing", "Keep editing",
         "settings.discard_and_close", "Discard and close",
@@ -248,6 +249,7 @@ UiText(id, args := unset) {
         "reader.next.preparing", "Next page · preparing"
     )
     static arabic := Map(
+        "notice.dictationLanguageFallback", "الإملاء غير متاح باللغة {requested}. تُستخدم اللغة {fallback}.",
         "settings.close_unsaved_warning", "لديك تغييرات غير محفوظة. ستفقدها إذا أغلقت الإعدادات دون حفظها.",
         "settings.keep_editing", "متابعة التحرير",
         "settings.discard_and_close", "تجاهل التغييرات والإغلاق",

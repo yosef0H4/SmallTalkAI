@@ -1,9 +1,9 @@
 Name:           smalltalkai
 Version:        0.3.1
-Release:        68%{?dist}
+Release:        74%{?dist}
 %global __provides_exclude_from ^/usr/lib/smalltalkai/.*\.so.*$
-# These dependencies are resolved by the app's selected Sherpa/ONNX runtime.
-%global __requires_exclude ^lib(onnxruntime|sherpa-onnx-c-api)[.]so([.]1)?[(]
+# These dependencies ship inside each bundled runtime.
+%global __requires_exclude ^lib(onnxruntime|sherpa-onnx-c-api|ggml|ggml-base|ggml-cpu|ggml-vulkan|openblas|blas|gfortran|quadmath)[.]so([.][0-9]+)?[(]
 Summary:        Local dictation, read aloud, and screen text for Linux desktops
 License:        GPL-2.0-only AND MIT AND OFL-1.1 AND CC-BY-SA-3.0
 URL:            https://github.com/yosef0H4/SmallTalkAI

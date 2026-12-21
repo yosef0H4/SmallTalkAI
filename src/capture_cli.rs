@@ -140,6 +140,11 @@ pub fn local_fallback_worker_config(
         executable,
         vulkan_adapter: crate::modules::dictation_vulkan_adapter(config, &runtime),
         runtime_dir: runtime,
+        transcription_language: crate::models::transcription_language(
+            &config.speech,
+            language,
+            &model_path,
+        ),
         model_path,
         log_path: AppConfig::infer_log_path(),
         log_level: config.diagnostics.log_level.clone(),

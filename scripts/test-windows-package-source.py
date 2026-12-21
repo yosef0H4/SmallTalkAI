@@ -17,7 +17,8 @@ if "IncludeModel" in builder:
 if "InferenceLibraries" not in builder or "ParakeetSource" in builder:
     errors.append("Windows distribution must reject unintended inference runtimes")
 if 'assets stage-bundled' not in builder or not all(runtime in builder for runtime in (
-        'parakeet-vulkan-windows', 'sherpa-cpu-windows', 'paddle-webgpu-windows')):
+        'parakeet-vulkan-windows', 'crispasr-cpu-windows', 'crispasr-vulkan-windows',
+        'sherpa-cpu-windows', 'paddle-webgpu-windows')):
     errors.append("Windows distribution must ship verified Vulkan, CPU, and WebGPU runtimes")
 if 'build-dawn-runtime.py' not in builder or builder.find('build-dawn-runtime.py') < builder.find('assets stage-bundled'):
     errors.append("Windows distribution must replace the stock WebGPU DLL with the source-built Dawn runtime")

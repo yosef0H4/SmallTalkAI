@@ -182,13 +182,13 @@ loader_paths = [
     for path, body in all_active_rs.items()
     if "use libloading::Library" in body or "libloading::Library" in body
 ]
-allowed_loader_paths = {"src/infer/parakeet_native.rs", "src/capture/overlay_font.rs"}
+allowed_loader_paths = {"src/infer/parakeet_native.rs", "src/infer/crispasr.rs", "src/capture/overlay_font.rs"}
 if set(loader_paths) != allowed_loader_paths:
     errors.append(
-        "libloading imports must be limited to the Parakeet infer loader and Linux font helper, "
+        "libloading imports must be limited to the inference worker loaders and Linux font helper, "
         f"got {loader_paths}"
     )
-need("src/bin/smalltalkai_infer.rs", "ParakeetNative", "The capture supervisor owns the idle policy", "MessageType::WarmUp", "MessageType::ModelLoaded", "MessageType::WarmUpAck", "model warm-up begin", "model warm-up end")
+need("src/bin/smalltalkai_infer.rs", "ParakeetNative", "CrispAsr::load", "The capture supervisor owns the idle policy", "MessageType::WarmUp", "MessageType::ModelLoaded", "MessageType::WarmUpAck", "model warm-up begin", "model warm-up end")
 need("src/capture/inference_supervisor.rs", "idle timeout reached; terminating disposable inference worker", "defer_idle_shutdown")
 need("src/capture/inference_supervisor.rs", "shutdown_now", "force-terminating inference worker", "handshake failed; terminating child", "shutdown_shared", "force_terminate_pid", "pid_tracker", "pub fn warm_up(&mut self, on_model_loaded: impl FnMut()) -> Result<()>", "warm_up_with_progress", "if worker.ready", "MessageType::WarmUp", "MessageType::ModelLoaded", "MessageType::WarmUpAck")
 need("src/bin/smalltalkai_capture.rs", "BackgroundResult::ModelLoading", "reusing ready speech model; no warm-up needed", 'ServiceEvent::simple("model_reused")')
@@ -207,7 +207,8 @@ need("src/capture/audio.rs", "choose_input_device_id", "preferred_microphone_fal
 need("src/bin/smalltalkai_infer.rs", "log_level: LogLevel", "&args.log_level", "inference_device: InferenceDevice", "PARAKEET_DEVICE", "InferenceDevice::Cpu", "InferenceDevice::Gpu", "InferenceDevice::Auto", "Vulkan0", "language: String")
 need("src/config.rs", "CONFIG_SCHEMA_VERSION: u32 = 10", "pub struct GeneralConfig", "pub struct AudioConfig", "pub struct SpeechConfig", "pub struct OutputConfig", "pub struct CleanupConfig", "pub struct DiagnosticsConfig", "normalize_json", "malformed_json_is_preserved", "pub enum RecordingMode", "pub enum InferenceDevice", "pub enum SpeechLanguage", "pub enum ModelSelectionMode", "single_model_filename", "language_models", "pub enum LinuxHotkeyBackend", "pub struct SmartPasteRule", "smart_paste_rules", "linux_hotkey_backend", "enabled_delivery_modes", "toggle_cleanup_hotkey", "Clipboard", "Gpu", "Auto", "auto_inference_device")
 need("src/capture/input_language.rs", "GetForegroundWindow", "GetWindowThreadProcessId", "GetKeyboardLayout", "GetKeyboardLayoutList", "GetLocaleInfoW", "normalize_language")
-need("src/bin/smalltalkai_capture.rs", "speech_language: language.into()", "resolve_recording_model", "skipped_recording_response", "frozen_worker")
+need("src/bin/smalltalkai_capture.rs", "speech_language: language.into()", "resolve_recording_model", "skipped_recording_response", "frozen_worker", "transcription_language(")
+need("src/infer/crispasr.rs", "crispasr_session_transcribe_lang")
 need("src/infer/parakeet_native.rs", "preferred_gpu_device", "select_windows_vulkan_device", "GGML_VK_VISIBLE_DEVICES", "vulkan_devices", "_putenv_s", "gpu_unavailable: Vulkan requires an available physical GPU")
 need("src/infer/parakeet_native.rs", "storage_buffer16_bit_access", "requested_vulkan_adapter")
 need("scripts/onnxruntime-webgpu-adapters.patch", "SmallTalkAIWebGpuVisitAdaptersV1", "adapter_info.adapterType != wgpu::AdapterType::CPU")

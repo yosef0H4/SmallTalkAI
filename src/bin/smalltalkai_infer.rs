@@ -2,6 +2,7 @@ use anyhow::{Context, Result};
 use clap::Parser;
 use smalltalkai::config::{InferenceDevice, LogLevel};
 use smalltalkai::infer::chunks::{transcribe_pcm_chunks, SAMPLE_RATE};
+use smalltalkai::infer::crispasr::CrispAsr;
 use smalltalkai::infer::parakeet_native::ParakeetNative;
 use smalltalkai::infer::protocol::{read_frame, write_frame, Frame, MessageType};
 use std::io::{stdin, stdout, BufReader};
@@ -10,7 +11,7 @@ use std::path::PathBuf;
 #[derive(Debug, Parser)]
 #[command(
     name = "smalltalkai-infer",
-    about = "Disposable SmallTalkAI Parakeet inference worker"
+    about = "Disposable SmallTalkAI inference worker"
 )]
 struct Args {
     #[arg(long)]
@@ -23,20 +24,20 @@ struct Args {
     log_level: LogLevel,
     #[arg(long, value_enum, default_value = "auto")]
     inference_device: InferenceDevice,
-    #[arg(long, default_value = "english")]
+    #[arg(long, default_value = "auto")]
     language: String,
     #[arg(long, default_value_t = 180)]
     idle_timeout_secs: u64,
 }
 
 fn main() -> Result<()> {
-    let args = Args::parse();
+    let mut args = Args::parse();
     smalltalkai::logging::init_component("infer", &args.log_path, &args.log_level)?;
     apply_inference_device(&args.inference_device);
     tracing::info!(pid = std::process::id(), model = %args.model_path.display(), inference_device = args.inference_device.as_str(), language = args.language.as_str(), "disposable inference worker started");
     let mut input = BufReader::new(stdin());
     let mut output = stdout();
-    let mut engine: Option<ParakeetNative> = None;
+    let mut engine: Option<Engine> = None;
     // The capture supervisor owns the idle policy. Keeping a second timer in
     // this child can unload the model during a long recording, before PCM is
     // sent for transcription.
@@ -51,6 +52,14 @@ fn main() -> Result<()> {
         match frame.kind {
             MessageType::Hello => write_frame(&mut output, &Frame::empty(MessageType::HelloAck))?,
             MessageType::Ping => write_frame(&mut output, &Frame::empty(MessageType::Pong))?,
+            MessageType::SetLanguage => {
+                let language = frame.body_as_text()?;
+                if let Some(Engine::CrispAsr(engine)) = engine.as_mut() {
+                    engine.set_language(&language)?;
+                }
+                args.language = language;
+                write_frame(&mut output, &Frame::empty(MessageType::SetLanguageAck))?;
+            }
             MessageType::WarmUp => {
                 ensure_engine(&mut engine, &args)?;
                 write_frame(&mut output, &Frame::empty(MessageType::ModelLoaded))?;
@@ -142,12 +151,52 @@ fn apply_inference_device(device: &InferenceDevice) {
     }
 }
 
-fn ensure_engine(engine: &mut Option<ParakeetNative>, args: &Args) -> Result<()> {
+enum Engine {
+    Parakeet(ParakeetNative),
+    CrispAsr(CrispAsr),
+}
+
+impl Engine {
+    fn transcribe_pcm16_16k(&self, samples: &[i16]) -> Result<String> {
+        match self {
+            Self::Parakeet(engine) => engine.transcribe_pcm16_16k(samples),
+            Self::CrispAsr(engine) => engine.transcribe_pcm16_16k(samples),
+        }
+    }
+
+    fn transcribe_wav(&self, path: &std::path::Path) -> Result<String> {
+        match self {
+            Self::Parakeet(engine) => engine.transcribe_wav(path),
+            Self::CrispAsr(engine) => engine.transcribe_wav(path),
+        }
+    }
+}
+
+fn ensure_engine(engine: &mut Option<Engine>, args: &Args) -> Result<()> {
     if engine.is_none() {
         tracing::info!(runtime = %args.runtime_dir.display(), model = %args.model_path.display(), "model load begin");
+        let filename = args
+            .model_path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or_default();
         *engine = Some(
-            ParakeetNative::load(&args.runtime_dir, &args.model_path)
-                .context("loading Parakeet model")?,
+            if smalltalkai::models::model_engine(filename) == "crispasr" {
+                Engine::CrispAsr(
+                    CrispAsr::load(
+                        &args.runtime_dir,
+                        &args.model_path,
+                        args.inference_device.effective() != InferenceDevice::Cpu,
+                        &args.language,
+                    )
+                    .context("loading CrispASR model")?,
+                )
+            } else {
+                Engine::Parakeet(
+                    ParakeetNative::load(&args.runtime_dir, &args.model_path)
+                        .context("loading Parakeet model")?,
+                )
+            },
         );
         tracing::info!(model = %args.model_path.display(), "model load end");
     }

@@ -1,0 +1,216 @@
+use anyhow::{Context, Result};
+use libloading::Library;
+use std::ffi::{c_char, c_int, c_void, CStr, CString};
+use std::path::{Path, PathBuf};
+use std::ptr::NonNull;
+
+use crate::capture::audio::{downmix_interleaved, LinearResampler};
+use crate::infer::chunks::SAMPLE_RATE;
+
+type Handle = *mut c_void;
+type Free = unsafe extern "C" fn(Handle);
+
+pub fn library_path(runtime: &Path) -> PathBuf {
+    if cfg!(windows) {
+        runtime.join("bin/crispasr.dll")
+    } else {
+        runtime.join("lib/libcrispasr.so")
+    }
+}
+
+// The CPU, CUDA, and Vulkan distributions use the same C ABI.
+fn gpu_backend(runtime: &Path) -> Result<Option<(&'static CStr, &'static CStr)>> {
+    let library = |linux: &str, windows: &str| {
+        runtime
+            .join(if cfg!(windows) { windows } else { linux })
+            .is_file()
+    };
+    if library("lib/libggml-cuda.so.1", "bin/ggml-cuda.dll") {
+        return Ok(Some((c"cuda", c"CUDA0")));
+    }
+    if library("lib/libggml-vulkan.so.1", "bin/ggml-vulkan.dll") {
+        #[cfg(any(windows, target_os = "linux"))]
+        {
+            let gpu = super::parakeet_native::pin_crispasr_vulkan_adapter()?;
+            tracing::info!(%gpu, "requested CrispASR Vulkan adapter");
+        }
+        return Ok(Some((c"vulkan", c"Vulkan0")));
+    }
+    Ok(None)
+}
+
+// ABI from CrispASR v0.8.57. Version 1 uses the runtime's defaults for
+// flash attention and layer offload.
+#[repr(C)]
+struct OpenParams {
+    abi_version: c_int,
+    threads: c_int,
+    use_gpu: c_int,
+    verbosity: c_int,
+    reserved: [c_int; 8],
+}
+
+pub struct CrispAsr {
+    session: NonNull<c_void>,
+    language: CString,
+    close: Free,
+    decode: unsafe extern "C" fn(Handle, *const f32, c_int, *const c_char) -> Handle,
+    segment_count: unsafe extern "C" fn(Handle) -> c_int,
+    segment_text: unsafe extern "C" fn(Handle, c_int) -> *const c_char,
+    free_result: Free,
+    _library: Library,
+}
+
+impl CrispAsr {
+    pub fn set_language(&mut self, language: &str) -> Result<()> {
+        self.language = CString::new(language)?;
+        Ok(())
+    }
+
+    pub fn load(runtime: &Path, model: &Path, use_gpu: bool, language: &str) -> Result<Self> {
+        let path = library_path(runtime);
+        let model = CString::new(model.to_string_lossy().as_bytes())?;
+        let language = CString::new(language)?;
+        let backend = if use_gpu { gpu_backend(runtime)? } else { None };
+        let threads = std::thread::available_parallelism().map_or(1, |count| count.get().min(8));
+        let params = OpenParams {
+            abi_version: 1,
+            threads: threads as c_int,
+            use_gpu: c_int::from(backend.is_some()),
+            verbosity: 1,
+            reserved: [0; 8],
+        };
+
+        // Resolve all symbols before opening the session so an incompatible
+        // library cannot leave a live model behind.
+        unsafe {
+            #[cfg(windows)]
+            let library: Library = {
+                use libloading::os::windows::{
+                    LOAD_LIBRARY_SEARCH_DEFAULT_DIRS, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR,
+                };
+                libloading::os::windows::Library::load_with_flags(
+                    &path,
+                    LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS,
+                )
+                .map(Into::into)
+                .with_context(|| format!("loading {}", path.display()))?
+            };
+            #[cfg(not(windows))]
+            let library =
+                Library::new(&path).with_context(|| format!("loading {}", path.display()))?;
+            let open = library.get::<unsafe extern "C" fn(
+                *const c_char,
+                *const c_char,
+                *const OpenParams,
+            ) -> Handle>(b"crispasr_session_open_with_params")?;
+            let close = *library.get(b"crispasr_session_close")?;
+            let decode = *library.get(b"crispasr_session_transcribe_lang")?;
+            let segment_count = *library.get(b"crispasr_session_result_n_segments")?;
+            let segment_text = *library.get(b"crispasr_session_result_segment_text")?;
+            let free_result = *library.get(b"crispasr_session_result_free")?;
+            if let Some((backend, device)) = backend {
+                let set_backend = library
+                    .get::<unsafe extern "C" fn(*const c_char)>(b"crispasr_set_gpu_backend")?;
+                #[cfg(windows)]
+                let ggml = Library::new(path.with_file_name("ggml.dll"))?;
+                #[cfg(not(windows))]
+                let ggml = &library;
+                let by_name = ggml.get::<unsafe extern "C" fn(*const c_char) -> Handle>(
+                    b"ggml_backend_dev_by_name",
+                )?;
+                let description = ggml.get::<unsafe extern "C" fn(Handle) -> *const c_char>(
+                    b"ggml_backend_dev_description",
+                )?;
+                let native = NonNull::new(by_name(device.as_ptr())).with_context(|| {
+                    format!(
+                        "gpu_unavailable: CrispASR cannot find {}",
+                        device.to_string_lossy()
+                    )
+                })?;
+                let name = CStr::from_ptr(description(native.as_ptr())).to_string_lossy();
+                tracing::info!(backend = %backend.to_string_lossy(), gpu = %name, "CrispASR GPU");
+                set_backend(backend.as_ptr());
+            }
+            let session = NonNull::new(open(model.as_ptr(), std::ptr::null(), &params))
+                .context("CrispASR could not open the model")?;
+            Ok(Self {
+                session,
+                language,
+                close,
+                decode,
+                segment_count,
+                segment_text,
+                free_result,
+                _library: library,
+            })
+        }
+    }
+
+    pub fn transcribe_pcm16_16k(&self, samples: &[i16]) -> Result<String> {
+        let pcm = samples
+            .iter()
+            .map(|&sample| f32::from(sample) / 32768.0)
+            .collect::<Vec<_>>();
+        self.transcribe(&pcm)
+    }
+
+    pub fn transcribe_wav(&self, path: &Path) -> Result<String> {
+        let mut wav = hound::WavReader::open(path).context("opening WAV for Cohere")?;
+        let spec = wav.spec();
+        anyhow::ensure!(
+            spec.channels > 0 && spec.sample_rate > 0,
+            "invalid WAV format"
+        );
+        let pcm: Vec<f32> = match spec.sample_format {
+            hound::SampleFormat::Float => wav.samples::<f32>().collect::<Result<_, _>>()?,
+            hound::SampleFormat::Int => {
+                let scale = 2_f32.powi(i32::from(spec.bits_per_sample) - 1);
+                wav.samples::<i32>()
+                    .map(|sample| sample.map(|value| value as f32 / scale))
+                    .collect::<Result<_, _>>()?
+            }
+        };
+        let mono = downmix_interleaved(&pcm, spec.channels.into());
+        if spec.sample_rate == SAMPLE_RATE {
+            return self.transcribe(&mono);
+        }
+        let samples = LinearResampler::new(spec.sample_rate, SAMPLE_RATE).process(&mono);
+        self.transcribe(&samples)
+    }
+
+    fn transcribe(&self, pcm: &[f32]) -> Result<String> {
+        if pcm.is_empty() {
+            return Ok(String::new());
+        }
+        let count = c_int::try_from(pcm.len()).context("audio exceeds CrispASR sample limit")?;
+        // The result owns its UTF-8 segment strings until free_result.
+        unsafe {
+            let result = NonNull::new((self.decode)(
+                self.session.as_ptr(),
+                pcm.as_ptr(),
+                count,
+                self.language.as_ptr(),
+            ))
+            .context("CrispASR transcription failed")?;
+            let mut segments = Vec::new();
+            for index in 0..(self.segment_count)(result.as_ptr()) {
+                let text = (self.segment_text)(result.as_ptr(), index);
+                if !text.is_null() {
+                    let text = CStr::from_ptr(text).to_string_lossy();
+                    if !text.trim().is_empty() {
+                        segments.push(text.trim().to_owned());
+                    }
+                }
+            }
+            (self.free_result)(result.as_ptr());
+            Ok(segments.join(" "))
+        }
+    }
+}
+
+impl Drop for CrispAsr {
+    fn drop(&mut self) {
+        unsafe { (self.close)(self.session.as_ptr()) };
+    }
+}

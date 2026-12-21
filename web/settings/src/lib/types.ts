@@ -42,6 +42,8 @@ export interface Config {
     selection_mode: "single_model" | "follow_keyboard";
     single_model_filename: string | null;
     language_models: Record<string, string | null>;
+    transcription_language: string;
+    fallback_language?: string | null;
     idle_worker_timeout_secs: number;
     worker_shutdown_grace_ms: number;
   };

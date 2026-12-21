@@ -58,6 +58,7 @@ const makeConfig = () => ({
     language_models: {},
     language_runtimes: {},
     language_devices: {},
+    transcription_language: "auto",
     idle_worker_timeout_secs: 180,
     worker_shutdown_grace_ms: 2000,
   },
@@ -249,9 +250,10 @@ const moduleModels = [
   {id:"supertonic3",feature:"tts",engine:"sherpa",label:"Supertonic 3",languages:["ar","en"],asset:"supertonic3",benchmark_score:benchmarkScores.get('supertonic3')},
   {id:"paddle-ar-en",feature:"ocr",engine:"paddleocr",label:"PaddleOCR Arabic + English",languages:["ar","en"],asset:"paddle-ar-en"},
 ];
+const nvidiaAdapter = {id:"a".repeat(32),name:"NVIDIA GeForce GTX 1070",vendor_id:0x10de,kind:1};
 function inventory() {
   const recommend = row => options.recommendations && Object.hasOwn(options.recommendations,row.id) ? {...row,recommended:!!options.recommendations[row.id],recommendation:options.recommendations[row.id]} : row;
-  return {runtimes:runtimes.map(r=>recommend({...r,installed:r.asset ? !!assets.find(a=>a.id===r.asset)?.installed : !!r.installed})),models:[...models.map(m=>recommend({id:m.file,feature:"stt",engine:"parakeet",label:m.family,languages:m.languages.map(l=>l.match(/\(([^)]+)\)/)?.[1]).filter(Boolean),installed:m.installed,asset:null,recommended:m.recommended,size_mb:m.size_mb,benchmark_wer:m.benchmark_wer??null})),...moduleModels.map(m=>recommend({...m,installed:!!assets.find(a=>a.id===m.asset)?.installed}))]};
+  return {vulkan_adapters:[nvidiaAdapter],runtimes:runtimes.map(r=>recommend({...r,installed:r.asset ? !!assets.find(a=>a.id===r.asset)?.installed : !!r.installed})),models:[...models.map(m=>recommend({id:m.file,feature:"stt",engine:"parakeet",label:m.family,languages:m.languages.map(l=>l.match(/\(([^)]+)\)/)?.[1]).filter(Boolean),installed:m.installed,asset:null,recommended:m.recommended,size_mb:m.size_mb,benchmark_wer:m.benchmark_wer??null})),...moduleModels.map(m=>recommend({...m,installed:!!assets.find(a=>a.id===m.asset)?.installed}))]};
 }
 function installFixture(id) {
   const asset=assets.find(a=>a.id===id); const model=models.find(m=>m.file===id); const runtime=runtimes.find(r=>r.id===id);
@@ -526,6 +528,7 @@ module.exports = {
   runtimes,
   installFixture,
   inventory,
+  nvidiaAdapter,
   makeConfig,
   setConfig(value) {
     serverConfig = value;

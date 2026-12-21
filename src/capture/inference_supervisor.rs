@@ -30,6 +30,8 @@ pub struct WorkerConfig {
     pub inference_device: InferenceDevice,
     pub vulkan_adapter: Option<String>,
     pub speech_language: String,
+    /// Language given to the model: "auto" or a supported ISO 639-1 code.
+    pub transcription_language: String,
     pub idle_timeout: Duration,
     pub shutdown_grace: Duration,
 }
@@ -117,6 +119,7 @@ impl WorkerSupervisor {
     pub fn update_runtime_config(&mut self, mut next: WorkerConfig) -> Result<()> {
         next.model_path = self.config.model_path.clone();
         next.speech_language = self.config.speech_language.clone();
+        next.transcription_language = self.config.transcription_language.clone();
         self.replace_config(next)
     }
     pub fn replace_config(&mut self, next: WorkerConfig) -> Result<()> {
@@ -130,6 +133,19 @@ impl WorkerSupervisor {
         {
             tracing::info!(old_model = %self.config.model_path.display(), new_model = %next.model_path.display(), "worker configuration changed; recycling disposable worker");
             self.shutdown_now()?;
+        } else if self.config.transcription_language != next.transcription_language {
+            if let Some(worker) = self.worker.as_mut() {
+                let request =
+                    Frame::text(MessageType::SetLanguage, 0, &next.transcription_language);
+                let response = write_frame(&mut worker.stdin, &request)
+                    .and_then(|()| read_frame(&mut worker.stdout));
+                if !response.is_ok_and(|frame| frame.kind == MessageType::SetLanguageAck) {
+                    tracing::warn!(
+                        "worker language update failed; launching a new worker on demand"
+                    );
+                    self.discard_crashed_worker();
+                }
+            }
         }
         self.config = next;
         Ok(())
@@ -325,7 +341,7 @@ impl WorkerSupervisor {
             .arg("--inference-device")
             .arg(self.config.inference_device.effective().as_str())
             .arg("--language")
-            .arg(self.config.speech_language.as_str())
+            .arg(self.config.transcription_language.as_str())
             .arg("--idle-timeout-secs")
             .arg(self.config.idle_timeout.as_secs().to_string())
             .stdin(Stdio::piped())

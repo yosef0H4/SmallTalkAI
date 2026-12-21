@@ -205,10 +205,11 @@ def verify_installed_payload(target):
     assert not list(target.rglob("*.gguf")), "installer added speech models"
     assert not list(target.rglob("*.onnx")), "installer added TTS/OCR models"
     libraries = {path.relative_to(target) for path in target.rglob("*.dll")
-                 if path.name.startswith(("parakeet", "ggml", "onnxruntime", "sherpa-onnx"))}
+                 if path.name.startswith(("parakeet", "ggml", "onnxruntime", "sherpa-onnx", "crispasr"))}
     bridge = Path("runtime/sherpa-webgpu/sherpa-onnx-c-api.dll")
     bundled = target / "runtime/bundled-runtimes"
-    expected = {"parakeet-vulkan-windows", "sherpa-cpu-windows", "paddle-webgpu-windows"}
+    expected = {"parakeet-vulkan-windows", "crispasr-cpu-windows", "crispasr-vulkan-windows",
+                "sherpa-cpu-windows", "paddle-webgpu-windows"}
     assert {path.name for path in bundled.iterdir()} == expected
     assert all((path / ".verified").is_file() for path in bundled.iterdir())
     dawn = bundled / "paddle-webgpu-windows"

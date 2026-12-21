@@ -91,11 +91,19 @@ pub fn stage_bundled(root: &Path) -> Result<()> {
     let ids: &[&str] = if cfg!(windows) {
         &[
             "parakeet-vulkan-windows",
+            "crispasr-cpu-windows",
+            "crispasr-vulkan-windows",
             "sherpa-cpu-windows",
             "paddle-webgpu-windows",
         ]
     } else {
-        &["parakeet-vulkan", "sherpa-cpu", "paddle-webgpu-linux"]
+        &[
+            "parakeet-vulkan",
+            "crispasr-cpu",
+            "crispasr-vulkan",
+            "sherpa-cpu",
+            "paddle-webgpu-linux",
+        ]
     };
     let job = Job::default();
     for id in ids {
@@ -184,26 +192,7 @@ fn clear_assignments(
     }
 }
 
-pub(crate) fn remove_download(
-    path: &Path,
-    delete: impl FnOnce(&Path) -> std::io::Result<()>,
-    save: impl FnOnce() -> Result<()>,
-) -> Result<()> {
-    // Keep the download recoverable until the settings update has succeeded.
-    let staged = crate::config::unique_atomic_temp_path(path);
-    match fs::rename(path, &staged) {
-        Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return save(),
-        Err(error) => return Err(error).with_context(|| format!("removing {}", path.display())),
-    }
-    if let Err(error) = save() {
-        fs::rename(&staged, path)
-            .with_context(|| format!("{error:#}; restoring {}", path.display()))?;
-        return Err(error);
-    }
-    delete(&staged).with_context(|| format!("deleting staged download {}", staged.display()))
-}
-fn remove_downloads(
+pub(crate) fn remove_downloads(
     paths: impl IntoIterator<Item = PathBuf>,
     delete: impl Fn(&Path) -> std::io::Result<()>,
     save: impl FnOnce() -> Result<()>,

@@ -1782,5 +1782,196 @@
       "nvidia/curand/bin/curand64_10.dll"
     ],
     "dependencies": []
+  },
+  {
+    "id": "crispasr-cpu",
+    "label": "CrispASR · CPU",
+    "kind": "dictation",
+    "platform": "linux-x86_64",
+    "url": "https://github.com/CrispStrobe/CrispASR/releases/download/v0.8.57/libcrispasr-linux-x86_64.tar.gz",
+    "sha256": "83bd259bedbff3f8aa0d1c7dcb1f6764c55d6a6c1d5ae46928402fb229066012",
+    "bytes": 24011700,
+    "format": "tar_gz",
+    "strip": 0,
+    "required": [
+      "lib/libcrispasr.so",
+      "lib/libggml.so.1",
+      "lib/libggml-base.so.1",
+      "lib/libggml-cpu.so.1",
+      "lib/libgomp.so.1",
+      "lib/libopenblas.so.0",
+      "lib/libgfortran.so.5",
+      "lib/libquadmath.so.0"
+    ],
+    "dependencies": [],
+    "archive_files": {
+      "libcrispasr-linux-x86_64/lib/libcrispasr.so.0.8.57": "lib/libcrispasr.so",
+      "libcrispasr-linux-x86_64/lib/libggml.so.1.0.0": "lib/libggml.so.1",
+      "libcrispasr-linux-x86_64/lib/libggml-base.so.1.0.0": "lib/libggml-base.so.1",
+      "libcrispasr-linux-x86_64/lib/libggml-cpu.so.1.0.0": "lib/libggml-cpu.so.1",
+      "libcrispasr-linux-x86_64/lib/libgomp.so.1": "lib/libgomp.so.1",
+      "libcrispasr-linux-x86_64/lib/libopenblas.so.0": "lib/libopenblas.so.0",
+      "libcrispasr-linux-x86_64/lib/libgfortran.so.5": "lib/libgfortran.so.5",
+      "libcrispasr-linux-x86_64/lib/libquadmath.so.0": "lib/libquadmath.so.0",
+      "libcrispasr-linux-x86_64/LICENSE": "LICENSE"
+    }
+  },
+  {
+    "id": "crispasr-cpu-windows",
+    "label": "CrispASR · CPU",
+    "kind": "dictation",
+    "platform": "windows-x86_64",
+    "url": "https://github.com/CrispStrobe/CrispASR/releases/download/v0.8.57/libcrispasr-windows-x86_64.tar.gz",
+    "sha256": "aa4a979d236f522f8e87edae334fe90c9b9656fe479b8e6b57388a901638f6c9",
+    "bytes": 64919478,
+    "format": "tar_gz",
+    "strip": 0,
+    "required": [
+      "bin/crispasr.dll",
+      "bin/ggml-base.dll",
+      "bin/ggml-cpu.dll",
+      "bin/ggml.dll"
+    ],
+    "dependencies": [],
+    "archive_files": {
+      "libcrispasr-windows-x86_64/bin/crispasr.dll": "bin/crispasr.dll",
+      "libcrispasr-windows-x86_64/bin/ggml-base.dll": "bin/ggml-base.dll",
+      "libcrispasr-windows-x86_64/bin/ggml-cpu.dll": "bin/ggml-cpu.dll",
+      "libcrispasr-windows-x86_64/bin/ggml.dll": "bin/ggml.dll",
+      "libcrispasr-windows-x86_64/LICENSE": "LICENSE"
+    }
+  },
+  {
+    "id": "crispasr-vulkan",
+    "label": "CrispASR · Vulkan",
+    "kind": "dictation",
+    "platform": "linux-x86_64",
+    "url": "https://github.com/CrispStrobe/CrispASR/releases/download/v0.8.57/libcrispasr-linux-x86_64-vulkan.tar.gz",
+    "sha256": "2144aa8726e968d9da6a5aec57af1fa155e5fa2ee963fed6c449d18334ca4ac5",
+    "bytes": 26190501,
+    "format": "tar_gz",
+    "strip": 0,
+    "required": [
+      "lib/libcrispasr.so",
+      "lib/libggml.so.1",
+      "lib/libggml-base.so.1",
+      "lib/libggml-cpu.so.1",
+      "lib/libgomp.so.1",
+      "lib/libggml-vulkan.so.1",
+      "lib/libblas.so.3"
+    ],
+    "dependencies": [],
+    "archive_files": {
+      "libcrispasr-linux-x86_64-vulkan/lib/libcrispasr.so.0.8.57": "lib/libcrispasr.so",
+      "libcrispasr-linux-x86_64-vulkan/lib/libggml.so.1.0.0": "lib/libggml.so.1",
+      "libcrispasr-linux-x86_64-vulkan/lib/libggml-base.so.1.0.0": "lib/libggml-base.so.1",
+      "libcrispasr-linux-x86_64-vulkan/lib/libggml-cpu.so.1.0.0": "lib/libggml-cpu.so.1",
+      "libcrispasr-linux-x86_64-vulkan/lib/libgomp.so.1": "lib/libgomp.so.1",
+      "libcrispasr-linux-x86_64-vulkan/lib/libggml-vulkan.so.1.0.0": "lib/libggml-vulkan.so.1",
+      "libcrispasr-linux-x86_64-vulkan/lib/libblas.so.3": "lib/libblas.so.3",
+      "libcrispasr-linux-x86_64-vulkan/LICENSE": "LICENSE"
+    }
+  },
+  {
+    "id": "crispasr-vulkan-windows",
+    "label": "CrispASR · Vulkan",
+    "kind": "dictation",
+    "platform": "windows-x86_64",
+    "url": "https://github.com/CrispStrobe/CrispASR/releases/download/v0.8.57/libcrispasr-windows-x86_64-vulkan.tar.gz",
+    "sha256": "33240cb3baa9631792e041fdb8d6f0579623235586bf88715b7509af57feecad",
+    "bytes": 92763105,
+    "format": "tar_gz",
+    "strip": 0,
+    "required": [
+      "bin/crispasr.dll",
+      "bin/ggml-base.dll",
+      "bin/ggml-cpu.dll",
+      "bin/ggml.dll",
+      "bin/ggml-vulkan.dll"
+    ],
+    "dependencies": [],
+    "archive_files": {
+      "libcrispasr-windows-x86_64-vulkan/bin/crispasr.dll": "bin/crispasr.dll",
+      "libcrispasr-windows-x86_64-vulkan/bin/ggml-base.dll": "bin/ggml-base.dll",
+      "libcrispasr-windows-x86_64-vulkan/bin/ggml-cpu.dll": "bin/ggml-cpu.dll",
+      "libcrispasr-windows-x86_64-vulkan/bin/ggml.dll": "bin/ggml.dll",
+      "libcrispasr-windows-x86_64-vulkan/bin/ggml-vulkan.dll": "bin/ggml-vulkan.dll",
+      "libcrispasr-windows-x86_64-vulkan/LICENSE": "LICENSE"
+    }
+  },
+  {
+    "id": "crispasr-cuda",
+    "label": "CrispASR · CUDA",
+    "kind": "dictation",
+    "platform": "linux-x86_64",
+    "url": "https://github.com/CrispStrobe/CrispASR/releases/download/v0.8.57/libcrispasr-linux-x86_64-cuda.tar.gz",
+    "sha256": "e41a95bac951ee969493df357d6b8d8a63422e5669f57b1a85979701add75753",
+    "bytes": 247998598,
+    "format": "tar_gz",
+    "strip": 0,
+    "required": [
+      "lib/libcrispasr.so",
+      "lib/libggml.so.1",
+      "lib/libggml-base.so.1",
+      "lib/libggml-cpu.so.1",
+      "lib/libggml-cuda.so.1",
+      "lib/libgomp.so.1",
+      "lib/libblas.so.3",
+      "lib/libcudart.so.12",
+      "lib/libcublas.so.12",
+      "lib/libcublasLt.so.12"
+    ],
+    "dependencies": [
+      "cuda-runtime",
+      "cuda-cublas"
+    ],
+    "archive_files": {
+      "libcrispasr-linux-x86_64-cuda/lib/libcrispasr.so.0.8.57": "lib/libcrispasr.so",
+      "libcrispasr-linux-x86_64-cuda/lib/libggml.so.1.0.0": "lib/libggml.so.1",
+      "libcrispasr-linux-x86_64-cuda/lib/libggml-base.so.1.0.0": "lib/libggml-base.so.1",
+      "libcrispasr-linux-x86_64-cuda/lib/libggml-cpu.so.1.0.0": "lib/libggml-cpu.so.1",
+      "libcrispasr-linux-x86_64-cuda/lib/libggml-cuda.so.1.0.0": "lib/libggml-cuda.so.1",
+      "libcrispasr-linux-x86_64-cuda/lib/libgomp.so.1": "lib/libgomp.so.1",
+      "libcrispasr-linux-x86_64-cuda/lib/libblas.so.3": "lib/libblas.so.3",
+      "libcrispasr-linux-x86_64-cuda/LICENSE": "LICENSE"
+    },
+    "components": {
+      "lib/libcudart.so.12": "cuda-runtime/nvidia/cuda_runtime/lib/libcudart.so.12",
+      "lib/libcublas.so.12": "cuda-cublas/nvidia/cublas/lib/libcublas.so.12",
+      "lib/libcublasLt.so.12": "cuda-cublas/nvidia/cublas/lib/libcublasLt.so.12"
+    }
+  },
+  {
+    "id": "crispasr-cuda-windows",
+    "label": "CrispASR · CUDA",
+    "kind": "dictation",
+    "platform": "windows-x86_64",
+    "url": "https://github.com/CrispStrobe/CrispASR/releases/download/v0.8.57/libcrispasr-windows-x86_64-cuda126.tar.gz",
+    "sha256": "d9b7f91acb484b491fc60abae624e8f9704e5c74b32b7927a6ca907af721f147",
+    "bytes": 1134493270,
+    "format": "tar_gz",
+    "strip": 0,
+    "required": [
+      "bin/crispasr.dll",
+      "bin/ggml-base.dll",
+      "bin/ggml-cpu.dll",
+      "bin/ggml-cuda.dll",
+      "bin/ggml.dll",
+      "bin/cublas64_12.dll",
+      "bin/cublasLt64_12.dll",
+      "bin/cudart64_12.dll"
+    ],
+    "dependencies": [],
+    "archive_files": {
+      "libcrispasr-windows-x86_64-cuda126/bin/crispasr.dll": "bin/crispasr.dll",
+      "libcrispasr-windows-x86_64-cuda126/bin/ggml-base.dll": "bin/ggml-base.dll",
+      "libcrispasr-windows-x86_64-cuda126/bin/ggml-cpu.dll": "bin/ggml-cpu.dll",
+      "libcrispasr-windows-x86_64-cuda126/bin/ggml-cuda.dll": "bin/ggml-cuda.dll",
+      "libcrispasr-windows-x86_64-cuda126/bin/ggml.dll": "bin/ggml.dll",
+      "libcrispasr-windows-x86_64-cuda126/bin/cublas64_12.dll": "bin/cublas64_12.dll",
+      "libcrispasr-windows-x86_64-cuda126/bin/cublasLt64_12.dll": "bin/cublasLt64_12.dll",
+      "libcrispasr-windows-x86_64-cuda126/bin/cudart64_12.dll": "bin/cudart64_12.dll",
+      "libcrispasr-windows-x86_64-cuda126/LICENSE": "LICENSE"
+    }
   }
 ]

@@ -665,7 +665,7 @@ impl Default for AppConfig {
                 single_model_filename: None,
                 language_models: Default::default(),
                 transcription_language: auto_transcription_language(),
-                fallback_language: None,
+                fallback_language: Some("en".into()),
                 idle_worker_timeout_secs: 180,
                 worker_shutdown_grace_ms: 2_000,
             },
@@ -1033,14 +1033,21 @@ impl AppConfig {
         if !valid_language_id(&normalized.speech.transcription_language) {
             normalized.speech.transcription_language = auto_transcription_language();
         }
-        if normalized
-            .speech
-            .fallback_language
-            .as_deref()
-            .is_some_and(|id| id == "auto" || id == "single" || !valid_language_id(id))
-        {
-            normalized.speech.fallback_language = None;
-        }
+        let fallback = input["speech"]["fallback_language"]
+            .as_str()
+            .filter(|id| *id != "auto" && *id != "single" && valid_language_id(id));
+        let configured = &normalized.speech.language_models;
+        normalized.speech.fallback_language = Some(
+            fallback
+                .or_else(|| configured.get("en").and_then(Option::as_ref).map(|_| "en"))
+                .or_else(|| {
+                    configured.iter().find_map(|(id, model)| {
+                        (model.is_some() && id != "auto" && id != "single").then_some(id.as_str())
+                    })
+                })
+                .unwrap_or("en")
+                .to_owned(),
+        );
         normalized.speech.vulkan_adapter = input["speech"]["vulkan_adapter"]
             .as_str()
             .filter(|id| id.len() == 32 && id.bytes().all(|digit| digit.is_ascii_hexdigit()))

@@ -3,7 +3,7 @@ import type {AssetState} from './reader';
 export type Feature='stt'|'tts'|'ocr';
 export const catalogView=$state<{feature:Feature;panel:'models'|'cleanup'}>({feature:'stt',panel:'models'});
 export interface Runtime {id:string;feature:Feature;engine:string;backend:string;label:string;asset:string|null;installed:boolean;bundled?:boolean;default?:boolean;selected?:boolean;action_asset?:string|null;directory:string|null;recommended?:boolean;recommendation?:string|null}
-export interface ModuleModel {id:string;feature:Feature;engine:string;label:string;languages:string[];installed:boolean;asset:string|null;recommended?:boolean;recommendation?:string|null;size_mb?:number;benchmark_wer?:number|null;benchmark_dataset?:'cohere_multilingual'|'librispeech_clean'|null;benchmark_score?:number|null}
+export interface ModuleModel {id:string;feature:Feature;engine:string;label:string;languages:string[];installed:boolean;asset:string|null;recommended?:boolean;recommendation?:string|null;size_mb?:number;benchmark_wer?:number|null;benchmark_dataset?:string|null;leaderboard_wer?:number|null;published_wer?:{wer:number;test:string;source:string}|null;benchmark_score?:number|null}
 export interface VulkanAdapter {id:string;name:string;vendor_id:number;kind:number}
 export interface Connection {base_url:string;model:string;voice:string;format:string;prompt?:string;key_slot:string|null;timeout_ms:number}
 export interface RemoteRoute {enabled:boolean;primary:Connection;fallback_to_local:boolean}

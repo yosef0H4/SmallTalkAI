@@ -404,8 +404,34 @@ pub fn find_by_file(file: &str) -> Option<ModelSpec> {
     catalog().into_iter().find(|model| model.file == file)
 }
 
+#[derive(serde::Deserialize, serde::Serialize)]
+pub struct PublishedWer {
+    file: String,
+    wer: f64,
+    test: String,
+    source: String,
+    // Set only for multi-clip benchmarks of the catalog file.
+    dataset: Option<String>,
+}
+
+static PUBLISHED_WER: LazyLock<Vec<PublishedWer>> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("../assets/catalog/published-wer.json"))
+        .expect("validated published WER catalog")
+});
+
+pub fn published_wer(file: &str) -> Option<&'static PublishedWer> {
+    PUBLISHED_WER.iter().find(|result| result.file == file)
+}
+
 /// Benchmark identifier and published word error rate as a percentage.
 pub fn benchmark_wer(file: &str) -> Option<(&'static str, f64)> {
+    if let Some(result) = published_wer(file) {
+        return result
+            .dataset
+            .as_deref()
+            .map(|dataset| (dataset, result.wer));
+    }
+
     // See the "WER all" column in each pinned GGUF model card:
     // https://huggingface.co/cstr/cohere-transcribe-2.0-nano-GGUF/blob/e6ea048e799a67d0d41085ccb48d72f34a6aaecb/README.md#word-error-rate-on-a-5010-clip-benchmark
     // https://huggingface.co/cstr/cohere-transcribe-2.0-GGUF/blob/22225efed010d41d55c7b6e188111088fab07be4/README.md#word-error-rate-on-a-5010-clip-benchmark
@@ -982,12 +1008,45 @@ mod tests {
             benchmark_wer("cohere-transcribe-2-q4_k-down-q5_k.gguf"),
             Some(("cohere_multilingual", 5.00))
         );
-        assert_eq!(benchmark_wer("cohere-transcribe-2-nano-q4_k.gguf"), None);
+        assert_eq!(
+            benchmark_wer("cohere-transcribe-2-nano-q4_k.gguf"),
+            Some(("bigiron_librispeech_73", 2.87))
+        );
+        assert_eq!(
+            benchmark_wer("ggml-medium-q5_0.bin"),
+            Some(("whisper_librispeech_50", 3.50))
+        );
+        assert!(published_wer("qwen3-asr-0.6b-q4_k.gguf").is_some());
+        assert_eq!(benchmark_wer("qwen3-asr-0.6b-q4_k.gguf"), None);
+        assert_eq!(benchmark_wer("firered-asr2-aed-q4_k.gguf"), None);
         assert_eq!(benchmark_wer("cohere-transcribe-arabic-q8_0.gguf"), None);
         assert_eq!(
             benchmark_wer(ENGLISH_PARAKEET_MODEL),
             Some(("librispeech_clean", 3.610))
         );
+    }
+
+    #[test]
+    fn published_wer_entries_match_catalog_files() {
+        let ids: std::collections::HashSet<_> = PUBLISHED_WER
+            .iter()
+            .map(|entry| entry.file.as_str())
+            .collect();
+        assert_eq!(ids.len(), PUBLISHED_WER.len());
+        let models = catalog();
+        for entry in PUBLISHED_WER.iter() {
+            assert!(
+                models.iter().any(|model| model.file == entry.file),
+                "{}",
+                entry.file
+            );
+            assert!(entry.wer.is_finite() && entry.wer >= 0.0);
+            assert!(entry.source.starts_with("https://"));
+            assert!(!entry.test.is_empty());
+        }
+        for model in CRISPASR_MODELS.iter() {
+            assert!(ids.contains(model.file.as_str()), "{}", model.file);
+        }
     }
 
     #[test]

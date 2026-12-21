@@ -189,10 +189,10 @@
       onchange={value => update(value, "")} />
   {:else if !single && !(feature === "ocr" && defaultRemote)}
     {#if feature === "stt" && mode === "follow_keyboard"}
-      <Combo label="stt.fallback" path="stt.fallback_language"
-        value={ui.config?.speech.fallback_language ?? ""}
-        items={["", ...languages].map(value => ({value,label:value ? languageName(value) : "ui.none.6eef66"}))}
-        onselect={value => set("speech.fallback_language", value || null)} />
+      {@const fallback = ui.config?.speech.fallback_language || "en"}
+      <Combo selectOnly label="stt.fallback" path="stt.fallback_language" value={fallback}
+        items={[...new Set(["en", ...languages, fallback])].map(value => ({value, label:languageName(value)}))}
+        onselect={value => set("speech.fallback_language", value)} />
     {/if}
     {@render languageCards()}
   {/if}

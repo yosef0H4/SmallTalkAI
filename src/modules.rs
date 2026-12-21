@@ -537,6 +537,7 @@ pub fn inventory(config: &AppConfig) -> Value {
             })
         })
         .collect::<Vec<_>>();
+    let leaderboard_scores = crate::open_asr::scores();
     models.extend(
         crate::models::catalog_for_config(config)
             .iter()
@@ -564,6 +565,8 @@ pub fn inventory(config: &AppConfig) -> Value {
                     "size_mb": model.size_mb,
                     "benchmark_wer": benchmark.map(|(_, wer)| wer),
                     "benchmark_dataset": benchmark.map(|(dataset, _)| dataset),
+                    "published_wer": crate::models::published_wer(&model.file),
+                    "leaderboard_wer": leaderboard_scores.get(&model.family),
                 })
             }),
     );

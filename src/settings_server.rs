@@ -506,6 +506,20 @@ fn handle(request: &mut Request, state: &AppState) -> Result<Response<std::io::C
             &crate::modules::inventory(&AppConfig::load()?),
             state,
         )),
+        (&Method::Post, "/api/modules/refresh-wer") => {
+            let updated = match crate::open_asr::refresh() {
+                Ok(()) => true,
+                Err(error) => {
+                    tracing::warn!(%error, "using cached Open ASR scores");
+                    false
+                }
+            };
+            Ok(json_response(
+                StatusCode(200),
+                &json!({"updated":updated}),
+                state,
+            ))
+        }
         (&Method::Get, "/api/webgpu-adapters") => Ok(json_response(
             StatusCode(200),
             &json!({"adapters":crate::modules::scan_webgpu_adapters()}),

@@ -253,7 +253,7 @@ const moduleModels = [
 const nvidiaAdapter = {id:"a".repeat(32),name:"NVIDIA GeForce GTX 1070",vendor_id:0x10de,kind:1};
 function inventory() {
   const recommend = row => options.recommendations && Object.hasOwn(options.recommendations,row.id) ? {...row,recommended:!!options.recommendations[row.id],recommendation:options.recommendations[row.id]} : row;
-  return {vulkan_adapters:[nvidiaAdapter],runtimes:runtimes.map(r=>recommend({...r,installed:r.asset ? !!assets.find(a=>a.id===r.asset)?.installed : !!r.installed})),models:[...models.map(m=>recommend({id:m.file,feature:"stt",engine:"parakeet",label:m.family,languages:m.languages.map(l=>l.match(/\(([^)]+)\)/)?.[1]).filter(Boolean),installed:m.installed,asset:null,recommended:m.recommended,size_mb:m.size_mb,benchmark_wer:m.benchmark_wer??null})),...moduleModels.map(m=>recommend({...m,installed:!!assets.find(a=>a.id===m.asset)?.installed}))]};
+  return {vulkan_adapters:[nvidiaAdapter],runtimes:runtimes.map(r=>recommend({...r,installed:r.asset ? !!assets.find(a=>a.id===r.asset)?.installed : !!r.installed})),models:[...models.map(m=>recommend({id:m.file,feature:"stt",engine:"parakeet",label:m.family,languages:m.languages.map(l=>l.match(/\(([^)]+)\)/)?.[1]).filter(Boolean),installed:m.installed,asset:null,recommended:m.recommended,size_mb:m.size_mb,benchmark_wer:m.benchmark_wer??null,leaderboard_wer:m.benchmark_wer??null})),...moduleModels.map(m=>recommend({...m,installed:!!assets.find(a=>a.id===m.asset)?.installed}))]};
 }
 function installFixture(id) {
   const asset=assets.find(a=>a.id===id); const model=models.find(m=>m.file===id); const runtime=runtimes.find(r=>r.id===id);
@@ -283,6 +283,7 @@ const server = http.createServer(async (req, res) => {
     return sendJson(res, 401, { error: "Missing test token" });
   try {
     if(url.pathname==="/api/modules") return sendJson(res,200,inventory());
+    if(url.pathname==="/api/modules/refresh-wer") return sendJson(res,200,{updated:false});
     if(url.pathname==="/api/assets") return sendJson(res,200,{assets,progress:assetProgress,jobs:assetJobs,selection_revision:options.selectionRevision||0});
     if(url.pathname==="/api/asset-action") {
       const body=JSON.parse(await readBody(req));actions.push(body);

@@ -9,6 +9,7 @@ pub mod infer;
 pub mod localization;
 pub mod logging;
 pub mod models;
+mod open_asr;
 pub mod provider_discovery;
 pub mod remote_stt;
 pub mod settings_server;

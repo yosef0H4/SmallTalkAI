@@ -61,6 +61,7 @@ const makeConfig = () => ({
     transcription_language: "auto",
     idle_worker_timeout_secs: 180,
     worker_shutdown_grace_ms: 2000,
+    watchdog: { enabled: true, patience_percent: 100 },
   },
   output: {
     delivery_mode: "type",
@@ -137,6 +138,18 @@ const models = [
     size_mb: 180,
     benchmark_wer: 2,
     installed: true,
+    recommended: false,
+  },
+  {
+    family: "Squeezed Q3",
+    quant: "Q3",
+    file: "squeezed-q3.gguf",
+    languages: ["Dutch (nl)"],
+    size_mb: 120,
+    benchmark_wer: 4,
+    wer_factor: 1.25,
+    params_millions: 1500,
+    installed: false,
     recommended: false,
   },
   {
@@ -264,7 +277,7 @@ const moduleModels = [
 const nvidiaAdapter = {id:"a".repeat(32),name:"NVIDIA GeForce GTX 1070",vendor_id:0x10de,kind:1};
 function inventory() {
   const recommend = row => options.recommendations && Object.hasOwn(options.recommendations,row.id) ? {...row,recommended:!!options.recommendations[row.id],recommendation:options.recommendations[row.id]} : row;
-  return {vulkan_adapters:[nvidiaAdapter],runtimes:runtimes.map(r=>recommend({...r,installed:r.asset ? !!assets.find(a=>a.id===r.asset)?.installed : !!r.installed})),models:[...models.map(m=>recommend({id:m.file,feature:"stt",engine:"parakeet",label:m.family,languages:m.languages.map(l=>l.match(/\(([^)]+)\)/)?.[1]).filter(Boolean),installed:m.installed,asset:null,recommended:m.recommended,size_mb:m.size_mb,benchmark_wer:m.benchmark_wer??null,leaderboard_wer:m.leaderboard===false?null:m.benchmark_wer??null})),...moduleModels.map(m=>recommend({...m,installed:!!assets.find(a=>a.id===m.asset)?.installed}))]};
+  return {vulkan_adapters:[nvidiaAdapter],runtimes:runtimes.map(r=>recommend({...r,installed:r.asset ? !!assets.find(a=>a.id===r.asset)?.installed : !!r.installed})),models:[...models.map(m=>recommend({id:m.file,feature:"stt",engine:"parakeet",label:m.family,languages:m.languages.map(l=>l.match(/\(([^)]+)\)/)?.[1]).filter(Boolean),installed:m.installed,asset:null,recommended:m.recommended,size_mb:m.size_mb,benchmark_wer:m.benchmark_wer??null,leaderboard_wer:m.leaderboard===false?null:m.benchmark_wer??null,params_millions:m.params_millions??null,params_basis:m.params_millions?"registry":null,...(m.wer_factor?{estimated_wer:m.benchmark_wer*m.wer_factor,wer_factor:m.wer_factor,wer_basis:"estimate"}:{})})),...moduleModels.map(m=>recommend({...m,installed:!!assets.find(a=>a.id===m.asset)?.installed}))]};
 }
 function installFixture(id) {
   const asset=assets.find(a=>a.id===id); const model=models.find(m=>m.file===id); const runtime=runtimes.find(r=>r.id===id);

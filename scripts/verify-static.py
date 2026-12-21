@@ -215,6 +215,16 @@ need("src/infer/crispasr.rs", "crispasr_session_transcribe_lang")
 crispasr_body = need("src/infer/crispasr.rs", 'join("bin").join("crispasr.dll")', '"ggml-base.dll"', "ManuallyDrop<Library>", "windows_library_path_uses_only_backslashes")
 if '.join("bin/' in crispasr_body or '.join("lib/' in crispasr_body:
     errors.append("src/infer/crispasr.rs must join runtime path components separately")
+# A native inference library can hang forever, so every blocking exchange with the worker
+# goes through the watchdog, which ends the worker process and reports why.
+supervisor_body = need("src/capture/inference_supervisor.rs", "fn exchange<T>(", "Watchdog", "StuckError", "gpu_failed", "should_retry_on_cpu")
+need("src/capture/watchdog.rs", "force_terminate_pid", "pub fn base_deadline", "COUNTDOWN_WINDOW", "speech_worker_stuck")
+need("src/bin/smalltalkai_capture.rs", "show_watchdog_countdown", "stuck_notice", "StuckError::parse")
+need("src/config.rs", "pub struct WatchdogConfig", "PATIENCE_RANGE")
+# Four exchanges (language update, warm-up, transcription, WAV test) plus the startup
+# handshake guard cover all six worker reads; a new unguarded read breaks this count.
+if supervisor_body.count(".exchange(") != 4 or supervisor_body.count("let startup = self.watchdog.guard(") != 1 or supervisor_body.count("read_frame(&mut worker.stdout)") != 6:
+    errors.append("src/capture/inference_supervisor.rs: every worker read must run inside exchange() or the startup watchdog guard")
 need("src/infer/parakeet_native.rs", "preferred_gpu_device", "select_windows_vulkan_device", "GGML_VK_VISIBLE_DEVICES", "vulkan_devices", "_putenv_s", "gpu_unavailable: Vulkan requires an available physical GPU")
 need("src/infer/parakeet_native.rs", "storage_buffer16_bit_access", "requested_vulkan_adapter")
 need("scripts/onnxruntime-webgpu-adapters.patch", "SmallTalkAIWebGpuVisitAdaptersV1", "adapter_info.adapterType != wgpu::AdapterType::CPU")

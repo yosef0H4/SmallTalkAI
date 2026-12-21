@@ -236,5 +236,10 @@
   "reader.next.ocr": "الصفحة التالية · التعرف على النص",
   "reader.next.tts": "الصفحة التالية · توليد الصوت",
   "reader.next.ready": "الصفحة التالية · جاهزة",
-  "reader.next.preparing": "الصفحة التالية · التحضير"
+  "reader.next.preparing": "الصفحة التالية · التحضير",
+  "notice.workerStuckCountdown": "محرك الكلام لا يستجيب — سيُغلق خلال {seconds} ث",
+  "notice.modelStuckCountdown": "تحميل النموذج يستغرق وقتًا طويلًا — سيُغلق خلال {seconds} ث",
+  "notice.workerStuckStopped": "توقف محرك الكلام عن الاستجابة بعد {seconds} ث وتم إغلاقه",
+  "notice.modelStuckStopped": "تعطل تحميل النموذج بعد {seconds} ث وتم إغلاقه",
+  "notice.gpuStuckRetry": "توقفت وحدة الرسوميات عن الاستجابة — إعادة المحاولة على المعالج"
 }

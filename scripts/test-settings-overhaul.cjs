@@ -378,6 +378,20 @@ const f = require("./settings-fixture.cjs");
   assert.equal(f.options.pendingCleanup, 0, "page-owned request must abort on navigation");
   f.options.cleanupDelay = 0;
   await go("advanced");
+  // Stuck-process protection: a toggle plus a patience slider with a live example.
+  const watchdogToggle = page.locator('[data-setting-path="speech.watchdog.enabled"] input');
+  const watchdogPatience = page.locator('[data-setting-path="speech.watchdog.patience_percent"] .range-number');
+  assert.equal(await watchdogToggle.isChecked(), true, "the watchdog is on by default");
+  assert.match(await page.locator("[data-watchdog-example]").textContent(), /1m 40s.*3m 20s/, "default limits for a 10-second dictation");
+  await watchdogPatience.fill("200");
+  await watchdogPatience.blur();
+  assert.match(await page.locator("[data-watchdog-example]").textContent(), /3m 20s.*6m 40s/, "the example follows the slider");
+  await watchdogToggle.uncheck();
+  assert.equal(await page.locator("[data-watchdog-example]").count(), 0, "turning it off hides the example");
+  assert.equal(await watchdogPatience.isDisabled(), true, "and disables the slider");
+  await watchdogToggle.check();
+  await watchdogPatience.fill("100");
+  await watchdogPatience.blur();
   await page
     .locator('[data-setting-path="diagnostics.log_transcripts"] input')
     .check();

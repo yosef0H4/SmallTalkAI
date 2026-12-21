@@ -1,5 +1,5 @@
 ; Generated from desktop catalogs and tray menu. Run node web/settings/tools/locales.mjs.
-; catalog-sha256: 98b5ec20612f6d69e6aa4694efb1c257a25dd3c640722a40e84c5620e1f0ac58
+; catalog-sha256: ab22bfaf5dd932ec8d6f55b4f823d7dcb899f04d3d5cd75a99a2cdfc3ac6d5dd
 UiSetLanguage(language := "auto") {
     global SmallTalkAIUiLocale
     if language = "auto"
@@ -246,7 +246,12 @@ UiText(id, args := unset) {
         "reader.next.ocr", "Next page · recognizing text",
         "reader.next.tts", "Next page · generating speech",
         "reader.next.ready", "Next page · ready",
-        "reader.next.preparing", "Next page · preparing"
+        "reader.next.preparing", "Next page · preparing",
+        "notice.workerStuckCountdown", "Speech engine not responding — closing it in {seconds} s",
+        "notice.modelStuckCountdown", "Model is taking too long to load — closing it in {seconds} s",
+        "notice.workerStuckStopped", "Speech engine stopped responding after {seconds} s and was closed",
+        "notice.modelStuckStopped", "Model loading got stuck after {seconds} s and was closed",
+        "notice.gpuStuckRetry", "GPU stopped responding — retrying on the CPU"
     )
     static arabic := Map(
         "notice.dictationLanguageFallback", "الإملاء غير متاح باللغة {requested}. تُستخدم اللغة {fallback}.",
@@ -486,7 +491,12 @@ UiText(id, args := unset) {
         "reader.next.ocr", "الصفحة التالية · التعرف على النص",
         "reader.next.tts", "الصفحة التالية · توليد الصوت",
         "reader.next.ready", "الصفحة التالية · جاهزة",
-        "reader.next.preparing", "الصفحة التالية · التحضير"
+        "reader.next.preparing", "الصفحة التالية · التحضير",
+        "notice.workerStuckCountdown", "محرك الكلام لا يستجيب — سيُغلق خلال {seconds} ث",
+        "notice.modelStuckCountdown", "تحميل النموذج يستغرق وقتًا طويلًا — سيُغلق خلال {seconds} ث",
+        "notice.workerStuckStopped", "توقف محرك الكلام عن الاستجابة بعد {seconds} ث وتم إغلاقه",
+        "notice.modelStuckStopped", "تعطل تحميل النموذج بعد {seconds} ث وتم إغلاقه",
+        "notice.gpuStuckRetry", "توقفت وحدة الرسوميات عن الاستجابة — إعادة المحاولة على المعالج"
     )
     if !IsSet(SmallTalkAIUiLocale)
         UiSetLanguage()

@@ -2,6 +2,7 @@ use smalltalkai::capture::inference_supervisor::{
     nonzero_pid, shutdown_shared, shutdown_shared_if_current, WorkerConfig, WorkerSupervisor,
 };
 use smalltalkai::capture::recording_chunks::RecordingChunks;
+use smalltalkai::capture::watchdog::{Phase, StuckError};
 use smalltalkai::config::{InferenceDevice, LogLevel};
 use smalltalkai::infer::chunks::SAMPLE_RATE;
 use std::path::PathBuf;
@@ -28,6 +29,7 @@ fn worker_config(model_name: &str, idle: Duration, grace: Duration) -> WorkerCon
         transcription_language: "auto".into(),
         idle_timeout: idle,
         shutdown_grace: grace,
+        watchdog: smalltalkai::config::WatchdogConfig::default(),
     }
 }
 
@@ -399,4 +401,77 @@ fn blocked_inference_is_force_terminated_by_exact_pid() {
     assert!(started.elapsed() < Duration::from_secs(4));
     let _ = request.join().unwrap();
     assert_eq!(nonzero_pid(&tracker), None);
+}
+
+fn quick_watchdog_worker(model_name: &str, device: InferenceDevice) -> WorkerSupervisor {
+    let mut config = worker_config(
+        model_name,
+        Duration::from_secs(10),
+        Duration::from_millis(300),
+    );
+    config.inference_device = device;
+    let worker = WorkerSupervisor::new(config);
+    // The CPU limits are minutes long; shrink them to about half a second.
+    worker.watchdog().scale_deadlines_for_tests(0.005);
+    worker
+}
+
+#[test]
+fn stuck_transcription_is_ended_by_the_watchdog_and_recoverable() {
+    let mut worker = quick_watchdog_worker("hang.gguf", InferenceDevice::Cpu);
+    let started = Instant::now();
+    let error = worker.transcribe_pcm(1, &[1]).unwrap_err();
+    let stuck = StuckError::parse(&error.to_string()).expect("a stuck report");
+    assert_eq!(stuck.phase, Phase::Transcribing);
+    assert!(
+        started.elapsed() < Duration::from_secs(20),
+        "the hang was ended quickly"
+    );
+    assert_eq!(worker.worker_pid(), None, "the stuck worker is gone");
+    assert!(
+        worker.watchdog().snapshot().is_none(),
+        "nothing is timed after the failure"
+    );
+    worker
+        .replace_config(worker_config(
+            "normal.gguf",
+            Duration::from_secs(10),
+            Duration::from_millis(300),
+        ))
+        .unwrap();
+    assert_eq!(
+        worker.transcribe_pcm(2, &[2]).unwrap(),
+        "mock مرحبا 世界 🙂"
+    );
+    worker.shutdown_now().unwrap();
+}
+
+#[test]
+fn stuck_model_startup_is_reported_as_loading() {
+    let mut worker = quick_watchdog_worker("hang-handshake.gguf", InferenceDevice::Cpu);
+    let error = worker.transcribe_pcm(1, &[1]).unwrap_err();
+    let stuck = StuckError::parse(&error.to_string()).expect("a stuck report");
+    assert_eq!(stuck.phase, Phase::Loading);
+    assert_eq!(worker.worker_pid(), None);
+}
+
+#[test]
+fn automatic_device_retries_a_stuck_run_once_on_the_cpu() {
+    let mut worker = quick_watchdog_worker("hang.gguf", InferenceDevice::Auto);
+    let watchdog = worker.watchdog();
+    let error = worker.transcribe_pcm(1, &[1]).unwrap_err();
+    assert!(StuckError::parse(&error.to_string()).is_some());
+    assert!(watchdog.take_gpu_retry_notice(), "the retry was announced");
+    assert!(!watchdog.take_gpu_retry_notice(), "and only once");
+}
+
+#[test]
+fn a_chosen_device_is_never_overridden_after_a_hang() {
+    let mut worker = quick_watchdog_worker("hang.gguf", InferenceDevice::Gpu);
+    let watchdog = worker.watchdog();
+    assert!(worker.transcribe_pcm(1, &[1]).is_err());
+    assert!(
+        !watchdog.take_gpu_retry_notice(),
+        "a pinned GPU is not silently replaced"
+    );
 }

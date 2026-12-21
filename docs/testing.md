@@ -164,6 +164,8 @@ idle process exit
 worker recycle after model switch
 worker crash discard and recovery
 blocked inference exact-PID termination fallback
+stuck transcription and stuck startup ended by the watchdog, then recovery
+automatic-device retry on the CPU, and no override of a chosen device
 Unicode transcript transport across child pipes
 ```
 

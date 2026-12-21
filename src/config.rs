@@ -418,6 +418,31 @@ pub struct SpeechConfig {
     pub transcription_language: String,
     pub idle_worker_timeout_secs: u64,
     pub worker_shutdown_grace_ms: u64,
+    /// Ends a speech worker that stops answering, so dictation never hangs forever.
+    #[serde(default)]
+    pub watchdog: WatchdogConfig,
+}
+
+/// Stuck-worker watchdog: how patient to be before ending an unresponsive speech worker.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct WatchdogConfig {
+    pub enabled: bool,
+    /// Scales every computed deadline: 100 keeps the automatic limit, 200 waits twice as long.
+    pub patience_percent: u32,
+}
+
+impl WatchdogConfig {
+    pub const PATIENCE_RANGE: std::ops::RangeInclusive<u32> = 50..=500;
+}
+
+impl Default for WatchdogConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            patience_percent: 100,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -668,6 +693,7 @@ impl Default for AppConfig {
                 fallback_language: Some("en".into()),
                 idle_worker_timeout_secs: 180,
                 worker_shutdown_grace_ms: 2_000,
+                watchdog: WatchdogConfig::default(),
             },
             output: OutputConfig {
                 delivery_mode: if cfg!(windows) {
@@ -837,6 +863,10 @@ impl AppConfig {
         anyhow::ensure!(
             (250..=30_000).contains(&self.speech.worker_shutdown_grace_ms),
             "worker_shutdown_grace_ms must be in [250, 30000]"
+        );
+        anyhow::ensure!(
+            WatchdogConfig::PATIENCE_RANGE.contains(&self.speech.watchdog.patience_percent),
+            "watchdog.patience_percent must be in [50, 500]"
         );
         anyhow::ensure!(
             (1_000..=300_000).contains(&self.speech.remote_openai_compatible.timeout_ms),
@@ -1145,6 +1175,9 @@ impl AppConfig {
         }
         if !(250..=30_000).contains(&normalized.speech.worker_shutdown_grace_ms) {
             normalized.speech.worker_shutdown_grace_ms = defaults.speech.worker_shutdown_grace_ms;
+        }
+        if !WatchdogConfig::PATIENCE_RANGE.contains(&normalized.speech.watchdog.patience_percent) {
+            normalized.speech.watchdog.patience_percent = defaults.speech.watchdog.patience_percent;
         }
 
         if normalized.speech.model_dir.trim().is_empty() {

@@ -46,6 +46,7 @@ export interface Config {
     fallback_language?: string | null;
     idle_worker_timeout_secs: number;
     worker_shutdown_grace_ms: number;
+    watchdog: { enabled: boolean; patience_percent: number };
   };
   output: {
     delivery_mode: DeliveryMode;
@@ -282,11 +283,13 @@ export function assertConfig(value: unknown): asserts value is Config {
       "diagnostics.diagnostic_overlay",
       "diagnostics.log_transcripts",
       "diagnostics.clipboard_buffer_notices",
+      "speech.watchdog.enabled",
     ],
     number: [
       "audio.gain",
       "speech.idle_worker_timeout_secs",
       "speech.worker_shutdown_grace_ms",
+      "speech.watchdog.patience_percent",
       "output.typing_speed_wpm",
       "cleanup.timeout_ms",
       "cleanup.max_output_tokens",

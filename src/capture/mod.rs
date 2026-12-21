@@ -7,3 +7,4 @@ pub mod process;
 pub mod recording_chunks;
 pub mod screen_context;
 pub mod state;
+pub mod watchdog;

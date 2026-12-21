@@ -236,5 +236,10 @@
   "reader.next.ocr": "Next page · recognizing text",
   "reader.next.tts": "Next page · generating speech",
   "reader.next.ready": "Next page · ready",
-  "reader.next.preparing": "Next page · preparing"
+  "reader.next.preparing": "Next page · preparing",
+  "notice.workerStuckCountdown": "Speech engine not responding — closing it in {seconds} s",
+  "notice.modelStuckCountdown": "Model is taking too long to load — closing it in {seconds} s",
+  "notice.workerStuckStopped": "Speech engine stopped responding after {seconds} s and was closed",
+  "notice.modelStuckStopped": "Model loading got stuck after {seconds} s and was closed",
+  "notice.gpuStuckRetry": "GPU stopped responding — retrying on the CPU"
 }

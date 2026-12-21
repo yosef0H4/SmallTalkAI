@@ -11,6 +11,7 @@ use smalltalkai::capture::overlay::{OverlayHandle, OverlayPrimary};
 use smalltalkai::capture::recording_chunks::RecordingChunks;
 use smalltalkai::capture::screen_context;
 use smalltalkai::capture::state::ServiceState;
+use smalltalkai::capture::watchdog::{Phase as WatchdogPhase, StuckError, Watchdog};
 use smalltalkai::cleanup::{self, CleanupHistoryEntry};
 use smalltalkai::common::shell_protocol::{NoticeLevel, ServiceEvent, ShellCommand, ShellResponse};
 use smalltalkai::config::{AppConfig, CleanupConfig, ModelSelectionMode};
@@ -532,6 +533,7 @@ fn main() -> Result<()> {
 
     let supervisor = WorkerSupervisor::new(idle_worker_config(&config)?);
     let worker_pid = supervisor.pid_tracker();
+    let watchdog = supervisor.watchdog();
     let worker = Arc::new(Mutex::new(supervisor));
     let (control_tx, control_rx) = unbounded::<ControlRequest>();
     #[cfg(windows)]
@@ -562,6 +564,7 @@ fn main() -> Result<()> {
     let mut shutting_down = false;
     let mut preferred_detected_notice_sent = false;
     let mut device_recovery: Option<DeviceRecovery> = None;
+    let mut watchdog_countdown: Option<u64> = None;
 
     while !shutting_down {
         let stop_due = active
@@ -686,6 +689,7 @@ fn main() -> Result<()> {
                 }
             },
             recv(timer) -> _ => {
+                show_watchdog_countdown(&watchdog, &overlay, &mut events, &mut watchdog_countdown);
                 if active.as_ref().is_some_and(|recording| {
                     recording.preview && recording.started.elapsed() >= Duration::from_secs(45)
                 }) {
@@ -2234,6 +2238,16 @@ fn handle_background(result: BackgroundResult, context: &mut BackgroundContext<'
                 }
                 Err(error) => {
                     tracing::error!(session_id, %error, "speech engine failed");
+                    if let Some(stuck) = StuckError::parse(&error) {
+                        let event = stuck_notice(context.overlay, stuck, Some(session_id));
+                        context.events.push(event);
+                        restore_overlay_work_state(
+                            context.overlay,
+                            context.active_recording,
+                            has_pending_work,
+                        );
+                        return;
+                    }
                     let notice = if error.contains("gpu_unavailable") {
                         "notice.gpuUnavailable"
                     } else {
@@ -2435,6 +2449,11 @@ fn handle_background(result: BackgroundResult, context: &mut BackgroundContext<'
                 }
                 Err(error) => {
                     tracing::warn!(%error, "speech-model warm-up failed; transcription will retry");
+                    if let Some(stuck) = StuckError::parse(&error) {
+                        let event = stuck_notice(context.overlay, stuck, None);
+                        context.events.push(event);
+                        return;
+                    }
                     let notice = if error.contains("gpu_unavailable") {
                         "notice.gpuUnavailable"
                     } else {
@@ -2687,6 +2706,64 @@ fn trim_cleanup_history(history: &mut VecDeque<CleanupHistoryEntry>) {
     }
 }
 
+/// Last seconds before the watchdog ends a stuck worker, so the person sees what is about to
+/// happen. The overlay line refreshes each second and expires by itself.
+fn show_watchdog_countdown(
+    watchdog: &Watchdog,
+    overlay: &OverlayHandle,
+    events: &mut EventBuffer,
+    shown: &mut Option<u64>,
+) {
+    if watchdog.take_gpu_retry_notice() {
+        let id = "notice.gpuStuckRetry";
+        overlay.notify_warning(tr(id), Duration::from_secs(5));
+        events.push(notice_event(NoticeLevel::Warning, id));
+    }
+    let countdown = watchdog
+        .snapshot()
+        .and_then(|snapshot| Some((snapshot.phase, snapshot.countdown_seconds()?)));
+    match countdown {
+        Some((phase, seconds)) if *shown != Some(seconds) => {
+            let id = match phase {
+                WatchdogPhase::Loading => "notice.modelStuckCountdown",
+                WatchdogPhase::Transcribing => "notice.workerStuckCountdown",
+            };
+            overlay.notify_warning(
+                smalltalkai::localization::format(id, &[("seconds", &seconds.to_string())]),
+                Duration::from_secs(2),
+            );
+            *shown = Some(seconds);
+        }
+        None => *shown = None,
+        Some(_) => {}
+    }
+}
+
+/// Tells the person that a worker stopped answering and was closed, and why.
+fn stuck_notice(
+    overlay: &OverlayHandle,
+    stuck: StuckError,
+    session_id: Option<u64>,
+) -> ServiceEvent {
+    let id = match stuck.phase {
+        WatchdogPhase::Loading => "notice.modelStuckStopped",
+        WatchdogPhase::Transcribing => "notice.workerStuckStopped",
+    };
+    let seconds = stuck.seconds.to_string();
+    let args = [("seconds", seconds.as_str())];
+    let text = smalltalkai::localization::format(id, &args);
+    overlay.notify_error(&text, Duration::from_secs(8));
+    let mut event = notice_event(NoticeLevel::Error, &text);
+    event.session_id = session_id;
+    event
+        .values
+        .extend(smalltalkai::localization::message_values(id, &args));
+    if session_id.is_some() {
+        event.values.insert("terminal".into(), "true".into());
+    }
+    event
+}
+
 fn notice_event(level: NoticeLevel, text: &str) -> ServiceEvent {
     let mut event = ServiceEvent::simple("notice");
     event.level = level;
@@ -2778,6 +2855,7 @@ fn worker_config(config: &AppConfig, language: &str, model_path: PathBuf) -> Res
         speech_language: language.into(),
         idle_timeout: Duration::from_secs(config.speech.idle_worker_timeout_secs),
         shutdown_grace: Duration::from_millis(config.speech.worker_shutdown_grace_ms),
+        watchdog: config.speech.watchdog,
     })
 }
 fn sibling_executable(stem: &str) -> Result<PathBuf> {

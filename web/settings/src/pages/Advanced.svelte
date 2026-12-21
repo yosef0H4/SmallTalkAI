@@ -18,6 +18,14 @@
   let preview = $state<HTMLTextAreaElement>();
   let saving = $state(false);
   const skillExport = "/api/agent-skills/export";
+  // Mirrors the automatic limits in src/capture/watchdog.rs for a 10-second dictation with a
+  // mid-size model. The real limit also shrinks once this PC's speed has been measured.
+  const watchdogLimit = (audioSeconds: number, floor: number, perSecond: number) =>
+    Math.max(floor, audioSeconds * perSecond) * ((ui.config?.speech.watchdog.patience_percent ?? 100) / 100);
+  function duration(seconds: number) {
+    const whole = Math.round(seconds);
+    return whole >= 60 ? `${Math.floor(whole / 60)}m ${String(whole % 60).padStart(2, "0")}s` : `${whole}s`;
+  }
   let resetDialog: HTMLDialogElement;
   let resetError = $state("");
   let resetting = $state(false);
@@ -68,6 +76,14 @@
     saving = false;
   }
 </script>
+
+<Group title="watchdog.title" icon="advanced" paths={["speech.watchdog.enabled","speech.watchdog.patience_percent"]}>
+ <Field spec={fields.watchdogEnabled}/>
+ <Field spec={{ ...fields.watchdogPatience, disabled: !ui.config?.speech.watchdog.enabled }}/>
+ {#if ui.config?.speech.watchdog.enabled}
+  <p class="watchdog-example" data-watchdog-example>{t("watchdog.example", { gpu: duration(watchdogLimit(10, 45, 10)), cpu: duration(watchdogLimit(10, 120, 20)) })}</p>
+ {/if}
+</Group>
 
 <Group title="settings.memory" icon="advanced" paths={["speech.idle_worker_timeout_secs","speech.worker_shutdown_grace_ms"]}>
  <Field spec={fields.idle}/><Field spec={fields.grace}/>
@@ -146,6 +162,7 @@
 </dialog>
 
 <style>
+  .watchdog-example { margin: 4px 0 0; color: var(--muted, inherit); font-size: 0.9em; }
   .reset-setting { margin-block-start: 12px; display: flex; }
   .reset-confirmation {
     inline-size: min(412px, calc(100% - 24px));

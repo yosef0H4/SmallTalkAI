@@ -26,7 +26,8 @@ The current schema is version 9:
     "single_model_filename": null,
     "language_models": {},
     "idle_worker_timeout_secs": 180,
-    "worker_shutdown_grace_ms": 2000
+    "worker_shutdown_grace_ms": 2000,
+    "watchdog": { "enabled": true, "patience_percent": 100 }
   },
   "output": {
     "delivery_mode": "type",

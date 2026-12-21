@@ -37,10 +37,11 @@
   });
   const feature = $derived(setup?.feature ?? catalogView.feature);
   const showEfficiency = $derived(feature === 'stt');
-  type SortKey = 'name' | 'size' | 'wer' | 'accuracy' | 'efficiency';
+  type SortKey = 'name' | 'size' | 'params' | 'wer' | 'accuracy' | 'efficiency';
   const columns = $derived<{ key: SortKey; label: string }[]>([
     { key: 'name', label: 'module.sort_name' },
     { key: 'size', label: 'module.sort_size' },
+    ...(showEfficiency ? [{ key: 'params', label: 'module.sort_params' } as const] : []),
     feature === 'ocr'
       ? { key: 'accuracy', label: 'module.sort_accuracy' }
       : { key: 'wer', label: 'module.sort_wer' },
@@ -65,16 +66,31 @@
   function modelSizeMb(model: ModuleModel) {
     return Math.ceil(modelBytes(model) / (1024 * 1024));
   }
+  // Dictation compares one benchmark only: scores from easier or different tests would mislead the ranking.
   function score(model: ModuleModel) {
-    return model.leaderboard_wer ?? model.benchmark_score ?? model.benchmark_wer ?? model.published_wer?.wer;
+    if (model.feature === 'stt') return model.estimated_wer ?? model.leaderboard_wer ?? undefined;
+    return model.estimated_wer ?? model.leaderboard_wer ?? model.benchmark_score ?? model.benchmark_wer ?? model.published_wer?.wer;
   }
   function efficiency(row: ModuleModel) {
     const wer = Number(score(row)?.toFixed(2));
     const mb = modelSizeMb(row);
     return wer > 0 && mb > 0 ? Number((1000 / (wer * mb)).toFixed(2)) : null;
   }
-  // Only leaderboard scores share one benchmark; any other published WER gives an estimate.
-  const approximate = (row: ModuleModel) => row.leaderboard_wer == null;
+  // Only leaderboard scores of the full-precision model are exact; the rest are marked ~.
+  const werEstimated = (row: ModuleModel) => !!row.wer_basis && row.wer_basis !== 'measured';
+  const approximate = (row: ModuleModel) => row.leaderboard_wer == null || werEstimated(row);
+  function werNote(row: ModuleModel) {
+    if (row.leaderboard_wer == null || !werEstimated(row)) return undefined;
+    const change = ((row.wer_factor ?? 1) - 1) * 100;
+    return t(row.wer_basis === 'benchmark' ? 'module.wer_basis_benchmark' : 'module.wer_basis_estimate')
+      .replace('{family}', row.leaderboard_wer.toFixed(2)).replace('{pct}', (change >= 0 ? '+' : '') + change.toFixed(1));
+  }
+  function paramsLabel(row: ModuleModel) {
+    const millions = row.params_millions;
+    if (!millions) return '—';
+    const text = millions >= 1000 ? `${Number((millions / 1000).toFixed(1))}B` : `${Math.round(millions)}M`;
+    return (row.params_basis === 'size' ? '~' : '') + text;
+  }
   function compareModels(a: ModuleModel, b: ModuleModel, recommendedFirst: boolean) {
     if (recommendedFirst) {
       const recommended = Number(!!b.recommended) - Number(!!a.recommended);
@@ -87,12 +103,14 @@
     const missing = Number(ranked(a) == null) - Number(ranked(b) == null);
     if (missing) return missing;
     if (key === 'efficiency') {
-      const estimate = Number(approximate(a)) - Number(approximate(b));
+      const estimate = Number(a.leaderboard_wer == null) - Number(b.leaderboard_wer == null);
       if (estimate) return estimate;
     }
     const delta = key === 'name' ? name : key === 'size'
       ? modelBytes(a) - modelBytes(b)
-      : (ranked(a) ?? 0) - (ranked(b) ?? 0);
+      : key === 'params'
+        ? (a.params_millions ?? 0) - (b.params_millions ?? 0)
+        : (ranked(a) ?? 0) - (ranked(b) ?? 0);
     return (descending ? -delta : delta) || name;
   }
   const cleanupSelected = $derived(!setup && catalogView.panel === "cleanup");
@@ -303,20 +321,23 @@
         </div>
         {#if row.kind === 'model'}
           <bdi class="model-metric" dir="ltr">{bytes ? modelSizeMb(row) + ' MB' : '—'}</bdi>
-          {@const wer = score(row)?.toFixed(2).concat('%')}
+          {#if showEfficiency}
+            <bdi class="model-metric" dir="ltr" title={row.params_basis === 'size' ? t('module.params_guessed') : undefined}>{paramsLabel(row)}</bdi>
+          {/if}
+          {@const wer = score(row) == null ? undefined : (werEstimated(row) ? '~' : '') + score(row)!.toFixed(2) + '%'}
           {@const source = row.leaderboard_wer != null
             ? {source: 'https://huggingface.co/spaces/hf-audio/open_asr_leaderboard', test: t('module.benchmark_open_asr')}
             : row.published_wer}
-          {#if source}
-            <a class="model-metric" href={source.source} target="_blank" rel="noreferrer" title={source.test}><bdi>{wer}</bdi></a>
+          {#if source && wer}
+            <a class="model-metric" href={source.source} target="_blank" rel="noreferrer" title={werEstimated(row) ? werNote(row) : approximate(row) ? `${t('module.wer_estimated')} ${source.test}` : source.test}><bdi>{wer}</bdi></a>
           {:else}
             <bdi class="model-metric" dir="auto"
-              title={row.benchmark_dataset ? t(`module.benchmark_${row.benchmark_dataset}`) : undefined}
+              title={row.feature === 'stt' ? t('module.score_not_on_leaderboard') : row.benchmark_dataset ? `${t('module.wer_estimated')} ${t(`module.benchmark_${row.benchmark_dataset}`)}` : undefined}
             >{wer ?? t('module.score_unknown')}</bdi>
           {/if}
           {#if showEfficiency}
             {@const value = efficiency(row)}
-            <bdi class="model-metric" dir="ltr" title={value != null && approximate(row) ? t('module.efficiency_approx') : undefined}
+            <bdi class="model-metric" dir="ltr" title={value != null && approximate(row) ? (werNote(row) ?? t('module.efficiency_approx')) : undefined}
               >{value == null ? '—' : (approximate(row) ? '~' : '') + value.toFixed(2)}</bdi>
           {/if}
         {/if}
@@ -394,7 +415,7 @@
     grid-template-columns: minmax(0, 1fr) repeat(3, max-content);
     column-gap: 6px;
   }
-  .efficient { grid-template-columns: minmax(0, 1fr) repeat(4, max-content); }
+  .efficient { grid-template-columns: minmax(0, 1fr) repeat(5, max-content); }
   .sortable > * { grid-column: 1 / -1; }
   .sortable .model-result, .model-columns {
     display: grid;

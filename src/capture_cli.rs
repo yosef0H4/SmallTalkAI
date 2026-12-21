@@ -163,6 +163,7 @@ pub fn local_fallback_worker_config(
         speech_language: language.to_owned(),
         idle_timeout: Duration::from_secs(config.speech.idle_worker_timeout_secs),
         shutdown_grace: Duration::from_millis(config.speech.worker_shutdown_grace_ms),
+        watchdog: config.speech.watchdog,
     })
 }
 

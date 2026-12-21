@@ -26,7 +26,6 @@
   {"file": "phonon2-q4_k.gguf", "wer": 1.72, "test": "LibriSpeech test-clean; original Fermion distribution", "source": "https://huggingface.co/FermionResearch/Phonon-2"},
   {"file": "gemma4-e2b-it-q4_k.gguf", "wer": 8, "test": "FLEURS English; Google reference model", "source": "https://arxiv.org/html/2607.02770v1#S4.T7"},
   {"file": "gemma4-e4b-it-q4_k.gguf", "wer": 13.2, "test": "Hugging Face Open ASR v1.20.0; English short-form average; leaderboard checkpoint", "source": "https://huggingface.co/spaces/hf-audio/open_asr_leaderboard"},
-  {"file": "firered-asr2-aed-q4_k.gguf", "wer": 0, "test": "Single 11-second JFK clip; Q4_K smoke test", "source": "https://huggingface.co/datasets/cstr/crispasr-kaggle-progress/blob/main/full-backend-sweep/latest/summary.json"},
   {"file": "jais-asr-q4_k.gguf", "wer": 22.85, "test": "Open Universal Arabic ASR Leaderboard; IFM source checkpoint", "source": "https://huggingface.co/IFM/Jais-ASR"},
   {"file": "gigaam-v4-e2e-rnnt-q8_0.gguf", "wer": 2.4, "test": "Real Russian dialogue; PyTorch v4 RNNT E2E head. Other scenes: real English 3.2%, synthetic 2.8%, video 8.4%.", "source": "https://github.com/Smolevich/stt-benchmarks/blob/main/docs/dialogues-2027.md"},
   {"file": "cohere-transcribe-2-nano-q4_k.gguf", "wer": 2.87, "test": "LibriSpeech validation-clean; 73 concatenated clips", "source": "https://www.bigiron.cc/guides/cohere-transcribe-2-nano-vs-whisper-cpp-on-a-cpu-measured", "dataset": "bigiron_librispeech_73"},

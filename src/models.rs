@@ -904,9 +904,281 @@ pub fn ensure_smoke_audio(path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// How a file's WER relates to its family's leaderboard score.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WerEstimate {
+    pub wer: f64,
+    pub factor: f64,
+    /// `measured` = the full-precision file the leaderboard scored,
+    /// `benchmark` = a ratio measured on the model card for this exact file revision,
+    /// `estimate` = a generic quantization heuristic.
+    pub basis: &'static str,
+}
+
+/// Parameter count of a model family, in millions.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Params {
+    pub millions: f64,
+    /// `registry` = known for the family, `name` = read from the model name,
+    /// `size` = guessed from the file size.
+    pub basis: &'static str,
+}
+
+/// Families whose names do not state a parameter count.
+const FAMILY_PARAMS: &[(&str, f64)] = &[
+    ("Whisper Tiny", 39.0),
+    ("Whisper Base", 74.0),
+    ("Whisper Small", 244.0),
+    ("Whisper Medium", 769.0),
+    ("Whisper Large v3", 1550.0),
+    ("Whisper Large v3 Turbo", 809.0),
+    ("Moonshine Tiny", 27.0),
+    ("Moonshine Base", 61.0),
+    ("Cohere Transcribe 2.0 Nano", 450.0),
+    ("Cohere Transcribe 2.0", 2000.0),
+    ("Cohere Transcribe 03-2026", 2000.0),
+    ("Cohere Transcribe", 2000.0),
+    ("Cohere Transcribe Arabic", 2000.0),
+    ("FireRedASR2 AED", 1100.0),
+];
+
+/// Reads a count such as `0.6B`, `110M` or `E2B` from a model name.
+fn params_in_name(name: &str) -> Option<f64> {
+    name.split(|c: char| !(c.is_ascii_alphanumeric() || c == '.'))
+        .find_map(|token| {
+            let token = token.to_ascii_lowercase();
+            let token = token.strip_prefix('e').unwrap_or(&token);
+            let (number, unit) = token.split_at(token.len().checked_sub(1)?);
+            let scale = match unit {
+                "b" => 1000.0,
+                "m" => 1.0,
+                _ => return None,
+            };
+            number
+                .parse::<f64>()
+                .ok()
+                .filter(|_| number.chars().next().is_some_and(|c| c.is_ascii_digit()))
+                .map(|count| count * scale)
+        })
+}
+
+/// Parameter count for a file: the registry first, then the model name, then its size.
+pub fn model_params(family: &str, file: &str, quant: &str, size_mb: u32) -> Params {
+    if let Some((_, millions)) = FAMILY_PARAMS.iter().find(|(name, _)| *name == family) {
+        return Params {
+            millions: *millions,
+            basis: "registry",
+        };
+    }
+    if let Some(millions) = params_in_name(family).or_else(|| params_in_name(file)) {
+        return Params {
+            millions,
+            basis: "name",
+        };
+    }
+    let bits = quant_bits(quant).map_or(16.0, |(bits, _)| bits);
+    Params {
+        millions: (f64::from(size_mb) * 8.0 / bits).round(),
+        basis: "size",
+    }
+}
+
+/// Quantization level of a GGUF file as bits per weight and a quality tier.
+fn quant_bits(quant: &str) -> Option<(f64, u8)> {
+    let name = quant.to_ascii_lowercase();
+    let head = name.split('-').next()?;
+    let digits = head.strip_prefix('q')?.chars().next()?.to_digit(10)?;
+    let bits = match digits {
+        8 => 8.5,
+        6 => 6.6,
+        5 => 5.6,
+        4 => 4.5,
+        3 => 3.4,
+        _ => 2.6,
+    };
+    Some((bits, digits as u8))
+}
+
+/// Per-file measurements from model cards: file, the repository revision they were
+/// measured on, and the WER ratio to that model's own full-precision file. A file that
+/// is later replaced under the same name no longer matches and falls back to heuristics.
+const CARD_RATIOS: &[(&str, &str, f64)] = &[
+    // 5,010-clip tables: https://huggingface.co/cstr/cohere-transcribe-2.0-nano-GGUF
+    (
+        DEFAULT_RECOMMENDED_MODEL,
+        "e6ea048e799a67d0d41085ccb48d72f34a6aaecb",
+        1.0,
+    ),
+    (
+        "cohere-transcribe-2-nano-q5_0.gguf",
+        "e6ea048e799a67d0d41085ccb48d72f34a6aaecb",
+        5.99 / 5.97,
+    ),
+    (
+        "cohere-transcribe-2-nano-q5_k.gguf",
+        "e6ea048e799a67d0d41085ccb48d72f34a6aaecb",
+        6.01 / 5.97,
+    ),
+    // https://huggingface.co/cstr/cohere-transcribe-2.0-GGUF
+    (
+        "cohere-transcribe-2-q8_0.gguf",
+        "22225efed010d41d55c7b6e188111088fab07be4",
+        1.0,
+    ),
+    (
+        "cohere-transcribe-2-q5_k.gguf",
+        "22225efed010d41d55c7b6e188111088fab07be4",
+        1.0,
+    ),
+    (
+        "cohere-transcribe-2-q6_k.gguf",
+        "22225efed010d41d55c7b6e188111088fab07be4",
+        4.99 / 4.98,
+    ),
+    (
+        "cohere-transcribe-2-q5_0.gguf",
+        "22225efed010d41d55c7b6e188111088fab07be4",
+        5.01 / 4.98,
+    ),
+    (
+        "cohere-transcribe-2-q4_k.gguf",
+        "22225efed010d41d55c7b6e188111088fab07be4",
+        5.00 / 4.98,
+    ),
+    (
+        "cohere-transcribe-2-q4_k-down-q5_k.gguf",
+        "22225efed010d41d55c7b6e188111088fab07be4",
+        5.00 / 4.98,
+    ),
+    // Qwen3-ASR 0.6B card, 41 FLEURS clips in several languages (mixed WER and CER):
+    // mean error 0.121 for q4_k and 0.148 for q3_k imatrix against 0.112 for F16.
+    (
+        "qwen3-asr-0.6b-q4_k.gguf",
+        "9583ae4cc0f74c1d1fa0e82f85657dbf876deb30",
+        0.121 / 0.112,
+    ),
+];
+
+fn card_ratio(file: &str, download_url: Option<&str>) -> Option<f64> {
+    let url = download_url?;
+    CARD_RATIOS
+        .iter()
+        .find(|(name, revision, _)| *name == file && url.contains(revision))
+        .map(|(_, _, ratio)| *ratio)
+}
+
+/// Heuristic relative WER increase from weight quantization.
+///
+/// Informed by Edge-ASR (arXiv 2507.07877) and the CrispASR cards: 8-bit is lossless
+/// within noise, 5-bit costs about 1%, and 4-bit costs a few percent on models with
+/// hundreds of millions of parameters but more on tiny ones. These are rules of thumb.
+fn study_factor(tier: u8, params_millions: f64) -> f64 {
+    let small = params_millions < 300.0;
+    match (tier, small) {
+        (8.., false) => 1.00,
+        (8.., true) => 1.01,
+        (5..=6, false) => 1.01,
+        (5..=6, true) => 1.02,
+        (4, false) => 1.03,
+        (4, true) => 1.10,
+        (3, false) => 1.10,
+        (3, true) => 1.30,
+        (_, false) => 1.40,
+        (_, true) => 1.80,
+    }
+}
+
+/// WER for one file from its family's leaderboard score.
+pub fn estimate_wer(
+    file: &str,
+    quant: &str,
+    params: Params,
+    download_url: Option<&str>,
+    family_wer: f64,
+) -> WerEstimate {
+    let (factor, basis) = match quant_bits(quant) {
+        None => (1.0, "measured"),
+        Some((_, tier)) => match card_ratio(file, download_url) {
+            Some(ratio) => (ratio, "benchmark"),
+            None => (study_factor(tier, params.millions), "estimate"),
+        },
+    };
+    WerEstimate {
+        wer: family_wer * factor,
+        factor,
+        basis,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quantization_estimates_separate_files_of_one_family() {
+        let big = Params {
+            millions: 450.0,
+            basis: "registry",
+        };
+        let tiny = Params {
+            millions: 40.0,
+            basis: "registry",
+        };
+        let q8 = estimate_wer("x-q8_0.gguf", "q8_0", big, None, 5.77);
+        let q4 = estimate_wer("x-q4_k.gguf", "q4_k", big, None, 5.77);
+        assert_eq!((q8.factor, q8.basis), (1.0, "estimate"));
+        assert!(q4.wer > q8.wer && q4.factor <= 1.10);
+        let small = estimate_wer("x-q4_k.gguf", "q4_k", tiny, None, 10.0);
+        assert!(small.factor > q4.factor, "small models lose more at 4 bits");
+        let full = estimate_wer("x-f16.gguf", "f16", big, None, 5.0);
+        assert_eq!((full.factor, full.basis), (1.0, "measured"));
+    }
+
+    #[test]
+    fn card_ratios_apply_only_to_the_revision_they_were_measured_on() {
+        let big = Params {
+            millions: 450.0,
+            basis: "registry",
+        };
+        let file = "cohere-transcribe-2-nano-q5_k.gguf";
+        let pinned = "https://huggingface.co/cstr/cohere-transcribe-2.0-nano-GGUF/resolve/e6ea048e799a67d0d41085ccb48d72f34a6aaecb/x";
+        let measured = estimate_wer(file, "q5_k", big, Some(pinned), 5.77);
+        assert_eq!(measured.basis, "benchmark");
+        assert!((measured.wer - 5.77 * 6.01 / 5.97).abs() < 1e-9);
+        let moved = estimate_wer(
+            file,
+            "q5_k",
+            big,
+            Some("https://example.test/newer/x"),
+            5.77,
+        );
+        assert_eq!(moved.basis, "estimate");
+    }
+
+    #[test]
+    fn parameter_counts_come_from_the_registry_then_the_name_then_the_size() {
+        assert_eq!(
+            model_params("Cohere Transcribe 2.0 Nano", "x.gguf", "q8_0", 504).basis,
+            "registry"
+        );
+        let qwen = model_params("Qwen3-ASR 0.6B", "qwen3-asr-0.6b-q4_k.gguf", "q4_k", 669);
+        assert_eq!((qwen.millions, qwen.basis), (600.0, "name"));
+        assert_eq!(
+            model_params("Granite Speech 4.1 2B", "x.gguf", "q4_k", 2940).millions,
+            2000.0
+        );
+        assert_eq!(
+            model_params("tdt_ctc-110m", "x.gguf", "q8_0", 140).millions,
+            110.0
+        );
+        assert_eq!(
+            model_params("Gemma 4 E2B", "x.gguf", "q4_k", 3000).millions,
+            2000.0
+        );
+        let guessed = model_params("Mystery", "mystery-q8_0.gguf", "q8_0", 850);
+        assert_eq!((guessed.millions, guessed.basis), (800.0, "size"));
+    }
+
     #[test]
     fn cancel_stalled_download_removes_partial_and_never_publishes() {
         use std::io::Read;
@@ -1104,12 +1376,23 @@ mod tests {
                 "{}",
                 entry.file
             );
-            assert!(entry.wer.is_finite() && entry.wer >= 0.0);
+            assert!(entry.wer.is_finite() && entry.wer > 0.0, "{}", entry.file);
+            assert!(
+                !entry.test.to_ascii_lowercase().contains("smoke"),
+                "a smoke test is not a benchmark: {}",
+                entry.file
+            );
             assert!(entry.source.starts_with("https://"));
             assert!(!entry.test.is_empty());
         }
+        // No public benchmark exists for these; an invented score would be worse than none.
+        const UNPUBLISHED: &[&str] = &["firered-asr2-aed-q4_k.gguf"];
         for model in CRISPASR_MODELS.iter() {
-            assert!(ids.contains(model.file.as_str()), "{}", model.file);
+            assert!(
+                ids.contains(model.file.as_str()) || UNPUBLISHED.contains(&model.file.as_str()),
+                "{}",
+                model.file
+            );
         }
     }
 

@@ -552,6 +552,21 @@ pub fn inventory(config: &AppConfig) -> Value {
                     })
                     .collect::<Vec<_>>();
                 let benchmark = crate::models::benchmark_wer(&model.file);
+                let params = crate::models::model_params(
+                    &model.family,
+                    &model.file,
+                    &model.quant,
+                    model.size_mb,
+                );
+                let estimate = leaderboard_scores.get(&model.family).map(|family| {
+                    crate::models::estimate_wer(
+                        &model.file,
+                        &model.quant,
+                        params,
+                        model.download_url.as_deref(),
+                        *family,
+                    )
+                });
                 json!({
                     "id": model.file,
                     "feature": "stt",
@@ -567,6 +582,11 @@ pub fn inventory(config: &AppConfig) -> Value {
                     "benchmark_dataset": benchmark.map(|(dataset, _)| dataset),
                     "published_wer": crate::models::published_wer(&model.file),
                     "leaderboard_wer": leaderboard_scores.get(&model.family),
+                    "estimated_wer": estimate.map(|estimate| estimate.wer),
+                    "wer_factor": estimate.map(|estimate| estimate.factor),
+                    "wer_basis": estimate.map(|estimate| estimate.basis),
+                    "params_millions": params.millions,
+                    "params_basis": params.basis,
                 })
             }),
     );

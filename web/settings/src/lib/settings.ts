@@ -222,6 +222,22 @@ export const fields: Record<string, FieldSpec> = {
     max: 30000,
     step: 250,
   },
+  watchdogEnabled: {
+    path: "speech.watchdog.enabled",
+    label: "watchdog.enabled",
+    type: "checkbox",
+    help: "watchdog.enabled_help",
+  },
+  watchdogPatience: {
+    path: "speech.watchdog.patience_percent",
+    label: "watchdog.patience",
+    type: "range",
+    min: 50,
+    max: 500,
+    step: 10,
+    suffix: "watchdog.percent",
+    help: "watchdog.patience_help",
+  },
   logs: {
     path: "diagnostics.log_level",
     label: "ui.log_detail.5a1287",
@@ -268,7 +284,7 @@ export const readerHotkeys = [
   ["read-along", "read_along"],
 ] as const;
 const pageFor = (path: string): Page =>
- path.startsWith("diagnostics.") || ["speech.idle_worker_timeout_secs","speech.worker_shutdown_grace_ms"].includes(path) ? "advanced" :
+ path.startsWith("diagnostics.") || ["speech.idle_worker_timeout_secs","speech.worker_shutdown_grace_ms"].includes(path) || path.startsWith("speech.watchdog.") ? "advanced" :
  path.startsWith("speech.") || ["cleanup.provider","cleanup.openai_compatible.base_url"].includes(path) ? "models" :
  path.startsWith("audio.") || path.startsWith("output.") ? "audio" :
  path.startsWith("general.") ? "general" : "cleanup";

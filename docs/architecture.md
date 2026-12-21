@@ -153,6 +153,35 @@ system memory pressure OR idle timeout reached OR Unload Speech Model OR model/r
   operating system reclaims worker RAM and VRAM allocations with process exit
 ```
 
+## Stuck-worker watchdog
+
+A native inference library can deadlock or spin forever, and a thread that only stops
+waiting leaves that work running. Every blocking exchange with `smalltalkai-infer` (startup
+handshake, language update, warm-up, transcription, WAV test) therefore runs under
+`src/capture/watchdog.rs`. When a job outlives its deadline the watchdog terminates the exact
+child PID, the blocked pipe read fails, and the supervisor reports a `StuckError`. The next
+request starts a clean worker. The design follows Handy's `EngineSupervisor`
+(`engine_supervisor/supervisor.rs`): isolate inference in a disposable process, kill it on a
+deadline, and retry a hung GPU run on the CPU.
+
+```text
+deadline = max(floor, audio seconds × factor) × size scale          static, by hardware
+           shortened to measured speed × 6 + 15 s on this device   adaptive, never extended
+           × patience %                                            user setting, 50 to 500
+loading  = max(120 s, model MB ÷ 8 MB/s) × patience %
+```
+
+- Hardware: GPU floor 45 s and 10×, CPU and automatic floor 120 s and 20×. The size scale is
+  √(model MB ÷ 500) limited to 1 to 4.
+- The measured speed is an exponential average of processing seconds per audio second per
+  hardware class, kept in memory, so a fast GPU is judged by its own speed.
+- In the last 20 s (or the second half of a shorter deadline) the overlay shows a countdown.
+  After the kill it reports how long the engine was unresponsive and what was stopped.
+- With the device set to automatic, a stuck transcription is retried once on the CPU and the
+  worker stays on the CPU until the device setting changes. A pinned GPU or CPU is never
+  overridden.
+- `speech.watchdog.enabled` and `speech.watchdog.patience_percent` live in Settings, Advanced.
+
 `smalltalkai-capture.exe` never links or imports the active native loader module. Static verification checks that `libloading` appears only in `src/infer/parakeet_native.rs`. Capture control handlers read the child PID from an atomic tracker rather than waiting on the worker mutex, preserving responsiveness even when inference is blocked.
 
 ## Overlay state model

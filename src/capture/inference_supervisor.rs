@@ -1,5 +1,6 @@
 use crate::capture::process::force_terminate_pid;
-use crate::config::{InferenceDevice, LogLevel};
+use crate::capture::watchdog::{Guard, Hardware, Phase, StuckError, Watchdog};
+use crate::config::{InferenceDevice, LogLevel, WatchdogConfig};
 use crate::infer::protocol::{read_frame, write_frame, Frame, MessageType};
 use anyhow::{Context, Result};
 use crossbeam_channel::{bounded, RecvTimeoutError};
@@ -34,6 +35,7 @@ pub struct WorkerConfig {
     pub transcription_language: String,
     pub idle_timeout: Duration,
     pub shutdown_grace: Duration,
+    pub watchdog: WatchdogConfig,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -87,6 +89,9 @@ pub struct WorkerSupervisor {
     worker: Option<WorkerHandle>,
     policy: LifecyclePolicy,
     pid_tracker: Arc<AtomicU32>,
+    watchdog: Arc<Watchdog>,
+    /// A GPU job got stuck: stay on the CPU until the device setting changes.
+    gpu_failed: bool,
 }
 struct WorkerHandle {
     child: Child,
@@ -98,10 +103,49 @@ struct WorkerHandle {
 impl WorkerSupervisor {
     pub fn new(config: WorkerConfig) -> Self {
         Self {
+            watchdog: Watchdog::new(config.watchdog),
             config,
             worker: None,
             policy: LifecyclePolicy::default(),
             pid_tracker: Arc::new(AtomicU32::new(0)),
+            gpu_failed: false,
+        }
+    }
+    /// Shared with the capture loop so it can show the countdown without taking the worker lock.
+    pub fn watchdog(&self) -> Arc<Watchdog> {
+        Arc::clone(&self.watchdog)
+    }
+    /// The device the worker runs on, after a stuck GPU job moved it to the CPU.
+    fn effective_device(&self) -> InferenceDevice {
+        if self.gpu_failed {
+            InferenceDevice::Cpu
+        } else {
+            self.config.inference_device.effective()
+        }
+    }
+    fn model_mb(&self) -> u64 {
+        std::fs::metadata(&self.config.model_path).map_or(0, |meta| meta.len() / (1024 * 1024))
+    }
+    /// Runs one blocking exchange with the worker under the watchdog. A worker ended by the
+    /// watchdog turns the resulting broken-pipe error into a [`StuckError`].
+    fn exchange<T>(
+        &mut self,
+        phase: Phase,
+        audio: Duration,
+        operation: impl FnOnce(&mut WorkerHandle) -> Result<T>,
+    ) -> Result<(T, Guard)> {
+        let hardware = Hardware::from_device(self.effective_device());
+        let model_mb = self.model_mb();
+        let worker = self.worker.as_mut().expect("worker was just ensured");
+        let guard = self
+            .watchdog
+            .guard(worker.child.id(), phase, hardware, audio, model_mb);
+        match operation(worker) {
+            Ok(value) => Ok((value, guard)),
+            Err(error) => Err(match guard.stuck() {
+                Some(stuck) => anyhow::Error::new(stuck),
+                None => error,
+            }),
         }
     }
     pub fn pid_tracker(&self) -> Arc<AtomicU32> {
@@ -123,6 +167,10 @@ impl WorkerSupervisor {
         self.replace_config(next)
     }
     pub fn replace_config(&mut self, next: WorkerConfig) -> Result<()> {
+        self.watchdog.set_settings(next.watchdog);
+        if self.config.inference_device != next.inference_device {
+            self.gpu_failed = false;
+        }
         if self.config.runtime_dir != next.runtime_dir
             || self.config.model_path != next.model_path
             || self.config.log_level != next.log_level
@@ -133,18 +181,17 @@ impl WorkerSupervisor {
         {
             tracing::info!(old_model = %self.config.model_path.display(), new_model = %next.model_path.display(), "worker configuration changed; recycling disposable worker");
             self.shutdown_now()?;
-        } else if self.config.transcription_language != next.transcription_language {
-            if let Some(worker) = self.worker.as_mut() {
-                let request =
-                    Frame::text(MessageType::SetLanguage, 0, &next.transcription_language);
-                let response = write_frame(&mut worker.stdin, &request)
-                    .and_then(|()| read_frame(&mut worker.stdout));
-                if !response.is_ok_and(|frame| frame.kind == MessageType::SetLanguageAck) {
-                    tracing::warn!(
-                        "worker language update failed; launching a new worker on demand"
-                    );
-                    self.discard_crashed_worker();
-                }
+        } else if self.config.transcription_language != next.transcription_language
+            && self.worker.is_some()
+        {
+            let request = Frame::text(MessageType::SetLanguage, 0, &next.transcription_language);
+            let response = self.exchange(Phase::Loading, Duration::ZERO, |worker| {
+                write_frame(&mut worker.stdin, &request)?;
+                read_frame(&mut worker.stdout)
+            });
+            if !response.is_ok_and(|(frame, _)| frame.kind == MessageType::SetLanguageAck) {
+                tracing::warn!("worker language update failed; launching a new worker on demand");
+                self.discard_crashed_worker();
             }
         }
         self.config = next;
@@ -167,24 +214,39 @@ impl WorkerSupervisor {
             return Ok(false);
         }
         on_loading();
-        write_frame(&mut worker.stdin, &Frame::empty(MessageType::WarmUp))
-            .context("requesting inference-worker warm-up")?;
-        match read_frame(&mut worker.stdout).context("reading model-loaded warm-up progress")? {
-            frame if frame.kind == MessageType::ModelLoaded => on_model_loaded(),
-            frame if frame.kind == MessageType::Error => anyhow::bail!(frame.body_as_text()?),
-            frame => anyhow::bail!("unexpected warm-up progress response: {:?}", frame.kind),
+        let ((), _guard) = self
+            .exchange(Phase::Loading, Duration::ZERO, |worker| {
+                write_frame(&mut worker.stdin, &Frame::empty(MessageType::WarmUp))
+                    .context("requesting inference-worker warm-up")?;
+                match read_frame(&mut worker.stdout)
+                    .context("reading model-loaded warm-up progress")?
+                {
+                    frame if frame.kind == MessageType::ModelLoaded => on_model_loaded(),
+                    frame if frame.kind == MessageType::Error => {
+                        anyhow::bail!(frame.body_as_text()?)
+                    }
+                    frame => {
+                        anyhow::bail!("unexpected warm-up progress response: {:?}", frame.kind)
+                    }
+                }
+                match read_frame(&mut worker.stdout)
+                    .context("reading inference-worker warm-up completion")?
+                {
+                    frame if frame.kind == MessageType::WarmUpAck => Ok(()),
+                    frame if frame.kind == MessageType::Error => {
+                        anyhow::bail!(frame.body_as_text()?)
+                    }
+                    frame => {
+                        anyhow::bail!("unexpected warm-up completion response: {:?}", frame.kind)
+                    }
+                }
+            })
+            .inspect_err(|_| self.discard_crashed_worker())?;
+        if let Some(worker) = self.worker.as_mut() {
+            worker.ready = true;
         }
-        match read_frame(&mut worker.stdout)
-            .context("reading inference-worker warm-up completion")?
-        {
-            frame if frame.kind == MessageType::WarmUpAck => {
-                worker.ready = true;
-                self.policy.last_used = Some(Instant::now());
-                Ok(true)
-            }
-            frame if frame.kind == MessageType::Error => anyhow::bail!(frame.body_as_text()?),
-            frame => anyhow::bail!("unexpected warm-up completion response: {:?}", frame.kind),
-        }
+        self.policy.last_used = Some(Instant::now());
+        Ok(true)
     }
     pub fn transcribe_pcm(&mut self, session_id: u64, samples: &[i16]) -> Result<String> {
         self.transcribe_pcm_with_mode(
@@ -200,26 +262,52 @@ impl WorkerSupervisor {
         samples: &[i16],
         mode: reader_core::processing::ProcessingMode,
     ) -> Result<String> {
+        loop {
+            match self.transcribe_pcm_once(session_id, samples, mode) {
+                Err(error) if self.should_retry_on_cpu(&error) => {
+                    tracing::warn!(
+                        "inference worker stuck while the device was automatic; retrying on the CPU"
+                    );
+                    self.gpu_failed = true;
+                    self.watchdog.announce_gpu_retry();
+                }
+                result => return result,
+            }
+        }
+    }
+    /// A stuck job on an automatically chosen device may be a GPU hang. Retry it once on the
+    /// CPU, as Handy does; an explicitly chosen device is never overridden.
+    fn should_retry_on_cpu(&self, error: &anyhow::Error) -> bool {
+        self.config.inference_device == InferenceDevice::Auto
+            && !self.gpu_failed
+            && error
+                .downcast_ref::<StuckError>()
+                .is_some_and(|stuck| stuck.phase == Phase::Transcribing)
+    }
+
+    fn transcribe_pcm_once(
+        &mut self,
+        session_id: u64,
+        samples: &[i16],
+        mode: reader_core::processing::ProcessingMode,
+    ) -> Result<String> {
         self.ensure_worker()?;
         let mut request = Frame::transcribe_pcm(session_id, 16_000, samples);
         if mode == reader_core::processing::ProcessingMode::OneShot {
             request.kind = MessageType::TranscribePcmOneShot;
         }
-        let result = {
-            let worker = self.worker.as_mut().unwrap();
-            write_frame(&mut worker.stdin, &request).context("sending PCM to inference worker")?;
-            read_frame(&mut worker.stdout).context("reading transcript from inference worker")
-        };
-        let frame = match result {
-            Ok(frame) => frame,
-            Err(error) => {
-                self.discard_crashed_worker();
-                return Err(error);
-            }
-        };
+        let audio = Duration::from_secs_f64(samples.len() as f64 / 16_000.0);
+        let (frame, guard) = self
+            .exchange(Phase::Transcribing, audio, |worker| {
+                write_frame(&mut worker.stdin, &request)
+                    .context("sending PCM to inference worker")?;
+                read_frame(&mut worker.stdout).context("reading transcript from inference worker")
+            })
+            .inspect_err(|_| self.discard_crashed_worker())?;
         self.policy.last_used = Some(Instant::now());
         match frame.kind {
             MessageType::Transcript => {
+                guard.finished();
                 let text = frame.body_as_text()?;
                 // Successful real inference has already primed the engine.
                 self.worker.as_mut().unwrap().ready = true;
@@ -231,26 +319,20 @@ impl WorkerSupervisor {
     }
     pub fn transcribe_wav(&mut self, session_id: u64, path: &Path) -> Result<String> {
         self.ensure_worker()?;
-        let result = {
-            let worker = self.worker.as_mut().unwrap();
-            write_frame(
-                &mut worker.stdin,
-                &Frame::text(
-                    MessageType::TranscribeWav,
-                    session_id,
-                    path.to_string_lossy(),
-                ),
-            )
-            .context("sending WAV test to inference worker")?;
-            read_frame(&mut worker.stdout).context("reading WAV-test response")
-        };
-        let frame = match result {
-            Ok(frame) => frame,
-            Err(error) => {
-                self.discard_crashed_worker();
-                return Err(error);
-            }
-        };
+        let (frame, _guard) = self
+            .exchange(Phase::Loading, Duration::ZERO, |worker| {
+                write_frame(
+                    &mut worker.stdin,
+                    &Frame::text(
+                        MessageType::TranscribeWav,
+                        session_id,
+                        path.to_string_lossy(),
+                    ),
+                )
+                .context("sending WAV test to inference worker")?;
+                read_frame(&mut worker.stdout).context("reading WAV-test response")
+            })
+            .inspect_err(|_| self.discard_crashed_worker())?;
         self.policy.last_used = Some(Instant::now());
         match frame.kind {
             MessageType::Transcript => {
@@ -339,7 +421,7 @@ impl WorkerSupervisor {
             .arg("--log-level")
             .arg(self.config.log_level.as_str())
             .arg("--inference-device")
-            .arg(self.config.inference_device.effective().as_str())
+            .arg(self.effective_device().as_str())
             .arg("--language")
             .arg(self.config.transcription_language.as_str())
             .arg("--idle-timeout-secs")
@@ -355,7 +437,7 @@ impl WorkerSupervisor {
         if let Some(adapter) = &self.config.vulkan_adapter {
             command.env("SMALLTALKAI_VULKAN_ADAPTER", adapter);
         }
-        let effective_device = self.config.inference_device.effective();
+        let effective_device = self.effective_device();
         tracing::info!(
             configured_device = self.config.inference_device.as_str(),
             effective_device = effective_device.as_str(),
@@ -405,6 +487,14 @@ impl WorkerSupervisor {
             stdout,
             ready: false,
         };
+        let hardware = Hardware::from_device(effective_device);
+        let startup = self.watchdog.guard(
+            worker.child.id(),
+            Phase::Loading,
+            hardware,
+            Duration::ZERO,
+            0,
+        );
         let handshake = (|| -> Result<()> {
             write_frame(&mut worker.stdin, &Frame::empty(MessageType::Hello))?;
             let response =
@@ -416,6 +506,7 @@ impl WorkerSupervisor {
             Ok(())
         })();
         if let Err(error) = handshake {
+            let error = startup.stuck().map_or(error, anyhow::Error::new);
             let pid = worker.child.id();
             tracing::warn!(pid, %error, "inference worker handshake failed; terminating child");
             let _ = worker.child.kill();

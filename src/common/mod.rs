@@ -1,6 +1,8 @@
 pub mod clipboard;
 pub mod line_codec;
 pub mod shell_protocol;
+pub mod stuck_deadline;
+pub mod text_transform;
 
 #[cfg(target_os = "linux")]
 pub mod private_clipboard;

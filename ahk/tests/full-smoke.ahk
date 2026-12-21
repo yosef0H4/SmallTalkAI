@@ -271,7 +271,7 @@ DelayedEditPasteProc(hwnd, message, wParam, lParam, subclassId, refData) {
     if message = 0x0302 { ; WM_PASTE
         DelayedPasteHwnd := hwnd
         if !DelayedPasteReadAtTimer
-            DelayedPasteText := A_Clipboard
+            DelayedPasteText := NativeClipboardText()
         DelayedClipboardMarkers := ReadClipboardHistoryMarkers()
         SetTimer(InsertDelayedPaste, -650)
         return 0
@@ -284,10 +284,23 @@ InsertDelayedPaste() {
     if !DelayedPasteHwnd
         return
     if DelayedPasteReadAtTimer
-        DelayedPasteText := A_Clipboard
+        DelayedPasteText := NativeClipboardText()
     textPointer := StrPtr(DelayedPasteText)
     DllCall("user32\SendMessageW", "Ptr", DelayedPasteHwnd, "UInt", 0x00C2, "UPtr", 1, "Ptr", textPointer, "Ptr") ; EM_REPLACESEL
     DelayedPasteHwnd := 0
+}
+
+NativeClipboardText() {
+    text := ""
+    if DllCall("user32\OpenClipboard", "Ptr", 0, "Int") {
+        handle := DllCall("user32\GetClipboardData", "UInt", 13, "Ptr")
+        if handle {
+            text := StrGet(DllCall("kernel32\GlobalLock", "Ptr", handle, "Ptr"), "UTF-16")
+            DllCall("kernel32\GlobalUnlock", "Ptr", handle)
+        }
+        DllCall("user32\CloseClipboard")
+    }
+    return text
 }
 
 ReadClipboardHistoryMarkers() {
@@ -416,12 +429,48 @@ PasteSmoke() {
     button.Focus()
     A_Clipboard := "prior clipboard"
     typistInstance := Typist(logger, NoopNotice)
-    typistInstance.Begin(9104, window.Hwnd, "retain transcript", false, 100, false, "paste_ctrl_v")
+    ; A target that never reads the clipboard keeps the transcript there for the
+    ; restore timeout (a late read must not paste the old clipboard), then gets it back.
+    typistInstance.restoreTimeoutMs := 1200
+    typistInstance.Begin(9104, window.Hwnd, "unread transcript", false, 100, false, "paste_ctrl_v")
+    Sleep(400)
+    Assert(typistInstance.active, "an unread paste restored before its timeout")
     deadline := A_TickCount + 5000
     while typistInstance.active && A_TickCount < deadline
         Sleep(25)
     Assert(!typistInstance.active, "unknown-control paste did not complete its delivery lifecycle")
-    Assert(A_Clipboard = "retain transcript", "unknown-control paste did not retain the transcript clipboard")
+    Assert(A_Clipboard = "prior clipboard", "an unread paste did not restore the clipboard after its timeout")
+    window.Destroy()
+    SmokeTypingGui := ""
+    RichEditPasteSmoke(logger)
+}
+
+; Browsers, Electron apps and rich editors are not classic Edit controls, so the paste
+; cannot be confirmed by reading the control. The clipboard read itself (delayed
+; rendering) must still bring the previous clipboard back.
+RichEditPasteSmoke(logger) {
+    global SmokeTypingGui
+    DllCall("LoadLibrary", "Str", "Msftedit.dll", "Ptr")
+    format := SetClipboardMarker()
+    window := Gui("+AlwaysOnTop", "SmallTalkAI Rich Paste Target")
+    rich := window.Add("Custom", "ClassRICHEDIT50W w360 h80 +0x4")
+    window.Show("w390 h120")
+    SmokeTypingGui := window
+    WinWaitActive("ahk_id " . window.Hwnd, , 3)
+    Assert(WinActive("A") = window.Hwnd, "rich paste window did not become active")
+    ControlFocus(rich.Hwnd)
+    Sleep(100)
+    typistInstance := Typist(logger, NoopNotice)
+    startedAt := A_TickCount
+    typistInstance.Begin(9108, window.Hwnd, "rich hello", false, 100, false, "paste_ctrl_v")
+    deadline := A_TickCount + 5000
+    while typistInstance.active && A_TickCount < deadline
+        Sleep(25)
+    Assert(!typistInstance.active, "rich paste timed out")
+    Assert(InStr(ControlGetText(rich.Hwnd), "rich hello"), "rich paste mismatch: " . ControlGetText(rich.Hwnd))
+    Assert(A_TickCount - startedAt < 2000, "rich paste waited for the timeout instead of the clipboard read")
+    Assert(DllCall("user32\IsClipboardFormatAvailable", "UInt", format, "Int"), "rich paste did not restore the previous clipboard")
+    Info("rich_edit delivery_ms=" . (A_TickCount - startedAt))
     window.Destroy()
     SmokeTypingGui := ""
 }

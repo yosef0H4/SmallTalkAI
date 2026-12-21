@@ -103,6 +103,8 @@
   "ui.wpm.3fc2c6": " WPM",
   "ui.trailing_space.ae92f6": "Trailing space",
   "ui.remove_punctuation.100017": "Remove punctuation",
+  "output.capitalize_i": "Keep “I” capitalized",
+  "output.capitalize_i_help": "With lowercase on, the word “I” stays capitalized, as in “I am” and “I’m”.",
   "ui.lowercase.b563fa": "Lowercase",
   "ui.cycle_between.75667a": "Cycle between",
   "ui.search_tools_and_delivery_methods.717e7b": "Search delivery methods",

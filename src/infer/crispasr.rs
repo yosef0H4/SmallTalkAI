@@ -4,7 +4,11 @@ use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::path::{Path, PathBuf};
 use std::ptr::NonNull;
 
+// The Android keyboard compiles this file too (android/rust); it only decodes
+// in-memory PCM, so the WAV path and its desktop audio helpers stay desktop-only.
+#[cfg(not(target_os = "android"))]
 use crate::capture::audio::{downmix_interleaved, LinearResampler};
+#[cfg(not(target_os = "android"))]
 use crate::infer::chunks::SAMPLE_RATE;
 
 type Handle = *mut c_void;
@@ -15,6 +19,9 @@ type Free = unsafe extern "C" fn(Handle);
 pub fn library_path(runtime: &Path) -> PathBuf {
     if cfg!(windows) {
         runtime.join("bin").join("crispasr.dll")
+    } else if cfg!(target_os = "android") {
+        // The APK native-library directory holds the libraries directly.
+        runtime.join("libcrispasr.so")
     } else {
         runtime.join("lib").join("libcrispasr.so")
     }
@@ -169,6 +176,7 @@ impl CrispAsr {
         self.transcribe(&pcm)
     }
 
+    #[cfg(not(target_os = "android"))]
     pub fn transcribe_wav(&self, path: &Path) -> Result<String> {
         let mut wav = hound::WavReader::open(path).context("opening WAV for Cohere")?;
         let spec = wav.spec();

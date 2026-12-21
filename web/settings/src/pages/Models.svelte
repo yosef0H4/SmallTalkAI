@@ -460,6 +460,8 @@
   }
   pre { white-space: pre-wrap; overflow-wrap: anywhere; }
   @media (max-width: 600px) {
+    /* Five metric columns cannot fit a phone-width pane: scroll the table, not the page. */
+    .efficient { overflow-x: auto; }
     .feature-catalogs { gap: 4px; }
     .feature-catalogs button { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(3em, auto) auto; gap: 4px; padding-inline: 4px; line-height: 1.5; }
     .feature-catalogs button :global(svg) { display: none; }

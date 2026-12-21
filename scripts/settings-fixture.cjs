@@ -73,6 +73,7 @@ const makeConfig = () => ({
     trailing_space: true,
     remove_punctuation: false,
     lowercase: false,
+    capitalize_i: true,
   },
   cleanup: {
     enabled: false,

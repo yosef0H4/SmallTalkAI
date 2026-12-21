@@ -134,6 +134,12 @@ export const fields: Record<string, FieldSpec> = {
     help: "ui.insert_without_the_clipboard_where.4abefd",
   },
   lowercase: { path: "output.lowercase", label: "ui.lowercase.b563fa", type: "checkbox" },
+  capitalizeI: {
+    path: "output.capitalize_i",
+    label: "output.capitalize_i",
+    type: "checkbox",
+    help: "output.capitalize_i_help",
+  },
   cleanup: {
     path: "cleanup.enabled",
     label: "ui.clean_dictated_text.38d788",

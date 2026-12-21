@@ -197,6 +197,10 @@ impl InferenceDevice {
     }
 }
 
+fn default_true() -> bool {
+    true
+}
+
 pub fn auto_inference_device() -> InferenceDevice {
     InferenceDevice::Auto
 }
@@ -546,6 +550,9 @@ pub struct OutputConfig {
     pub trailing_space: bool,
     pub remove_punctuation: bool,
     pub lowercase: bool,
+    /// With lowercase on, keep the lone pronoun "I" (and I'm, I'll...) capitalized.
+    #[serde(default = "default_true")]
+    pub capitalize_i: bool,
 }
 impl OutputConfig {
     pub fn ordered_smart_paste_rules(
@@ -709,6 +716,7 @@ impl Default for AppConfig {
                 trailing_space: true,
                 remove_punctuation: false,
                 lowercase: false,
+                capitalize_i: true,
             },
             cleanup: CleanupConfig {
                 enabled: false,
@@ -1845,6 +1853,7 @@ mod tests {
         );
         assert!(!config.output.remove_punctuation);
         assert!(!config.output.lowercase);
+        assert!(config.output.capitalize_i);
         assert_eq!(config.speech.inference_device, InferenceDevice::Auto);
         assert!(!config.diagnostics.log_transcripts);
         assert!(!config.diagnostics.clipboard_buffer_notices);

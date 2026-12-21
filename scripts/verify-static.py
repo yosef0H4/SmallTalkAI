@@ -218,7 +218,12 @@ if '.join("bin/' in crispasr_body or '.join("lib/' in crispasr_body:
 # A native inference library can hang forever, so every blocking exchange with the worker
 # goes through the watchdog, which ends the worker process and reports why.
 supervisor_body = need("src/capture/inference_supervisor.rs", "fn exchange<T>(", "Watchdog", "StuckError", "gpu_failed", "should_retry_on_cpu")
-need("src/capture/watchdog.rs", "force_terminate_pid", "pub fn base_deadline", "COUNTDOWN_WINDOW", "speech_worker_stuck")
+need("src/capture/watchdog.rs", "force_terminate_pid", "pub use crate::common::stuck_deadline::{base_deadline", "COUNTDOWN_WINDOW", "speech_worker_stuck")
+# Deadline math and transcript transforms are dependency-free so the Android bridge compiles the same files.
+need("src/common/stuck_deadline.rs", "pub fn base_deadline", "LOAD_FLOOR", "SPEED_MARGIN")
+forbid("src/common/stuck_deadline.rs", "use crate::")
+need("src/common/text_transform.rs", "pub fn transform_transcript", "pub fn capitalize_lone_i")
+forbid("src/common/text_transform.rs", "use crate::")
 need("src/bin/smalltalkai_capture.rs", "show_watchdog_countdown", "stuck_notice", "StuckError::parse")
 need("src/config.rs", "pub struct WatchdogConfig", "PATIENCE_RANGE")
 # Four exchanges (language update, warm-up, transcription, WAV test) plus the startup
@@ -345,6 +350,9 @@ need("src/bin/smalltalkai_linux.rs", 'value == "skipped"', 'recording: false,', 
 
 need("ahk/smalltalkai.ahk", "RetryLastDelivery", "lastDeliveryText", "SmallTalkAIFinalDeliveryPayload", 'Bool("preserve_clipboard", true)')
 need("ahk/lib/Typist.ahk", "PublishCleanClipboardText", "ExcludeClipboardContentFromMonitorProcessing", "CanIncludeInClipboardHistory", "CanUploadToCloudClipboard", "AllocClipboardDword")
+# Clean paste publishes delayed-rendered text and restores after the target reads it (read receipt).
+need("ahk/lib/Typist.ahk", "OnMessage(0x0305", "OnMessage(0x0306", "OnMessage(0x0307", 'SetClipboardData", "UInt", 13, "Ptr", 0,', "receiptQuietMs", "restoreTimeoutMs", "restored_without_read", "SettleOutstandingPromise()", "Typist.promiseHolder")
+need("ahk/lib/TextTransform.ahk", "capitalizeI")
 need("src/bin/smalltalkai_capture.rs", "LastDeliveryCache", "ShellCommand::RememberDelivery", "ShellCommand::LastDelivery", "delivering.contains(&session_id)")
 need("web/settings/src/lib/settings.ts", "ui.keep_clipboard_clean.10b3d3", "general.retry_delivery_hotkey")
 need("web/settings/src/lib/locales/en.json", "Keep clipboard clean")

@@ -16,6 +16,77 @@ class Typist {
         this.pasteProbe := ""
         this.pasteExpected := ""
         this.pasteVerified := false
+        ; Read-receipt paste: the transcript is published with delayed rendering, so
+        ; Windows asks this script for the text (WM_RENDERFORMAT) at the moment the
+        ; target actually reads the clipboard. The old clipboard is restored only
+        ; after that read, so it can never be pasted in place of the transcript.
+        this.promiseText := ""
+        this.promiseLost := false
+        this.lastReceiptAt := 0
+        this.injectedAt := 0
+        this.publishedAt := 0
+        this.restoreTimeoutMs := Typist.restoreTimeoutMs
+        OnMessage(0x0305, ObjBindMethod(this, "OnRenderFormat"))      ; WM_RENDERFORMAT
+        OnMessage(0x0306, ObjBindMethod(this, "OnRenderAllFormats"))  ; WM_RENDERALLFORMATS
+        OnMessage(0x0307, ObjBindMethod(this, "OnDestroyClipboard"))  ; WM_DESTROYCLIPBOARD
+    }
+
+    ; Restore after the last read once reads go quiet (Chromium probes, then reads).
+    ; Only the instance that published the current promise answers clipboard messages.
+    static promiseHolder := ""
+    static receiptQuietMs := 200
+    ; Without any read, restore after this long: the paste was lost or ignored.
+    static restoreTimeoutMs := 8000
+
+    OnRenderFormat(wParam, lParam, msg, hwnd) {
+        if hwnd != A_ScriptHwnd || this.promiseText == "" || Typist.promiseHolder !== this
+            return
+        if this.injectedAt && this.pasteStage = 1
+            this.lastReceiptAt := A_TickCount
+        if wParam = 13
+            this.RenderPromise()
+        return 0
+    }
+
+    OnRenderAllFormats(wParam, lParam, msg, hwnd) {
+        if hwnd != A_ScriptHwnd || this.promiseText == "" || Typist.promiseHolder !== this
+            return
+        if DllCall("user32\OpenClipboard", "Ptr", A_ScriptHwnd, "Int") {
+            if DllCall("user32\GetClipboardOwner", "Ptr") = A_ScriptHwnd
+                this.RenderPromise()
+            DllCall("user32\CloseClipboard")
+        }
+        return 0
+    }
+
+    OnDestroyClipboard(wParam, lParam, msg, hwnd) {
+        if hwnd != A_ScriptHwnd || this.promiseText == "" || Typist.promiseHolder !== this
+            return
+        ; Someone emptied the clipboard: a newer copy wins over any restore.
+        this.promiseText := ""
+        this.promiseLost := true
+        return 0
+    }
+
+    ; The clipboard is already open (the system opens it for WM_RENDERFORMAT).
+    RenderPromise() {
+        handle := this.AllocClipboardBlock(this.promiseText . "`0", (StrLen(this.promiseText) + 1) * 2)
+        if handle && !DllCall("user32\SetClipboardData", "UInt", 13, "Ptr", handle, "Ptr")
+            DllCall("kernel32\GlobalFree", "Ptr", handle, "Ptr")
+    }
+
+    ; Reading our own unrendered promise through A_Clipboard or ClipboardAll() from this
+    ; process hangs, so render any outstanding promise before taking the next backup.
+    SettleOutstandingPromise() {
+        if this.PromiseOwned() && DllCall("user32\OpenClipboard", "Ptr", A_ScriptHwnd, "Int") {
+            this.RenderPromise()
+            DllCall("user32\CloseClipboard")
+        }
+        this.promiseText := ""
+    }
+
+    PromiseOwned() {
+        return this.promiseText != "" && !this.promiseLost && Typist.promiseHolder == this && DllCall("user32\GetClipboardOwner", "Ptr") = A_ScriptHwnd
     }
 
     Begin(sessionId, targetWindow, text, pacedTypingEnabled, typingSpeedWpm, trailingSpace, deliveryMode := "type", cleanClipboardOnPaste := true) {
@@ -57,6 +128,8 @@ class Typist {
         this.pasteProbe := ""
         this.pasteExpected := ""
         this.pasteVerified := false
+        this.lastReceiptAt := 0
+        this.injectedAt := 0
         this.active := true
         this.deliveryStartedAt := A_TickCount
         this.deliveryTimings := ""
@@ -291,6 +364,7 @@ class Typist {
                     return
                 }
                 stageStarted := A_TickCount
+                this.SettleOutstandingPromise()
                 this.clipboardBackup := ClipboardAll()
                 this.RecordTiming("clipboard_backup", stageStarted)
                 stageStarted := A_TickCount
@@ -302,25 +376,28 @@ class Typist {
                 } else {
                     A_Clipboard := this.text
                     this.pasteClipboardSequence := DllCall("user32\GetClipboardSequenceNumber", "UInt")
+                    if !ClipWait(1)
+                        throw Error("clipboard text did not become available")
                 }
-                if !ClipWait(1)
-                    throw Error("clipboard text did not become available")
                 if !this.active || this.sessionId != operationSession
                     return
                 if WinActive("A") != this.targetWindow
                     throw Error("foreground window changed before paste")
-                if DllCall("user32\GetClipboardSequenceNumber", "UInt") != this.pasteClipboardSequence || !(A_Clipboard == this.text)
+                ; Reading the promised text here would render it early and hide the
+                ; target's read, so check ownership and availability instead.
+                if !this.ClipboardStillOurs()
                     throw Error("clipboard changed before paste")
                 this.pasteProbe := this.CaptureEditPasteProbe(this.targetWindow, this.text)
                 this.RecordTiming("clipboard_publication_probe", stageStarted)
                 this.pasteExpected := IsObject(this.pasteProbe) ? this.pasteProbe["expected"] : ""
                 if !this.active || this.sessionId != operationSession
                     return
-                if WinActive("A") != this.targetWindow || DllCall("user32\GetClipboardSequenceNumber", "UInt") != this.pasteClipboardSequence || !(A_Clipboard == this.text)
+                if WinActive("A") != this.targetWindow || !this.ClipboardStillOurs()
                     throw Error("paste target or clipboard changed before injection")
                 ; Mark before injecting: cancellation after this point must retain
                 ; the temporary clipboard unless a standard Edit proves insertion.
                 this.pasteStage := 1
+                this.injectedAt := A_TickCount
                 this.ReportProgress("pasting")
                 stageStarted := A_TickCount
                 if this.deliveryMode = "paste_shift_insert"
@@ -342,20 +419,52 @@ class Typist {
                 return
             }
         }
-        if IsObject(this.pasteProbe) {
+        if IsObject(this.pasteProbe) && !this.pasteVerified {
             currentText := this.ReadEditText(this.pasteProbe["hwnd"])
-            if IsObject(currentText) && currentText["ok"] && currentText["text"] == this.pasteExpected {
+            if IsObject(currentText) && currentText["ok"] && currentText["text"] == this.pasteExpected
                 this.pasteVerified := true
-                this.RestoreClipboardIfOwned()
-                this.CompleteCurrent("confirmed")
+        }
+        if this.cleanClipboardOnPaste {
+            if this.promiseLost {
+                ; A newer copy owns the clipboard: never restore, but still let a
+                ; verifiable target finish its paste before the next item starts.
+                this.clipboardBackup := ""
+                if !this.pasteVerified && IsObject(this.pasteProbe) && A_TickCount < this.pasteDeadline {
+                    SetTimer(this.timer, -25)
+                    return
+                }
+                this.CompleteCurrent("clipboard_replaced")
                 return
             }
-            if A_TickCount < this.pasteDeadline {
-                SetTimer(this.timer, -25)
+            if this.lastReceiptAt && A_TickCount - this.lastReceiptAt >= Typist.receiptQuietMs {
+                this.RestoreClipboardIfOwned(true)
+                this.CompleteCurrent(this.pasteVerified ? "confirmed" : "read_by_target")
                 return
             }
+            if A_TickCount - this.injectedAt >= this.restoreTimeoutMs {
+                this.logger.Write("warning", "paste target never read the clipboard; restoring it", this.sessionId)
+                this.RestoreClipboardIfOwned(true)
+                this.CompleteCurrent("restored_without_read")
+                return
+            }
+            SetTimer(this.timer, -25)
+            return
+        }
+        if this.pasteVerified {
+            this.CompleteCurrent("confirmed")
+            return
+        }
+        if IsObject(this.pasteProbe) && A_TickCount < this.pasteDeadline {
+            SetTimer(this.timer, -25)
+            return
         }
         this.CompleteCurrent("submitted_unverified")
+    }
+
+    ClipboardStillOurs() {
+        if this.cleanClipboardOnPaste
+            return this.PromiseOwned() && DllCall("user32\IsClipboardFormatAvailable", "UInt", 13, "Int")
+        return DllCall("user32\GetClipboardSequenceNumber", "UInt") = this.pasteClipboardSequence && A_Clipboard == this.text
     }
 
     ; Publishes Unicode text and Windows clipboard-history exclusion markers in
@@ -363,7 +472,6 @@ class Typist {
     ; movable HGLOBAL handles; failed handles remain ours to free.
     PublishCleanClipboardText(text, operationSession) {
         formats := Map()
-        formats[13] := this.AllocClipboardBlock(text . "`0", (StrLen(text) + 1) * 2)
         formats[DllCall("user32\RegisterClipboardFormatW", "Str", "ExcludeClipboardContentFromMonitorProcessing", "UInt")] := this.AllocClipboardDword(0)
         formats[DllCall("user32\RegisterClipboardFormatW", "Str", "CanIncludeInClipboardHistory", "UInt")] := this.AllocClipboardDword(0)
         formats[DllCall("user32\RegisterClipboardFormatW", "Str", "CanUploadToCloudClipboard", "UInt")] := this.AllocClipboardDword(0)
@@ -389,6 +497,14 @@ class Typist {
                         opened := true
                         if !DllCall("user32\EmptyClipboard", "Int")
                             throw Error("unable to empty clipboard")
+                        ; NULL data = delayed rendering: Windows asks for the text on read.
+                        this.promiseText := text
+                        Typist.promiseHolder := this
+                        this.promiseLost := false
+                        this.publishedAt := A_TickCount
+                        DllCall("user32\SetClipboardData", "UInt", 13, "Ptr", 0, "Ptr")
+                        if !DllCall("user32\IsClipboardFormatAvailable", "UInt", 13, "Int")
+                            throw Error("unable to publish the transcript")
                         for format, handle in formats {
                             if !DllCall("user32\SetClipboardData", "UInt", format, "Ptr", handle, "Ptr")
                                 throw Error("unable to publish clipboard format " . format)
@@ -456,19 +572,22 @@ class Typist {
         this.StartNext()
     }
 
-    RestoreClipboardIfOwned() {
+    ; `afterPaste`: the target has read the transcript (or never will), so the
+    ; previous clipboard may come back. Before injection a restore is always safe.
+    RestoreClipboardIfOwned(afterPaste := false) {
         if !IsObject(this.clipboardBackup)
             return
-        if this.pasteStage = 1 && !this.pasteVerified
-            return
-        if this.pasteStage = 1 && this.pasteVerified && !this.cleanClipboardOnPaste {
+        if !this.cleanClipboardOnPaste {
+            ; The clipboard option is off: the transcript stays on the clipboard.
             this.clipboardBackup := ""
             return
         }
-        currentSequence := DllCall("user32\GetClipboardSequenceNumber", "UInt")
-        if this.pasteClipboardSequence != 0 && currentSequence = this.pasteClipboardSequence {
+        if this.pasteStage = 1 && !afterPaste && !this.lastReceiptAt && !this.pasteVerified
+            return
+        if this.PromiseOwned() {
             try {
                 stageStarted := A_TickCount
+                this.promiseText := ""
                 A_Clipboard := this.clipboardBackup
                 this.RecordTiming("clipboard_restore", stageStarted)
             }
@@ -486,12 +605,14 @@ class Typist {
         SetTimer(this.timer, 0)
         if this.pasteStage = 0
             this.RestoreClipboardIfOwned()
-        else if IsObject(this.pasteProbe) {
-            currentText := this.ReadEditText(this.pasteProbe["hwnd"])
-            if IsObject(currentText) && currentText["ok"] && currentText["text"] == this.pasteExpected {
-                this.pasteVerified := true
-                this.RestoreClipboardIfOwned()
+        else {
+            if IsObject(this.pasteProbe) {
+                currentText := this.ReadEditText(this.pasteProbe["hwnd"])
+                if IsObject(currentText) && currentText["ok"] && currentText["text"] == this.pasteExpected
+                    this.pasteVerified := true
             }
+            ; Restore only when the target has already read the transcript.
+            this.RestoreClipboardIfOwned()
         }
         this.logger.Write("warning", reason, this.sessionId)
         cancelledSession := this.sessionId

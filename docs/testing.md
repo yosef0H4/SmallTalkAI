@@ -385,7 +385,8 @@ full-smoke.ahk
   isolated capture service, microphone/model listing, real model test,
   unload verification, recording-start prewarm, restart/reconnect,
   one hello world typed check, Ctrl+V paste, Ctrl+Shift+V paste,
-  and custom non-text clipboard-format restoration
+  and custom non-text clipboard-format restoration, a RichEdit target restored
+  through the clipboard read receipt, and an unread paste restored after its timeout
 ```
 
 The typing and paste checks intentionally use only `hello world` in controlled temporary edit boxes. Do not turn them into large keyboard simulations.

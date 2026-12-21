@@ -45,6 +45,10 @@ The current schema is version 9:
 
 Every parseable file is normalized immediately: exact current fields with valid values are retained, missing or invalid fields receive defaults, and unknown/obsolete fields are dropped. This first release uses the current schema only; explicit unsupported schema versions are rejected without rewriting the file; obsolete model-selection fields are ignored and no runtime/model paths or files are migrated. Current model assignments, including missing filenames, are retained. A syntactically malformed file is preserved byte-for-byte and Settings requires an explicit Import or Reset preview followed by Save before replacing it.
 
+`output.capitalize_i` (default true) only applies while `output.lowercase` is on: the
+standalone pronoun “I” (also “I’m”, “I’ll”) stays capitalized. Settings shows it under
+Lowercase and disables it while Lowercase is off.
+
 `speech.selection_mode` is `single_model` (Use one model) or `follow_keyboard`.
 Fresh installations follow the keyboard, with no assigned models.
 Follow keyboard uses `language_models`, mapping language IDs such as `en`, `ar`,

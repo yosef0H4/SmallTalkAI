@@ -556,6 +556,7 @@ h2 {
   font-variant-numeric: tabular-nums;
 }
 output.range-value { min-inline-size: 7ch; }
+.subfield { padding-inline-start: 22px; }
 .field-disabled > .field-copy {
   color: var(--muted);
 }

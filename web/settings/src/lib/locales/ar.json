@@ -103,6 +103,8 @@
   "ui.wpm.3fc2c6": " كلمة/دقيقة",
   "ui.trailing_space.ae92f6": "إضافة مسافة في النهاية",
   "ui.remove_punctuation.100017": "حذف علامات الترقيم",
+  "output.capitalize_i": "إبقاء الضمير “I” كبيرًا",
+  "output.capitalize_i_help": "عند تفعيل الأحرف الصغيرة، تبقى الكلمة الإنجليزية “I” بحرف كبير، كما في “I am” و“I’m”.",
   "ui.lowercase.b563fa": "تحويل إلى أحرف صغيرة",
   "ui.cycle_between.75667a": "التبديل بين",
   "ui.search_tools_and_delivery_methods.717e7b": "ابحث عن طرق الإدخال",

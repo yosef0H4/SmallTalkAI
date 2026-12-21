@@ -254,7 +254,7 @@ class SmallTalkAIShell {
     }
 
     TransformTranscript(text) {
-        return SmallTalkAITransformTranscript(text, this.config.Bool("remove_punctuation"), this.config.Bool("lowercase_output"))
+        return SmallTalkAITransformTranscript(text, this.config.Bool("remove_punctuation"), this.config.Bool("lowercase_output"), this.config.Bool("capitalize_i"))
     }
 
     Notice(text, level := "info") {

@@ -638,6 +638,10 @@ fn config_show() -> Result<ShellResponse> {
         config.output.lowercase.to_string(),
     );
     response.values.insert(
+        "capitalize_i".into(),
+        config.output.capitalize_i.to_string(),
+    );
+    response.values.insert(
         "idle_worker_timeout_secs".into(),
         config.speech.idle_worker_timeout_secs.to_string(),
     );
@@ -883,6 +887,7 @@ fn apply_bool_config(config: &mut AppConfig, key: &str, value: &str) -> Result<b
         "trailing_space" => &mut config.output.trailing_space,
         "remove_punctuation" => &mut config.output.remove_punctuation,
         "lowercase_output" => &mut config.output.lowercase,
+        "capitalize_i" => &mut config.output.capitalize_i,
         "start_with_windows" => &mut config.general.start_at_login,
         "diagnostic_overlay" => &mut config.diagnostics.diagnostic_overlay,
         "log_transcripts" => &mut config.diagnostics.log_transcripts,

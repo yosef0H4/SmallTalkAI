@@ -57,6 +57,7 @@ export interface Config {
     preserve_clipboard: boolean;
     trailing_space: boolean;
     remove_punctuation: boolean;
+    capitalize_i: boolean;
     lowercase: boolean;
   };
   cleanup: {
@@ -235,6 +236,7 @@ export function assertConfig(value: unknown): asserts value is Config {
       "trailing_space",
       "remove_punctuation",
       "lowercase",
+      "capitalize_i",
     ],
     cleanup: [
       "enabled",
@@ -278,6 +280,7 @@ export function assertConfig(value: unknown): asserts value is Config {
       "output.trailing_space",
       "output.remove_punctuation",
       "output.lowercase",
+      "output.capitalize_i",
       "cleanup.enabled",
       "cleanup.screenshot.enabled",
       "diagnostics.diagnostic_overlay",

@@ -192,8 +192,11 @@
     "output.trailing_space",
     "output.remove_punctuation",
     "output.lowercase",
+    "output.capitalize_i",
   ]}
   >{#each ["space", "punctuation", "lowercase"] as key}<Field
       spec={fields[key]}
-    />{/each}</Group
+    />{/each}<div class="subfield"><Field
+      spec={{ ...fields.capitalizeI, disabled: !ui.config?.output.lowercase }}
+    /></div></Group
 >

@@ -154,7 +154,11 @@ const f = require("./settings-fixture.cjs");
     .locator('[data-setting-path="general.start_at_login"] input')
     .check();
   await go("audio");
+  const keepI = page.locator('[data-setting-path="output.capitalize_i"] input');
+  assert(await keepI.isDisabled(), "kept-I toggle must be disabled without lowercase");
+  assert(await keepI.isChecked(), "kept-I toggle must default on");
   await page.locator('[data-setting-path="output.lowercase"] input').check();
+  assert(await keepI.isEnabled(), "kept-I toggle must enable with lowercase");
   await go("general");
   assert(
     await page
@@ -168,6 +172,7 @@ const f = require("./settings-fixture.cjs");
   );
   await save();
   assert.equal(f.getConfig().output.lowercase, true);
+  assert.equal(f.getConfig().output.capitalize_i, true);
   await go("audio");
   await page.locator('[data-setting-path="audio.gain"] .help button').focus();
   assert(await page.locator('[data-setting-path="audio.gain"] .help button').getAttribute("title"));

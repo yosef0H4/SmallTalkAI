@@ -2291,13 +2291,12 @@ fn terminal_transcription_notice(text: &str) -> bool {
 
 fn transform_text(text: &str) -> Result<String> {
     let cfg = AppConfig::load()?;
-    let mut text = text.trim().to_owned();
-    if cfg.output.remove_punctuation {
-        text.retain(|ch| !".,!?;:".contains(ch));
-    }
-    if cfg.output.lowercase {
-        text = text.to_lowercase();
-    }
+    let mut text = smalltalkai::common::text_transform::transform_transcript(
+        text,
+        cfg.output.remove_punctuation,
+        cfg.output.lowercase,
+        cfg.output.capitalize_i,
+    );
     if cfg.output.trailing_space && !text.is_empty() {
         text.push(' ');
     }

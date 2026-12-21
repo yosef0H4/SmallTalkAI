@@ -513,23 +513,48 @@ pub fn refresh_catalog_cache() -> Result<Vec<String>> {
     fs::write(&path, serde_json::to_string_pretty(&files)? + "\n")?;
     Ok(files)
 }
+/// The online repository also hosts voice-activity, diarization and bundle files that are not
+/// dictation models. Only new quantizations of families the app already supports are listed;
+/// they inherit the family's languages. Anything else would have no language or size to show.
+fn add_online_quantizations(models: &mut BTreeMap<String, ModelSpec>, files: Vec<String>) {
+    let languages: BTreeMap<String, Vec<String>> = models
+        .values()
+        .map(|model| (model.family.clone(), model.languages.clone()))
+        .collect();
+    for file in files {
+        if models.contains_key(&file) {
+            continue;
+        }
+        let Some((family, quant)) = file
+            .strip_suffix(".gguf")
+            .and_then(|name| name.rsplit_once('-'))
+        else {
+            continue;
+        };
+        let Some(languages) = languages.get(family) else {
+            continue;
+        };
+        models.insert(
+            file.clone(),
+            ModelSpec {
+                family: family.into(),
+                quant: quant.into(),
+                size_mb: 0,
+                recommended: false,
+                installed: false,
+                languages: languages.clone(),
+                download_url: Some(format!("{BASE_URL}/{file}")),
+                file,
+            },
+        );
+    }
+}
 pub fn catalog_for_config(config: &AppConfig) -> Vec<ModelSpec> {
     let mut models = BTreeMap::<String, ModelSpec>::new();
     for model in catalog() {
         models.insert(model.file.clone(), model);
     }
-    for file in cached_catalog_files() {
-        models.entry(file.clone()).or_insert_with(|| ModelSpec {
-            family: "online".into(),
-            quant: "unknown".into(),
-            file: file.clone(),
-            size_mb: 0,
-            recommended: false,
-            installed: false,
-            languages: Vec::new(),
-            download_url: Some(format!("{BASE_URL}/{file}")),
-        });
-    }
+    add_online_quantizations(&mut models, cached_catalog_files());
     for file in installed_model_files(config) {
         models
             .entry(file.clone())
@@ -957,6 +982,45 @@ mod tests {
             .unwrap();
         assert_eq!(installed.download_url, model.download_url);
         assert!(!installed.recommended);
+    }
+    #[test]
+    fn online_files_only_add_quantizations_of_supported_families() {
+        let mut models = catalog()
+            .into_iter()
+            .map(|model| (model.file.clone(), model))
+            .collect::<BTreeMap<_, _>>();
+        let before = models.len();
+        let sibling = models["tdt-0.6b-v2-q8_0.gguf"].languages.clone();
+        add_online_quantizations(
+            &mut models,
+            [
+                "silero-vad-f16.gguf",
+                "nemotron-3-diarization-q8_0.gguf",
+                "parakeet-bundle-small.gguf",
+                "phonon-2.5-q4_k.gguf",
+                "not-a-model.bin",
+                "tdt-0.6b-v2-q8_0.gguf",
+                "tdt-0.6b-v2-q3_k.gguf",
+            ]
+            .map(String::from)
+            .to_vec(),
+        );
+        assert_eq!(
+            models.len(),
+            before + 1,
+            "only the new quantization is added"
+        );
+        let added = &models["tdt-0.6b-v2-q3_k.gguf"];
+        assert_eq!(
+            (added.family.as_str(), added.quant.as_str()),
+            ("tdt-0.6b-v2", "q3_k")
+        );
+        assert_eq!(added.languages, sibling);
+        assert!(added
+            .download_url
+            .as_deref()
+            .is_some_and(|url| url.ends_with("/tdt-0.6b-v2-q3_k.gguf")));
+        assert!(models.values().all(|model| model.family != "online"));
     }
     #[test]
     fn catalog_preserves_legacy_families() {

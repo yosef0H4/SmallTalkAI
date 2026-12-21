@@ -84,7 +84,38 @@ def windows_visual_studio():
         "or pass --library with an already built, patched onnxruntime.dll.")
 
 
-def build_runtime(work, jobs):
+def physical_memory_gib():
+    """Installed RAM in GiB on Windows and Linux; None when it cannot be read."""
+    try:
+        if os.name == "nt":
+            class MemoryStatus(ctypes.Structure):
+                _fields_ = [("length", ctypes.c_ulong), ("load", ctypes.c_ulong),
+                            ("total", ctypes.c_ulonglong), ("avail", ctypes.c_ulonglong),
+                            ("total_page", ctypes.c_ulonglong), ("avail_page", ctypes.c_ulonglong),
+                            ("total_virtual", ctypes.c_ulonglong), ("avail_virtual", ctypes.c_ulonglong),
+                            ("avail_extended", ctypes.c_ulonglong)]
+            status = MemoryStatus(length=ctypes.sizeof(MemoryStatus))
+            ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status))
+            return status.total / 2**30
+        return os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 2**30
+    except (AttributeError, OSError, ValueError):
+        return None
+
+
+def default_jobs():
+    """Parallel compiles that fit this machine: two spare cores, ~2.5 GiB of RAM per compiler."""
+    cores = os.cpu_count() or 2
+    memory = physical_memory_gib()
+    limit = int(memory // 2.5) if memory else cores
+    return max(2, min(cores - 2, limit, 16))
+
+
+def file_signature(path):
+    status = path.stat()
+    return {"size": status.st_size, "mtime_ns": status.st_mtime_ns}
+
+
+def build_runtime(work, jobs, rebuild=False):
     patch_id = digest(PATCH)[:16]
     source = prepare_source(work, patch_id)
     windows = os.name == "nt"
@@ -110,6 +141,22 @@ def build_runtime(work, jobs):
         if not patch.is_file():
             raise RuntimeError("Git for Windows with usr/bin/patch.exe is required to build Dawn")
         cmake_defines.append(f"Patch_EXECUTABLE:FILEPATH={patch.as_posix()}")
+    release = build / "Release"
+    library = release / "Release/onnxruntime.dll" if windows else release / "libonnxruntime.so.1"
+    # Skip configure and compile when nothing that affects the library has changed. The stamp is
+    # written only after a successful build, so an interrupted build is resumed by the generator
+    # (MSBuild/Ninja only recompile what that run left unfinished).
+    stamp = work / f"{build.name}.stamp.json"
+    inputs = {"revision": REVISION, "patch": patch_id, "generator": generator,
+              "instance": instance, "defines": cmake_defines}
+    if not rebuild and library.is_file() and stamp.is_file():
+        try:
+            if json.loads(stamp.read_text(encoding="utf-8")) == {**inputs, "library": file_signature(library)}:
+                print(f"Dawn runtime is up to date: {library}", flush=True)
+                return library
+        except ValueError:
+            pass
+    stamp.unlink(missing_ok=True)
     subprocess.run([
         sys.executable, str(source / "tools/ci_build/build.py"),
         "--build_dir", str(build), "--config", "Release", "--cmake_generator", generator,
@@ -117,8 +164,10 @@ def build_runtime(work, jobs):
         "--use_webgpu", "--skip_tests", "--skip_submodule_sync",
         "--cmake_extra_defines", *cmake_defines,
     ], cwd=source, env=environment, check=True)
-    release = build / "Release"
-    return release / "Release/onnxruntime.dll" if windows else release / "libonnxruntime.so.1"
+    if not library.is_file():
+        raise RuntimeError(f"The ONNX Runtime build finished without producing {library}")
+    stamp.write_text(json.dumps({**inputs, "library": file_signature(library)}), encoding="utf-8")
+    return library
 
 
 def stage_runtime(bundle, library):
@@ -127,6 +176,9 @@ def stage_runtime(bundle, library):
     library_dir = bundle / "lib"
     if os.name == "nt":
         # ORT's D3D12 provider and the staged runtime use the pinned DXCompiler build.
+        if not (library_dir / "dxcompiler.dll").is_file():
+            raise RuntimeError(f"{library_dir} must already contain the pinned dxcompiler.dll "
+                               "(run 'smalltalkai-ctl assets stage-bundled' first)")
         with os.add_dll_directory(str(library_dir)):
             runtime = ctypes.WinDLL(str(library))
             getattr(runtime, ADAPTER_QUERY)
@@ -148,11 +200,14 @@ def main():
     parser.add_argument("--work", type=Path, required=True)
     parser.add_argument("--bundle", type=Path, required=True)
     parser.add_argument("--library", type=Path, help="Reuse an already built, patched library")
-    parser.add_argument("--jobs", type=int, default=2)
+    parser.add_argument("--jobs", type=int, default=default_jobs(),
+                        help="Parallel compiles (default: sized from CPU cores and RAM)")
+    parser.add_argument("--rebuild", action="store_true",
+                        help="Run the build even if the inputs are unchanged (e.g. after a compiler update)")
     args = parser.parse_args()
     work = args.work.resolve()
     work.mkdir(parents=True, exist_ok=True)
-    library = args.library.resolve() if args.library else build_runtime(work, args.jobs)
+    library = args.library.resolve() if args.library else build_runtime(work, args.jobs, args.rebuild)
     stage_runtime(args.bundle.resolve(), library)
 
 

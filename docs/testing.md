@@ -67,6 +67,13 @@ Linux and Windows packages build the same pinned Dawn-enabled ONNX Runtime
 with `scripts/build-dawn-runtime.py`. Linux uses Vulkan and Windows uses D3D12
 for Dawn. The build checks the native adapter query export before staging it.
 The Windows Dawn workflow verifies building and invoking that query on Windows.
+The script sizes `--jobs` from the CPU cores and RAM (about 2.5 GiB per compiler) unless
+given, and records a stamp beside the build tree after a successful build. An unchanged
+source revision, patch, generator and library skips configure and compile entirely;
+pass `--rebuild` after a compiler update. An interrupted build leaves no stamp, and the
+next run resumes it. A first build from scratch compiles ONNX Runtime and Dawn and takes
+the longest; later runs take seconds. On Windows it needs Visual Studio 2022 or 2026 with the C++ ATL component
+and picks an install that has it; Git long paths are enabled for its own Git calls only.
 Use `node scripts/test-settings-gpu-devices.cjs` for NVIDIA, AMD, and Intel picker
 fixtures, and verify physical GPU names on a machine with the drivers installed.
 

@@ -52,38 +52,47 @@
     ocr: 'module.benchmark_ocr_help',
   };
   const modelSort = $state<Partial<Record<Feature, { key: SortKey; descending: boolean }>>>({});
-  const sorting = $derived(modelSort[feature] ?? { key: 'size', descending: false });
+  // Dictation opens ranked by efficiency; every column header can re-sort it.
+  const sorting = $derived(modelSort[feature] ?? (feature === 'stt'
+    ? { key: 'efficiency', descending: true } as const
+    : { key: 'size', descending: false } as const));
   function changeSort(key: SortKey) {
     modelSort[feature] = {
       key,
-      descending: sorting.key === key ? !sorting.descending : key === 'accuracy',
+      descending: sorting.key === key ? !sorting.descending : key === 'efficiency' || key === 'accuracy',
     };
   }
   function modelSizeMb(model: ModuleModel) {
     return Math.ceil(modelBytes(model) / (1024 * 1024));
   }
-  function efficiency(row: ModuleModel) {
-    const wer = Number(row.leaderboard_wer?.toFixed(2));
-    const mb = modelSizeMb(row);
-    return wer > 0 && mb > 0 ? Number((1000 / (wer * mb)).toFixed(2)) : null;
-  }
   function score(model: ModuleModel) {
     return model.leaderboard_wer ?? model.benchmark_score ?? model.benchmark_wer ?? model.published_wer?.wer;
   }
+  function efficiency(row: ModuleModel) {
+    const wer = Number(score(row)?.toFixed(2));
+    const mb = modelSizeMb(row);
+    return wer > 0 && mb > 0 ? Number((1000 / (wer * mb)).toFixed(2)) : null;
+  }
+  // Only leaderboard scores share one benchmark; any other published WER gives an estimate.
+  const approximate = (row: ModuleModel) => row.leaderboard_wer == null;
   function compareModels(a: ModuleModel, b: ModuleModel, recommendedFirst: boolean) {
     if (recommendedFirst) {
       const recommended = Number(!!b.recommended) - Number(!!a.recommended);
       if (recommended) return recommended;
     }
     const name = a.label.localeCompare(b.label);
-    if (showEfficiency) return (efficiency(b) ?? -1) - (efficiency(a) ?? -1) || name;
-
-    const missing = Number(score(a) == null) - Number(score(b) == null);
-    if (missing) return missing;
     const { key, descending } = sorting;
+    // Models without the sorted value stay below ranked ones in either direction.
+    const ranked = key === 'efficiency' ? efficiency : score;
+    const missing = Number(ranked(a) == null) - Number(ranked(b) == null);
+    if (missing) return missing;
+    if (key === 'efficiency') {
+      const estimate = Number(approximate(a)) - Number(approximate(b));
+      if (estimate) return estimate;
+    }
     const delta = key === 'name' ? name : key === 'size'
       ? modelBytes(a) - modelBytes(b)
-      : (score(a) ?? 0) - (score(b) ?? 0);
+      : (ranked(a) ?? 0) - (ranked(b) ?? 0);
     return (descending ? -delta : delta) || name;
   }
   const cleanupSelected = $derived(!setup && catalogView.panel === "cleanup");
@@ -259,18 +268,12 @@
     {#if kind === 'model'}
       <div class="model-columns" role="group" aria-label={t('module.sort_models')}>
         {#each columns as column (column.key)}
-          {#if showEfficiency}
-            <span class="column-heading" data-sort={column.key} title={column.key === 'wer' ? t(benchmarkHelp.stt) : undefined}>
-              {t(column.label)}
-              {#if column.key === 'efficiency'}<Icon name="chevron" size={12} />{/if}
-            </span>
-          {:else}
-            <button type="button" aria-pressed={sorting.key === column.key} data-sort={column.key}
-              aria-label={t(column.label) + (sorting.key === column.key ? ' · ' + t(sorting.descending ? 'module.descending' : 'module.ascending') : '')}
-              onclick={() => changeSort(column.key)}>{t(column.label)}
-              <span class:up={!sorting.descending} class:inactive={sorting.key !== column.key} aria-hidden="true"><Icon name="chevron" size={12} /></span>
-            </button>
-          {/if}
+          <button type="button" aria-pressed={sorting.key === column.key} data-sort={column.key}
+            title={column.key === 'wer' ? t(benchmarkHelp[feature]) : undefined}
+            aria-label={t(column.label) + (sorting.key === column.key ? ' · ' + t(sorting.descending ? 'module.descending' : 'module.ascending') : '')}
+            onclick={() => changeSort(column.key)}>{t(column.label)}
+            <span class:up={!sorting.descending} class:inactive={sorting.key !== column.key} aria-hidden="true"><Icon name="chevron" size={12} /></span>
+          </button>
         {/each}
       </div>
     {/if}
@@ -312,7 +315,9 @@
             >{wer ?? t('module.score_unknown')}</bdi>
           {/if}
           {#if showEfficiency}
-            <bdi class="model-metric" dir="ltr">{efficiency(row)?.toFixed(2) ?? '—'}</bdi>
+            {@const value = efficiency(row)}
+            <bdi class="model-metric" dir="ltr" title={value != null && approximate(row) ? t('module.efficiency_approx') : undefined}
+              >{value == null ? '—' : (approximate(row) ? '~' : '') + value.toFixed(2)}</bdi>
           {/if}
         {/if}
         <div class="model-actions">
@@ -397,7 +402,7 @@
   }
   .sortable .model-result { padding-block: 8px; }
   .sortable .model-actions { justify-self: end; }
-  .model-columns button, .column-heading {
+  .model-columns button {
     display: flex;
     align-items: center;
     justify-content: space-between;

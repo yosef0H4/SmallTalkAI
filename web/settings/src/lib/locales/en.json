@@ -408,6 +408,7 @@
   "module.descending": "Descending",
   "module.score_unknown": "Unknown",
   "module.benchmark_help": "Lower WER and higher efficiency are better. Efficiency uses English Open ASR leaderboard WER: 1,000 ÷ (MB × WER%).",
+  "module.efficiency_approx": "Estimated from a WER published outside the Open ASR leaderboard, so it is not directly comparable.",
   "module.benchmark_open_asr": "Hugging Face Open ASR · English WER for the source checkpoint, shared by its quantizations.",
   "module.benchmark_cohere_multilingual": "CrispASR · 5,010 multilingual clips",
   "module.benchmark_librispeech_clean": "parakeet.cpp v0.5.0 · 100 English LibriSpeech test-clean clips",

@@ -408,6 +408,7 @@
   "module.recommended_first": "الموصى بها أولاً",
   "module.score_unknown": "مجهول",
   "module.benchmark_help": "الأقل أفضل في معدل الخطأ، والأعلى أفضل في الكفاءة. الكفاءة تستخدم نتائج Open ASR للإنجليزية: ١٠٠٠ ÷ (الحجم × نسبة الخطأ).",
+  "module.efficiency_approx": "تقدير يعتمد على نسبة خطأ منشورة خارج لوحة Open ASR، لذلك لا تصح مقارنته مباشرة بباقي النتائج.",
   "module.benchmark_open_asr": "Open ASR · معدل خطأ الكلمات بالإنجليزية للنموذج الأصلي، مشترك بين نسخه المكمّمة.",
   "module.benchmark_cohere_multilingual": "CrispASR · ٥٬٠١٠ مقاطع متعددة اللغات",
   "module.benchmark_librispeech_clean": "parakeet.cpp v0.5.0 · ١٠٠ مقطع إنجليزي من LibriSpeech test-clean",

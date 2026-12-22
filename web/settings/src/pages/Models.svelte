@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { matchesCatalogSearch, moduleSearchText } from '../lib/search';
-  import { modules, refreshModules, catalogView, type Feature, type ModuleModel } from '../lib/modules.svelte';
+  import { modules, refreshModules, catalogView, type Feature, type LanguageTools, type ModuleModel } from '../lib/modules.svelte';
   import { ui, download, action, notice, markDirty, refreshState } from '../lib/state.svelte';
   import { reading } from '../lib/reading-state.svelte';
   import type { ReaderConfig } from '../lib/reader';
@@ -19,7 +19,9 @@
   import IconButton from '../components/IconButton.svelte';
 
   type Kind = 'runtime' | 'model';
-  let { setup }: { setup?: {
+  let { setup, local }: {
+    local?: { busy: boolean; languages: LanguageTools; download: (id: string) => void; cancel: (id: string) => void; remove: (id: string) => void; unload: () => void };
+    setup?: {
     feature: Feature; selected: string | null; busy: boolean;
     choose: (id: string) => void;
   } } = $props();
@@ -35,7 +37,7 @@
     'tts.runtime': newFilter(), 'tts.model': newFilter(),
     'ocr.runtime': newFilter(), 'ocr.model': newFilter(),
   });
-  const feature = $derived(setup?.feature ?? catalogView.feature);
+  const feature = $derived(local ? "stt" : setup?.feature ?? catalogView.feature);
   const showEfficiency = $derived(feature === 'stt');
   type SortKey = 'name' | 'size' | 'params' | 'wer' | 'accuracy' | 'efficiency';
   const columns = $derived<{ key: SortKey; label: string }[]>([
@@ -168,12 +170,23 @@
   }
 
   async function refresh() {
+    if (local) return;
     try {
       // Scores are optional: offline or an older service must not block the model list.
       if (feature === 'stt') await api('/api/modules/refresh-wer', {}).catch(() => undefined);
       if (ui.state?.service_online) await action('refresh_models');
       await refreshModules();
     } catch (error) { notice(t('assets.failed'), 'error', String(error)); }
+  }
+  let unloading = $state(false);
+  async function unloadModels() {
+    if (local) return local.unload();
+    unloading = true;
+    try {
+      const result = await api<{ message: string; message_id?: string }>('/api/platform-action', { action: 'unload_models' });
+      notice(result.message_id ? t(result.message_id) : result.message, 'success');
+    } catch (error) { notice(t('ui.operation_failed.c4e6ed'), 'error', String(error)); }
+    unloading = false;
   }
   async function assetAction(name: string, id: string, managed = true) {
     try {
@@ -203,6 +216,7 @@
     return size(model.id, actionAsset(model)) || (model.size_mb ?? 0) * 1024 * 1024;
   }
   onMount(() => {
+    if (local) return;
     void refreshModules().catch(error => notice(t('assets.failed'), 'error', String(error)));
     if (!setup) void loadReading().catch(error => notice(t('reading.failed'), 'error', String(error)));
   });
@@ -230,7 +244,7 @@
     {/each}
   </section>
 {/if}
-<div class="feature-catalogs" role="group" aria-label={t('module.feature_filter')}>
+{#if !local}<div class="feature-catalogs" role="group" aria-label={t('module.feature_filter')}>
   {#each features as option}
     <button type="button" data-catalog-feature={option.id} class:chosen={!cleanupSelected && feature === option.id}
       aria-pressed={!cleanupSelected && feature === option.id} onclick={() => {catalogView.feature = option.id;catalogView.panel="models";}}>
@@ -238,17 +252,17 @@
     </button>
   {/each}
   <button type="button" data-catalog-feature="cleanup" class:chosen={cleanupSelected} aria-pressed={cleanupSelected} onclick={()=>catalogView.panel="cleanup"}><Icon name="cleanup"/><span>{t("ui.text_cleanup.52f093")}</span></button>
-</div>
+</div>{/if}
 {/if}
-{#if cleanupSelected}
+{#if cleanupSelected && !local}
 <Cleanup section="provider"/>
 {:else}
 {#if !setup}<div class="selection-section" data-catalog-selection={feature}>
-  {#if feature === 'stt'}<SttModelSetup/>
+  {#if feature === 'stt'}<SttModelSetup languages={local?.languages}/>
   {:else}<ReaderModelSetup {feature}/>{/if}
 </div>{/if}
 {@render catalog('model')}
-{#if !setup}
+{#if !setup && !local}
   {#if cuda || optionalRuntimes.length}
     <details class="optional-runtimes"><summary data-download-kind="runtime">{t('module.optional_runtimes')}</summary>
       {@render catalog('runtime')}
@@ -268,7 +282,10 @@
   <div class="catalog-toolbar" data-setting-path="{kind}-search">
     <div class="search-input"><Icon name="search" /><input id="{kind}-search" type="search" dir="auto" aria-label={searchLabel}
       placeholder={searchLabel} bind:value={filter.query} oninput={() => filter.limit = 30} /></div>
-    <IconButton icon="refresh" label="module.refresh" onclick={refresh} />
+    {#if !local}<IconButton icon="refresh" label="module.refresh" onclick={refresh} />{/if}
+    {#if kind === 'model' && !setup}
+      <button type="button" class="unload-models" disabled={unloading} onclick={unloadModels}><Icon name="system" size={16} />{t('menu.unloadAll')}</button>
+    {/if}
   </div>
   <div class="library-filters">
     {#if engines.length > 1}
@@ -320,24 +337,24 @@
           {/if}
         </div>
         {#if row.kind === 'model'}
-          <bdi class="model-metric" dir="ltr">{bytes ? modelSizeMb(row) + ' MB' : '—'}</bdi>
+          <bdi class="model-metric" data-label={t('module.sort_size')} dir="ltr">{bytes ? modelSizeMb(row) + ' MB' : '—'}</bdi>
           {#if showEfficiency}
-            <bdi class="model-metric" dir="ltr" title={row.params_basis === 'size' ? t('module.params_guessed') : undefined}>{paramsLabel(row)}</bdi>
+            <bdi class="model-metric" data-label={t('module.sort_params')} dir="ltr" title={row.params_basis === 'size' ? t('module.params_guessed') : undefined}>{paramsLabel(row)}</bdi>
           {/if}
           {@const wer = score(row) == null ? undefined : (werEstimated(row) ? '~' : '') + score(row)!.toFixed(2) + '%'}
           {@const source = row.leaderboard_wer != null
             ? {source: 'https://huggingface.co/spaces/hf-audio/open_asr_leaderboard', test: t('module.benchmark_open_asr')}
             : row.published_wer}
           {#if source && wer}
-            <a class="model-metric" href={source.source} target="_blank" rel="noreferrer" title={werEstimated(row) ? werNote(row) : approximate(row) ? `${t('module.wer_estimated')} ${source.test}` : source.test}><bdi>{wer}</bdi></a>
+            <a class="model-metric" data-label={t(row.feature === 'ocr' ? 'module.sort_accuracy' : 'module.sort_wer')} href={source.source} target="_blank" rel="noreferrer" title={werEstimated(row) ? werNote(row) : approximate(row) ? `${t('module.wer_estimated')} ${source.test}` : source.test}><bdi>{wer}</bdi></a>
           {:else}
-            <bdi class="model-metric" dir="auto"
+            <bdi class="model-metric" data-label={t(row.feature === 'ocr' ? 'module.sort_accuracy' : 'module.sort_wer')} dir="auto"
               title={row.feature === 'stt' ? t('module.score_not_on_leaderboard') : row.benchmark_dataset ? `${t('module.wer_estimated')} ${t(`module.benchmark_${row.benchmark_dataset}`)}` : undefined}
             >{wer ?? t('module.score_unknown')}</bdi>
           {/if}
           {#if showEfficiency}
             {@const value = efficiency(row)}
-            <bdi class="model-metric" dir="ltr" title={value != null && approximate(row) ? (werNote(row) ?? t('module.efficiency_approx')) : undefined}
+            <bdi class="model-metric" data-label={t('module.sort_efficiency')} dir="ltr" title={value != null && approximate(row) ? (werNote(row) ?? t('module.efficiency_approx')) : undefined}
               >{value == null ? '—' : (approximate(row) ? '~' : '') + value.toFixed(2)}</bdi>
           {/if}
         {/if}
@@ -355,6 +372,17 @@
             {/if}
             {#if !busy && installed && !row.bundled && actionId}
               <IconButton icon="trash" label="assets.remove" onclick={() => assetAction('remove', actionId)} />
+            {/if}
+          {:else if local}
+            {#if busy}
+              <button type="button" aria-label={`${t('assets.cancel')} ${title}`}
+                onclick={() => local?.cancel(row.id)}>{t('assets.cancel')}</button>
+            {:else}
+              {#if row.installed}<span title={t('ui.installed.7bb440')}>✓</span>
+                <IconButton icon="trash" label="assets.remove" disabled={local.busy} onclick={() => local?.remove(row.id)} />
+              {:else}
+                <IconButton icon="download" label="assets.download" disabled={local.busy} onclick={() => local?.download(row.id)} />
+              {/if}
             {/if}
           {:else if setup}
             <button type="button" aria-pressed={setup.selected === row.id}
@@ -388,10 +416,16 @@
   .feature-catalogs button { display: flex; align-items: center; justify-content: center; gap: 8px; flex: 1; min-width: 0; padding: 12px 8px; border: 0; border-block-end: 2px solid transparent; border-radius: 0; background: transparent; }
   .feature-catalogs button.chosen { color: var(--accent); border-block-end-color: var(--accent); }
   .selection-section { margin-block-end: 28px; }
+  .unload-models { display: inline-flex; align-items: center; gap: 6px; }
+  @media (max-width: 700px) and (pointer: coarse) {
+    /* Phones: search and actions stay beside the bottom navigation. */
+    .catalog { display: flex; flex-direction: column; }
+    .catalog-toolbar { order: 1; position: sticky; bottom: -8px; z-index: 5; margin: 0; padding-block: 8px; background: var(--paper); border-block-start: 1px solid var(--line); }
+  }
   .optional-runtimes { margin-block: 16px; }
   .optional-runtimes summary { cursor: pointer; }
   .model-results > button { margin-block: 12px; }
-  .catalog h2 { margin-block: 0 16px; font-size: 17px; }
+  .catalog h2 { display: flex; align-items: center; gap: 8px; margin-block: 0 16px; font-size: 17px; }
   .engine-filters button.chosen { background: var(--accent-soft); color: var(--accent); border-color: var(--accent); }
   .library-filters { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; margin-block: 0 8px; }
   .engine-filters { display: flex; gap: 6px; flex-wrap: wrap; }
@@ -460,8 +494,27 @@
   }
   pre { white-space: pre-wrap; overflow-wrap: anywhere; }
   @media (max-width: 600px) {
-    /* Five metric columns cannot fit a phone-width pane: scroll the table, not the page. */
-    .efficient { overflow-x: auto; }
+    .catalog-toolbar { flex-wrap: wrap; }
+    .sortable { display: block; }
+    .sortable .model-columns {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+      padding-block-end: 8px;
+    }
+    .sortable .model-result {
+      grid-template-columns: repeat(4, minmax(0, 1fr)) auto;
+      gap: 6px;
+    }
+    .sortable .model-copy { grid-column: 1 / 5; grid-row: 1; }
+    .sortable .model-actions { grid-column: 5; grid-row: 1; }
+    .sortable .model-metric { text-align: start; }
+    .sortable .model-metric::before {
+      content: attr(data-label);
+      display: block;
+      color: var(--muted);
+      direction: ltr;
+    }
     .feature-catalogs { gap: 4px; }
     .feature-catalogs button { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(3em, auto) auto; gap: 4px; padding-inline: 4px; line-height: 1.5; }
     .feature-catalogs button :global(svg) { display: none; }

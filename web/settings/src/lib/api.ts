@@ -15,12 +15,17 @@ export class ApiError extends Error {
     this.raw = message;
   }
 }
+type Transport = (path: string, body: unknown, signal?: AbortSignal) => Promise<unknown>;
+let transport: Transport | undefined;
+/** Hosts without the local Settings server, such as the Android app, answer requests themselves. */
+export function setTransport(next?: Transport) { transport = next; }
 export async function api<T>(
   path: string,
   body?: unknown,
   signal?: AbortSignal,
   keepalive = false,
 ): Promise<T> {
+  if (transport) return await transport(path, body, signal) as T;
   const response = await fetch(path, {
     method: body === undefined ? "GET" : "POST",
     headers: {

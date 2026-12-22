@@ -1368,6 +1368,14 @@ fn platform_action(
         }
         "configure_shortcuts" => configure_shortcuts()?,
         "sync_shortcuts" => configure_shortcuts()?,
+        "unload_models" => {
+            unload_models(state)?;
+            return Ok(json_response(
+                StatusCode(200),
+                &json!({"message":"All models unloaded","message_id":"api.modelsUnloaded","message_args":{}}),
+                state,
+            ));
+        }
         "exit_app" => {
             anyhow::ensure!(
                 state.focus_pending.is_some(),
@@ -1382,6 +1390,23 @@ fn platform_action(
         &json!({"message":"Request opened","message_id":"api.requestOpened","message_args":{}}),
         state,
     ))
+}
+
+/// Ends every model worker, like the tray's "Unload all models".
+fn unload_models(state: &AppState) -> Result<()> {
+    let speech = if state.capture.is_some() {
+        capture_request(state, ShellCommand::Cancel)
+            .and_then(|_| capture_request(state, ShellCommand::UnloadModel))
+            .and_then(|response| {
+                anyhow::ensure!(response.ok, "{}", response.message);
+                Ok(())
+            })
+    } else {
+        Ok(())
+    };
+    // Free the reader's models even when the dictation service did not answer.
+    crate::reader::action("unload", "")?;
+    speech
 }
 
 #[cfg(target_os = "linux")]

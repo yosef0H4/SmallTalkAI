@@ -174,7 +174,6 @@
   "ui.copy_cleaned_text.ab6654": "Copy cleaned text",
   "ui.no_cleaned_dictation_yet.2380b4": "No cleaned dictation yet",
   "ui.runtime.c4740e": "Runtime",
-  "ui.unload_speech_model.045291": "Unload speech model",
   "ui.diagnostics.3af227": "Diagnostics",
   "ui.runtime_directory.5878d0": "Runtime directory",
   "ui.relative_paths_keep_the_installation.d536ab": "Relative paths keep installs portable.",
@@ -555,5 +554,6 @@
   "watchdog.patience": "Patience",
   "watchdog.patience_help": "Scales the automatic time limit. The limit already grows with the recording length and the model size, and shrinks once the app has measured how fast this PC is. Raise it on a slow computer; lower it to give up sooner.",
   "watchdog.percent": "%",
-  "watchdog.example": "A 10-second dictation is stopped after about {gpu} on the GPU or {cpu} on the CPU, if the engine never answers."
+  "watchdog.example": "A 10-second dictation is stopped after about {gpu} on the GPU or {cpu} on the CPU, if the engine never answers.",
+  "module.per_language": "Model per language"
 }

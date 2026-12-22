@@ -127,6 +127,7 @@
   "api.testPassed": "Cleanup test passed",
   "api.focusedApp": "Focused app detected",
   "api.requestOpened": "Request opened",
+  "api.modelsUnloaded": "All models unloaded",
   "error.missingBinary": "Missing {binary}. Build or package the Rust binaries beside the shell.",
   "backend.auto": "Automatic",
   "backend.native": "Native paste",

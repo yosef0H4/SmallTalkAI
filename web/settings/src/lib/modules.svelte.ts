@@ -9,6 +9,8 @@ export interface Connection {base_url:string;model:string;voice:string;format:st
 export interface RemoteRoute {enabled:boolean;primary:Connection;fallback_to_local:boolean}
 export interface Binding {remote?:RemoteRoute|null;runtime:string|null;model:string|null;device:'auto'|'cpu'|'gpu';vulkan_adapter?:string;transcription_language?:string;webgpu_adapter?:number;voice?:string|null;steps?:number|null;speed_percent?:number|null;lowercase?:boolean;currency_words?:boolean;clean_text?:boolean}
 export interface Selection {mode:'single_model'|'follow_keyboard'|'auto_detect';single:Binding;languages:Record<string,Binding>}
+/** Replaces the detected keyboard languages with a list the user searches and edits. */
+export interface LanguageTools {addable:string[];removable:string[];add:(code:string)=>void;remove:(code:string)=>void}
 export const modules=$state({runtimes:[] as Runtime[],models:[] as ModuleModel[],vulkanAdapters:[] as VulkanAdapter[],cpuName:'',assets:null as AssetState|null});
 interface DawnAdapter {index:number;name:string|null;available:boolean;kind:number|null}
 export const dawnAdapters = $state<{

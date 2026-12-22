@@ -3,7 +3,7 @@
   import { t, languageName } from "../lib/i18n";
   import { ui, set, refreshLanguages, notice } from "../lib/state.svelte";
   import { reading } from "../lib/reading-state.svelte";
-  import { modules, refreshModules, emptyBinding, type Binding, type Feature, type Selection } from "../lib/modules.svelte";
+  import { modules, refreshModules, emptyBinding, type Binding, type Feature, type LanguageTools, type Selection } from "../lib/modules.svelte";
   import Combo from "./Combo.svelte";
   import IconButton from "./IconButton.svelte";
   import ModelRouteCard from "./ModelRouteCard.svelte";
@@ -11,7 +11,8 @@
   import EngineAssignment from "./EngineAssignment.svelte";
   import Field from "./Field.svelte";
 
-  let { feature, provider, defaultRemote, defaultFallback }: {
+  let { feature, provider, defaultRemote, defaultFallback, languages: tools }: {
+    languages?: LanguageTools;
     feature: Feature;
     provider: Snippet;
     defaultRemote: boolean;
@@ -26,7 +27,9 @@
   const configured = $derived(Object.keys(selection()?.languages || {}).sort());
   const languages = $derived(detected ? configured : (ui.state?.keyboard_languages?.languages || []).map(language => language.id));
   const supported = $derived([...new Set(modules.models.filter(model => model.feature === "tts").flatMap(model => model.languages))].sort());
-  const addable = $derived(supported.filter(code => !configured.includes(code)).map(code => ({ value: code, label: languageName(code) })));
+  const extendable = $derived(detected || (!!tools && mode === "follow_keyboard"));
+  const addable = $derived((tools?.addable ?? supported.filter(code => !configured.includes(code))).map(code => ({ value: code, label: languageName(code), search: ownName(code) }))
+    .sort((a, b) => a.label.localeCompare(b.label)));
   const singleSttRuntime = $derived.by(() => {
     const directory = normalizeDirectory(ui.config?.speech.runtime_dir ?? "");
     if (!directory) return null;
@@ -37,6 +40,11 @@
   });
   const singleBinding = $derived(binding(""));
   const singleSpeech = $derived(single && feature === "tts");
+
+  /** A language's name in itself, so "العربية" also finds Arabic. */
+  function ownName(code: string): string {
+    try { return new Intl.DisplayNames([code], { type: "language" }).of(code) ?? ""; } catch { return ""; }
+  }
 
   function selection(): Selection | undefined {
     return reading.config?.[readerSection].selection;
@@ -96,6 +104,11 @@
   }
 
   async function addLanguage(code: string) {
+    if (tools) {
+      if (code) tools.add(code);
+      adding = false;
+      return;
+    }
     const choices = selection();
     if (!choices || !code || choices.languages[code]) return;
     choices.languages[code] = {
@@ -114,7 +127,7 @@
   async function startAdding() {
     adding = true;
     await tick();
-    document.getElementById("combo-tts.add-language")?.focus();
+    document.getElementById(`combo-${feature}.add-language`)?.focus();
   }
 
   function removeLanguage(code: string) {
@@ -138,12 +151,12 @@
   items={[
     { value: "single_model", label: "ui.use_one_model.bce8d2" },
     ...(feature === "tts" ? [{ value: "auto_detect", label: "module.auto_detect" }] : []),
-    { value: "follow_keyboard", label: "ui.follow_keyboard.565bed" },
+    { value: "follow_keyboard", label: tools ? "module.per_language" : "ui.follow_keyboard.565bed" },
   ]}
   onselect={value => changeMode(value as Selection["mode"])}
 >
   {#snippet extra()}
-    {#if mode === "follow_keyboard"}
+    {#if mode === "follow_keyboard" && !tools}
       <IconButton icon="refresh" label="ui.refresh_keyboard_languages.49fbe8" onclick={refreshLanguages} />
     {/if}
   {/snippet}
@@ -158,7 +171,8 @@
   {#each languages as language (language)}
     <RouteAssignment {feature} {language} path={`${feature}.${language}`}
       binding={binding(language)} defaultRemote={feature !== "ocr" && defaultRemote} {defaultFallback}
-      onremove={detected ? () => removeLanguage(language) : undefined}
+      onremove={detected ? () => removeLanguage(language)
+        : tools?.removable.includes(language) ? () => tools?.remove(language) : undefined}
       onchange={value => update(value, language)} />
   {:else}
     <p class="inline-status">{t(detected ? "module.empty_languages" : "ui.keyboard_detection_unavailable.091ebb")}</p>
@@ -197,10 +211,10 @@
     {@render languageCards()}
   {/if}
 
-  {#if detected}
+  {#if extendable}
     <div data-language-picker={feature}>
       {#if adding || !languages.length}
-        <Combo label="module.add_language" path="tts.add-language" value="" items={addable} onselect={addLanguage}>
+        <Combo label="module.add_language" path={`${feature}.add-language`} value="" items={addable} onselect={addLanguage}>
           {#snippet extra()}
             {#if languages.length}
               <IconButton icon="close" label="module.cancel_add_language" onclick={() => adding = false} />

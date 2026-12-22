@@ -1,3 +1,4 @@
+use crate::common::dictation_waveform::{bar_index, centered_levels, glyphs, MAX_BAR_INDEX};
 use crate::localization::{translate, Locale};
 use std::time::{Duration, Instant};
 
@@ -258,12 +259,7 @@ pub fn empty_visualizer_levels() -> VisualizerLevels {
 }
 
 pub fn set_visualizer_level(levels: &mut VisualizerLevels, level: f32) {
-    let level = level.clamp(0.0, 1.0);
-    for (idx, slot) in levels.iter_mut().enumerate() {
-        let from_edge = idx.min(BAR_COUNT - 1 - idx);
-        let distance = 1.0 - from_edge as f32 / (BAR_COUNT / 2 - 1) as f32;
-        *slot = (level.powf(1.0 + 1.2 * distance) * (1.35 - 0.35 * distance)).min(1.0);
-    }
+    centered_levels(levels, level);
 }
 
 // Ten three-bit bar heights fit in one atomic update from the audio callback.
@@ -276,7 +272,7 @@ pub fn pack_waveform(level: f32) -> u32 {
 }
 
 pub(super) fn unpack_waveform(frame: u32) -> VisualizerLevels {
-    std::array::from_fn(|i| ((frame >> (i * 3)) & 7) as f32 / (WAVEFORM_GLYPHS.len() - 1) as f32)
+    std::array::from_fn(|i| ((frame >> (i * 3)) & 7) as f32 / MAX_BAR_INDEX as f32)
 }
 
 pub fn waveform_text(frame: u32) -> String {
@@ -289,23 +285,8 @@ pub fn waveform_for_level(level: f32) -> String {
     ascii_visualizer(&levels)
 }
 
-const WAVEFORM_GLYPHS: &[char] = &[
-    '\u{2581}', '\u{2582}', '\u{2583}', '\u{2584}', '\u{2585}', '\u{2586}', '\u{2587}',
-];
-
-fn bar_index(level: f32) -> usize {
-    let strength = (level + 0.04).clamp(0.0, 1.0);
-    (strength * (WAVEFORM_GLYPHS.len() - 1) as f32).round() as usize
-}
-
 pub fn ascii_visualizer(levels: &VisualizerLevels) -> String {
-    let mut line = String::with_capacity(BAR_COUNT * 3);
-    line.extend(
-        levels
-            .iter()
-            .map(|&level| WAVEFORM_GLYPHS[bar_index(level)]),
-    );
-    line
+    glyphs(levels)
 }
 
 pub fn render_overlay_text(

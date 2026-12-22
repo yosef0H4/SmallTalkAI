@@ -1,3 +1,4 @@
+use crate::common::dictation_waveform::{rms_dbfs, smoothed_level};
 use anyhow::Result;
 use crossbeam_channel::Sender;
 use std::sync::{
@@ -278,10 +279,7 @@ fn recording_level(rms: f32) -> AudioLevelReading {
 
 fn smooth_recording_level(rms: f32, previous: f32) -> AudioLevelReading {
     let dbfs = rms_dbfs(rms);
-    let target = ((dbfs + 58.0) / 52.0).clamp(0.0, 1.0);
-    // React to peaks immediately and release over about 73 ms. Each update
-    // corresponds to one 20 ms capture frame.
-    let level = target + (previous - target).max(0.0) * 0.76;
+    let level = smoothed_level(dbfs, previous);
     AudioLevelReading {
         rms,
         dbfs,
@@ -311,14 +309,6 @@ pub fn raw_rms(frame: &[i16]) -> f32 {
         .sum::<f32>()
         / frame.len() as f32;
     mean_square.sqrt()
-}
-
-pub fn rms_dbfs(rms: f32) -> f32 {
-    if rms <= 0.000_001 {
-        -120.0
-    } else {
-        20.0 * rms.log10()
-    }
 }
 
 pub fn visualizer_level_from_rms(rms: f32) -> f32 {

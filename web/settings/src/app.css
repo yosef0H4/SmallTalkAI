@@ -592,8 +592,15 @@ output.range-value { min-inline-size: 7ch; }
   position: relative;
 }
 .combo-shell input {
-  padding-inline-end: 29px !important;
+  /* The input's own direction follows its text, but the arrow follows the page. */
+  padding-right: 29px !important;
+  text-align: left;
   text-overflow: ellipsis;
+}
+[dir="rtl"] .combo-shell input {
+  padding-right: 10px !important;
+  padding-left: 29px !important;
+  text-align: right;
 }
 .combo-shell > svg {
   position: absolute;
@@ -1114,3 +1121,35 @@ nav button>svg {margin-top:2px;flex-shrink:0;}
 }
 
 .reading-actions {display:flex;flex-wrap:wrap;gap:8px;margin-block:16px;}
+
+/* Phones are held at the bottom, so navigation, search and the start of short pages sit there. */
+@media (max-width: 700px) and (pointer: coarse) {
+  .app-shell { grid-template-rows: minmax(0, 1fr) auto auto; }
+  .app-shell > main {
+    grid-row: 1;
+    display: flex;
+    flex-direction: column;
+    scrollbar-gutter: auto;
+  }
+  .app-shell > main > * { flex: none; width: 100%; }
+  .app-shell > main > .page-head { margin-block-start: auto; }
+  .app-shell.showing-setup > main > * { flex: 1; }
+  .settings-feedback { grid-row: 2; }
+  .app-shell > .rail,
+  .app-shell:has(> .desktop-feedback) > .rail {
+    grid-row: 3;
+    border-block-end: 0;
+    border-block-start: 1px solid var(--frame);
+  }
+  .rail-bottom { top: 10px; }
+  .settings-search input { min-height: 44px; font-size: 16px; }
+  .settings-search-results {
+    inset-block: auto calc(100% + 4px);
+    display: flex;
+    flex-direction: column-reverse;
+  }
+  .settings-search-results button { flex: none; min-height: 44px; }
+  :root nav button { min-height: 48px; }
+  :root ::-webkit-scrollbar { width: 5px; height: 5px; }
+  :root ::-webkit-scrollbar-button { display: none; }
+}

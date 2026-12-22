@@ -41,8 +41,19 @@ platform and package format in the package output directory.
 
 ## Hard architecture boundaries
 
-Share Windows and Linux feature logic, action identifiers, state transitions,
-and English and Arabic strings. Add desktop strings to
+Share feature logic, action identifiers, state transitions, and English and
+Arabic strings across Windows, Linux, and Android wherever the feature applies.
+Fix shared engine and dictation bugs at their source, then check every affected
+platform. Use the same audio chunking, transcript assembly, text transforms,
+and worker timeout rules across platforms. Keep platform-specific delivery in
+its adapter, including Android's native text insertion and the desktop typing
+and paste modes.
+
+Use the shared Settings app, model catalog, and model-assignment controls on
+Android. Keep the Android keyboard native in Kotlin, with the WebView scoped
+to Settings.
+
+Add desktop strings to
 `web/settings/src/lib/locales/desktop.{en,ar}.json` and regenerate the AHK
 adapter with `node web/settings/tools/locales.mjs`. Check both entry points
 when changing a shortcut, tray action, Settings workflow, or status message.

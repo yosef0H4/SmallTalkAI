@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Inference Demo</title>
+  <link rel="stylesheet" href="style.css">
+  <script defer src="app.js"></script>
+</head>
+<body>
+  <header class="title-bar">
+    <div id="title-drag" class="title-drag">
+      <span class="title-mark" aria-hidden="true"></span>
+      <h1>Inference Demo</h1>
+    </div>
+    <button type="button" id="window-minimize" aria-label="Minimize" title="Minimize"><span class="window-minimize" aria-hidden="true"></span></button>
+    <button type="button" id="window-maximize" aria-label="Maximize" title="Maximize"><span class="window-maximize" aria-hidden="true"></span></button>
+    <button type="button" id="window-close" aria-label="Close window" title="Close window"><span class="window-close" aria-hidden="true"></span></button>
+  </header>
+  <main>
+    <section class="toolbar" aria-label="Demo controls">
+      <div class="selectors">
+        <label for="backend">Runtime</label>
+        <select id="backend">
+          <option value="cpu">CPU</option>
+          <option value="vulkan">Vulkan</option>
+          <option value="cuda">NVIDIA CUDA</option>
+        </select>
+        <label for="mode">Architecture</label>
+        <select id="mode">
+          <option value="isolated">SmallTalk</option>
+          <option value="single">Baseline</option>
+        </select>
+        <details id="asset-paths">
+          <summary title="Paths"><span class="glyph folder" aria-hidden="true"></span><span class="sr-only">Paths</span></summary>
+          <div class="paths">
+            <label for="runtime">Runtime</label>
+            <input id="runtime" placeholder="Parakeet runtime folder" spellcheck="false">
+            <label for="model">Model</label>
+            <input id="model" placeholder="GGUF file" spellcheck="false">
+            <label for="audio">Audio</label>
+            <input id="audio" placeholder="WAV file" spellcheck="false">
+          </div>
+        </details>
+      </div>
+      <div class="actions">
+        <div class="steps" aria-label="Demo steps">
+          <button type="button" id="start" class="primary" title="Start session" aria-label="Start session"><span class="glyph play" aria-hidden="true"></span>Start</button>
+          <button type="button" id="load" title="Load model" aria-label="Load model" disabled><span class="glyph load" aria-hidden="true"></span>Load</button>
+          <button type="button" id="transcribe" title="Transcribe WAV" aria-label="Transcribe WAV" disabled><span class="glyph wave" aria-hidden="true"></span>Run</button>
+          <button type="button" id="cleanup" title="Unload model" aria-label="Unload model" disabled><span class="glyph eject" aria-hidden="true"></span>Unload</button>
+          <button type="button" id="end" class="icon-button" title="End session" aria-label="End session" disabled><span class="glyph close" aria-hidden="true"></span></button>
+          <button type="button" id="clear" title="Clear both tables and end any active session" disabled><span class="glyph trash" aria-hidden="true"></span>Clear</button>
+        </div>
+        <p id="status" class="status" data-state="idle" role="status">Idle</p>
+      </div>
+      <pre id="error" role="alert" hidden></pre>
+    </section>
+    <section class="pane" aria-label="Results">
+      <dl id="live-memory" class="live well" aria-label="Live memory in MiB" hidden>
+        <div><dt title="Private RAM">RAM</dt><dd id="ram-total">—</dd></div>
+        <div><dt title="Dedicated VRAM">VRAM</dt><dd id="vram-total">—</dd></div>
+        <div><dt title="Private RAM plus dedicated VRAM">Total</dt><dd id="combined-total">—</dd></div>
+      </dl>
+      <div class="comparison">
+        <section>
+          <h2 id="baseline-heading">Baseline</h2>
+          <div class="well">
+            <table aria-labelledby="baseline-heading" aria-describedby="memory-units">
+              <thead><tr><th scope="col">Step</th><th scope="col">RAM</th><th scope="col">VRAM</th><th scope="col">Total</th></tr></thead>
+              <tbody id="history-single"></tbody>
+            </table>
+          </div>
+        </section>
+        <section>
+          <div class="comparison-title">
+            <h2 id="smalltalk-heading">SmallTalk</h2>
+            <span class="units" id="memory-units">MiB</span>
+          </div>
+          <div class="well">
+            <table aria-labelledby="smalltalk-heading" aria-describedby="memory-units">
+              <thead><tr><th scope="col">Step</th><th scope="col">RAM</th><th scope="col">VRAM</th><th scope="col">Total</th></tr></thead>
+              <tbody id="history-isolated"></tbody>
+            </table>
+          </div>
+        </section>
+      </div>
+      <p id="comparison-result" class="comparison-result" aria-live="polite" hidden>
+        <span id="comparison-equation"></span> <strong id="comparison-percent"></strong>
+      </p>
+      <details id="transcript" hidden><summary><span class="glyph page" aria-hidden="true"></span>Transcript</summary><p id="transcript-text"></p></details>
+    </section>
+  </main>
+</body>
+</html>

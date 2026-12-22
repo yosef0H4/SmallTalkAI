@@ -12,6 +12,8 @@ const messages: Record<Locale, Record<string, string>> = {
 };
 
 export function locale(): Locale {
+  if (document.documentElement.dataset.settingsPlatform === "android")
+    return document.documentElement.lang === "ar" ? "ar" : "en";
   const choice = ui.config?.general.ui_language || "auto";
   return choice === "auto"
     ? ui.state?.ui_localization?.system_locale || "en"
@@ -20,6 +22,12 @@ export function locale(): Locale {
 
 export function direction(): "ltr" | "rtl" {
   return locale() === "ar" ? "rtl" : "ltr";
+}
+
+export function spokenLanguageOptions(codes: readonly string[], includeAuto = false) {
+  const items = codes.map(code => ({value: code, label: languageName(code), search: code}))
+    .sort((a, b) => a.label.localeCompare(b.label));
+  return includeAuto ? [{value: "auto", label: "module.spoken_language.auto", search: "auto"}, ...items] : items;
 }
 
 export function languageName(name: string): string {

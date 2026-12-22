@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, tick } from "svelte";
+  import { onMount, tick, type Snippet } from "svelte";
   import { ui, load, eventLoop, save, run, dispose, refreshAutomaticSelections } from "./lib/state.svelte";
   import {catalogView,refreshModules,onAutomaticSelection} from "./lib/modules.svelte";
   import { api } from "./lib/api";
@@ -15,6 +15,13 @@
   import Advanced from "./pages/Advanced.svelte";
   import type { Page } from "./lib/types";
   import { direction, locale, t, tEnglish } from "./lib/i18n";
+  let { embedded }: { embedded?: {
+    ready: boolean;
+    pages: Page[];
+    search: { page: Page; label: string; path: string; help?: string; aliases?: string }[];
+    content: Snippet<[Page]>;
+  } } = $props();
+  const visiblePages = $derived(embedded ? pages.filter(page => embedded?.pages.includes(page.id)) : pages);
   const desktop = "__SMALLTALKAI_DESKTOP__" in window;
   let setupDraft = $state<SetupDraft>();
   let checkingSetup = $state(desktop);
@@ -84,7 +91,7 @@
 
   const results = $derived(
     query.trim()
-      ? searchEntries
+      ? (embedded ? embedded.search : searchEntries)
           .filter(
             (e) =>
               (ui.state?.platform === "linux" ||
@@ -101,8 +108,9 @@
           .slice(0, 7)
       : [],
   );
-  const current = $derived(pages.find((p) => p.id === ui.page) || pages[0]);
+  const current = $derived(visiblePages.find((p) => p.id === ui.page) || visiblePages[0]);
   onMount(() => {
+    if (embedded) return;
     onAutomaticSelection(refreshAutomaticSelections);
     const refreshTimer=setInterval(()=>{void refreshModules().catch(()=>{});},2000);
     void refreshModules().catch(()=>{});
@@ -134,6 +142,7 @@
     };
   });
   $effect(() => {
+    if (embedded) return;
     if (ui.config)
       document.documentElement.dataset.theme = ui.config.general.ui_theme;
     document.documentElement.lang = locale();
@@ -297,7 +306,7 @@
         </div>{/if}
     </div>
     <nav aria-label={t("ui.settings_pages.032a4a")}>
-      {#each pages as page}<button
+      {#each visiblePages as page}<button
           type="button"
           data-page={page.id}
           aria-label={t(page.name)}
@@ -308,7 +317,7 @@
           ><Icon name={page.icon} /><span class="nav-copy"><span>{t(page.name)}</span><small>{t(page.description)}</small></span></button
         >{/each}
     </nav>
-    {#if !desktop}<div class="rail-bottom">
+    {#if !desktop && !embedded}<div class="rail-bottom">
       <span
         id="service"
         class="service-pill"
@@ -340,11 +349,11 @@
       aria-busy={ui.configLoading}
       onsubmit={(event) => {
         event.preventDefault();
-        void save();
+        if (!embedded) void save();
       }}
     >
-      {#if ui.ready && !checkingSetup}<section data-section={ui.page} class="page-content">
-          {#if ui.page === "general"}<General
+      {#if (embedded?.ready ?? ui.ready) && !checkingSetup}<section data-section={ui.page} class="page-content">
+          {#if embedded}{@render embedded.content(ui.page)}{:else if ui.page === "general"}<General
             />{:else if ui.page === "audio"}<Audio
             />{:else if ui.page === "models"}<Models
             />{:else if ui.page === "reading"}<Reading />{:else if ui.page === "cleanup"}<Cleanup />{:else}<Advanced />{/if}

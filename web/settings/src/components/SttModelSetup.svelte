@@ -9,7 +9,9 @@ import ProviderCredentials from "./ProviderCredentials.svelte";
 import ProviderModels from "./ProviderModels.svelte";
 import ProviderPrompt from "./ProviderPrompt.svelte";
 import Group from "./Group.svelte";
+import type { LanguageTools } from "../lib/modules.svelte";
 import ModuleSelection from "./ModuleSelection.svelte";
+let {languages}:{languages?:LanguageTools}=$props();
 let key=$state(""), busy=$state(false);
 onMount(()=>{void loadReading().catch(()=>{});});
 async function saveKey(clear=false){busy=true;try{if(clear){await api("/api/reader-secrets",{clear_stt:true});reading.sttKeySaved=false;}else{await saveSttProvider(key);if(key.trim())reading.sttKeySaved=true;notice(t("ui.saved_and_applied.cc3757"),"success");}key="";markDirty();}catch(error){notice(t("reading.failed"),"error",String(error));}finally{busy=false;}}
@@ -18,7 +20,7 @@ async function saveKey(clear=false){busy=true;try{if(clear){await api("/api/read
 {#if ui.config}
 {@const speech = ui.config.speech}
 <Group title="module.stt" icon="recognition">
- <ModuleSelection feature="stt" defaultRemote={speech.provider === "remote_openai_compatible"}
+ <ModuleSelection feature="stt" {languages} defaultRemote={speech.provider === "remote_openai_compatible"}
    defaultFallback={speech.remote_openai_compatible.fallback_to_local}>
  {#snippet provider()}
  <Combo label="settings.run_model" path="speech.provider" value={speech.provider??"local"} items={[{value:"local",label:"module.local_models"},{value:"remote_openai_compatible",label:"ui.openai_compatible.b10d74"}]} onselect={value=>set("speech.provider",value)}/>

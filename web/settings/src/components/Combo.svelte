@@ -23,7 +23,7 @@
     help = "",
     searchMatcher,
     extra,
-    selectOnly = false,
+    selectOnly: onlySelect = false,
     inline = false,
   }: {
     label: string;
@@ -47,6 +47,9 @@
     inline?: boolean;
   } = $props();
   const id = $derived(inputId ?? `combo-${path}`);
+  // On a touch screen, filtering a short list would only open the on-screen keyboard.
+  const touch = matchMedia("(pointer: coarse)").matches;
+  const selectOnly = $derived(onlySelect || (touch && !custom && !createOption && items.length <= 8));
   let open = $state(false),
     query = $state(""),
     active = $state(-1),

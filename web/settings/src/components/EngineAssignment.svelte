@@ -2,13 +2,13 @@
  import Combo from './Combo.svelte';
  import {localVoiceOptions,matchesSupertonicVoice} from '../lib/voices';
  import ModelTest from './ModelTest.svelte';
- import {moduleSearchText} from '../lib/search';
+ import ModelPicker from './ModelPicker.svelte';
  import {cardName,currentDevice,deviceLabel,deviceOptions,matchDevice,processorLabel} from '../lib/devices';
  import IconButton from './IconButton.svelte';
  import Help from './Help.svelte';
  import RangeInput from './RangeInput.svelte';
  import {dawnAdapters,loadDawnAdapters,modules,refreshModules,type Feature,type Binding} from '../lib/modules.svelte';
- import {languageName,t} from '../lib/i18n';
+ import {spokenLanguageOptions,t} from '../lib/i18n';
  import {notice} from '../lib/state.svelte';
  let {feature,binding,language='',path,onchange}:{feature:Feature;binding:Binding;language?:string;path:string;onchange:(binding:Binding)=>void}=$props();
  const defaultRuntime = $derived(modules.runtimes.find(r => r.feature === feature && r.default));
@@ -31,14 +31,6 @@
      : dawnAdapters.status === 'failed' ? 'module.gpu_scan_failed' : 'module.gpu_scan_loading';
  });
  $effect(() => { if (runtime?.backend === 'webgpu' && device !== 'cpu') void loadDawnAdapters(); });
- const models = $derived([
-   { value: '', label: 'None' },
-   ...modules.models.filter(m => m.feature === feature && m.installed
-     && installedRuntimes.some(r => r.engine === m.engine)
-     && (!language || !m.languages.length || m.languages.includes(language)))
-     .sort((a, b) => Number(b.recommended) - Number(a.recommended) || a.label.localeCompare(b.label))
-     .map(m => ({ value: m.id, label: m.label, search: moduleSearchText(m, modules.models, modules.runtimes, modules.assets?.assets, false) })),
- ]);
  async function refresh() {
    try { await Promise.all([refreshModules(), scans && loadDawnAdapters(true)]); }
    catch (error) { notice(t('ui.operation_failed.c4e6ed'), 'error', String(error)); }
@@ -61,11 +53,7 @@
  const spokenLanguages = $derived.by(() => {
    const model = selectedModel;
    if (feature !== 'stt' || language || model?.engine !== 'crispasr') return [];
-   return [
-     { value: 'auto', label: 'module.spoken_language.auto' },
-     ...model.languages.map(code => ({ value: code, label: languageName(code), search: code }))
-       .sort((a, b) => a.label.localeCompare(b.label)),
-   ];
+   return spokenLanguageOptions(model.languages, true);
  });
  const voices=$derived(localVoiceOptions(binding.model));
 </script>
@@ -78,9 +66,9 @@
    <p class="inline-status">{t(dawnAdapters.status === 'loading' ? 'module.gpu_scan_loading' : 'module.gpu_scan_failed')}</p>
  {/if}
  {#if !installedRuntimes.length}<p class="inline-status">{t('module.install_runtime_first')}</p>{/if}
- <Combo label="ui.model.68c2cc" path={`${path}.model`} value={binding.model||''} items={models} unavailable onselect={changeModel}>
+ <ModelPicker {feature} {language} path={`${path}.model`} value={binding.model} onchange={changeModel}>
  {#snippet extra()}<IconButton icon="refresh" label="module.refresh" onclick={refresh}/>{/snippet}
- </Combo>
+ </ModelPicker>
  {#if spokenLanguages.length}
    <Combo label="module.spoken_language" path={`${path}.transcription_language`} value={binding.transcription_language ?? 'auto'}
      items={spokenLanguages} help="module.spoken_language.help"

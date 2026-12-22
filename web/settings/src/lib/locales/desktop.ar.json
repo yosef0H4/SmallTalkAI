@@ -127,6 +127,7 @@
   "api.testPassed": "نجح اختبار التنقيح",
   "api.focusedApp": "رُصد التطبيق النشط",
   "api.requestOpened": "فُتح الطلب",
+  "api.modelsUnloaded": "أُفرغت جميع النماذج",
   "error.missingBinary": "الملف {binary} مفقود. أعد تثبيت التطبيق أو بناء ملفاته.",
   "backend.auto": "تلقائي",
   "backend.native": "لصق مباشر",

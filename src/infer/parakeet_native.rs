@@ -307,9 +307,9 @@ unsafe fn vulkan_devices() -> Result<Vec<VulkanAdapter>> {
     result
 }
 
-#[derive(serde::Serialize)]
+#[cfg_attr(not(target_os = "android"), derive(serde::Serialize))]
 pub(crate) struct VulkanAdapter {
-    #[serde(skip)]
+    #[cfg_attr(not(target_os = "android"), serde(skip))]
     index: usize,
     id: String,
     vendor_id: u32,
@@ -468,6 +468,8 @@ fn create_context(api: &Api, model_path: &Path) -> Result<Ctx> {
 
 fn parakeet_library_path(runtime_dir: &Path) -> Result<PathBuf> {
     let mut candidates = Vec::new();
+    #[cfg(target_os = "android")]
+    candidates.push(runtime_dir.join("libparakeet.so"));
     #[cfg(windows)]
     {
         candidates.push(runtime_dir.join("bin").join("parakeet.dll"));

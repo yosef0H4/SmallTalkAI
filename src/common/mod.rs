@@ -1,4 +1,5 @@
 pub mod clipboard;
+pub mod dictation_waveform;
 pub mod line_codec;
 pub mod shell_protocol;
 pub mod stuck_deadline;

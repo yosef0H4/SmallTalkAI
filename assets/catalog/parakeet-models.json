@@ -1,0 +1,683 @@
+[
+  {
+    "file": "tdt_ctc-110m-f16.gguf",
+    "family": "tdt_ctc-110m",
+    "quant": "f16",
+    "size_mb": 268,
+    "languages": [
+      "English (en)"
+    ],
+    "url": "https://huggingface.co/mudler/parakeet-cpp-gguf/resolve/07a08a3a405d20c5434b9a1442f6e6cf571f57ad/tdt_ctc-110m-f16.gguf",
+    "sha256": "7f9a6376edde6a74592ace48b2ebdc27a1ac972d0be9dfcc29e668d99381faf1"
+  },
+  {
+    "file": "tdt_ctc-110m-q8_0.gguf",
+    "family": "tdt_ctc-110m",
+    "quant": "q8_0",
+    "size_mb": 178,
+    "languages": [
+      "English (en)"
+    ],
+    "url": "https://huggingface.co/mudler/parakeet-cpp-gguf/resolve/07a08a3a405d20c5434b9a1442f6e6cf571f57ad/tdt_ctc-110m-q8_0.gguf",
+    "sha256": "614feee3a990cf0e672b0314f4da0c80ae8da9094507f5ccb7c42e43b5fc5a12"
+  },
+  {
+    "file": "tdt_ctc-110m-q6_k.gguf",
+    "family": "tdt_ctc-110m",
+    "quant": "q6_k",
+    "size_mb": 156,
+    "languages": [
+      "English (en)"
+    ],
+    "url": "https://huggingface.co/mudler/parakeet-cpp-gguf/resolve/07a08a3a405d20c5434b9a1442f6e6cf571f57ad/tdt_ctc-110m-q6_k.gguf",
+    "sha256": "2f59dfe19de115845daabfef0a3653c736c8e327719232f638507417e86a3369"
+  },
+  {
+    "file": "tdt_ctc-110m-q5_k.gguf",
+    "family": "tdt_ctc-110m",
+    "quant": "q5_k",
+    "size_mb": 143,
+    "languages": [
+      "English (en)"
+    ],
+    "url": "https://huggingface.co/mudler/parakeet-cpp-gguf/resolve/07a08a3a405d20c5434b9a1442f6e6cf571f57ad/tdt_ctc-110m-q5_k.gguf",
+    "sha256": "1316a7a708a083179ea133421dc437ceee6719a159489204a1bb6ff559793e5b"
+  },
+  {
+    "file": "tdt_ctc-110m-q4_k.gguf",
+    "family": "tdt_ctc-110m",
+    "quant": "q4_k",
+    "size_mb": 131,
+    "languages": [
+      "English (en)"
+    ],
+    "url": "https://huggingface.co/mudler/parakeet-cpp-gguf/resolve/07a08a3a405d20c5434b9a1442f6e6cf571f57ad/tdt_ctc-110m-q4_k.gguf",
+    "sha256": "2d1d90edac07326b20a896440628c50323530cf28c7e7ca99d439bad1dee9abf"
+  },
+  {
+    "file": "realtime_eou_120m-v1-f16.gguf",
+    "family": "realtime_eou_120m-v1",
+    "quant": "f16",
+    "size_mb": 267,
+    "languages": [
+      "English (en)"
+    ],
+    "url": "https://huggingface.co/mudler/parakeet-cpp-gguf/resolve/07a08a3a405d20c5434b9a1442f6e6cf571f57ad/realtime_eou_120m-v1-f16.gguf",
+    "sha256": "d1a2b12f12b8a096a57499c9111ed13b442a2b786e17a292c168be45088f0edc"
+  },
+  {
+    "file": "realtime_eou_120m-v1-q8_0.gguf",
+    "family": "realtime_eou_120m-v1",
+    "quant": "q8_0",
+    "size_mb": 176,
+    "languages": [
+      "English (en)"
+    ],
+    "url": "https://huggingface.co/mudler/parakeet-cpp-gguf/resolve/07a08a3a405d20c5434b9a1442f6e6cf571f57ad/realtime_eou_120m-v1-q8_0.gguf",
+    "sha256": "62616b914d6f5a683a5dea672df055b57de5c49dddf871b8b44b9c814dc3d896"
+  },
+  {
+    "file": "realtime_eou_120m-v1-q6_k.gguf",
+    "family": "realtime_eou_120m-v1",
+    "quant": "q6_k",
+    "size_mb": 154,
+    "languages": [
+      "English (en)"
+    ],
+    "url": "https://huggingface.co/mudler/parakeet-cpp-gguf/resolve/07a08a3a405d20c5434b9a1442f6e6cf571f57ad/realtime_eou_120m-v1-q6_k.gguf",
+    "sha256": "3c4df36abdf2526591236251dcb625a43a8a3d3525bad3791d0a9fa363d5db04"
+  },
+  {
+    "file": "realtime_eou_120m-v1-q5_k.gguf",
+    "family": "realtime_eou_120m-v1",
+    "quant": "q5_k",
+    "size_mb": 141,
+    "languages": [
+      "English (en)"
+    ],
+    "url": "https://huggingface.co/mudler/parakeet-cpp-gguf/resolve/07a08a3a405d20c5434b9a1442f6e6cf571f57ad/realtime_eou_120m-v1-q5_k.gguf",
+    "sha256": "e6e83c13a41751d6130cde836690304cbc143347bdf12577e419018df2235398"
+  },
+  {
+    "file": "realtime_eou_120m-v1-q4_k.gguf",
+    "family": "realtime_eou_120m-v1",
+    "quant": "q4_k",
+    "size_mb": 129,
+    "languages": [
+      "English (en)"
+    ],
+    "url": "https://huggingface.co/mudler/parakeet-cpp-gguf/resolve/07a08a3a405d20c5434b9a1442f6e6cf571f57ad/realtime_eou_120m-v1-q4_k.gguf",
+    "sha256": "ac9109d0e422bd8aafa899c0f58e1938f4a2846838797a29c04f6a8729033c3c"
+  },
+  {
+    "file": "ctc-0.6b-f16.gguf",
+    "family": "ctc-0.6b",
+    "quant": "f16",
+    "size_mb": 1374,
+    "languages": [
+      "English (en)"
+    ],
+    "url": "https://huggingface.co/mudler/parakeet-cpp-gguf/resolve/07a08a3a405d20c5434b9a1442f6e6cf571f57ad/ctc-0.6b-f16.gguf",
+    "sha256": "97fcefa21ae78a04d9dedd5d4776535f37e14e252e9c156758a9ace0fd56bafb"
+  },
+  {
+    "file": "ctc-0.6b-q8_0.gguf",
+    "family": "ctc-0.6b",
+    "quant": "q8_0",
+    "size_mb": 876,
+    "languages": [
+      "English (en)"
+    ],
+    "url": "https://huggingface.co/mudler/parakeet-cpp-gguf/resolve/07a08a3a405d20c5434b9a1442f6e6cf571f57ad/ctc-0.6b-q8_0.gguf",
+    "sha256": "29f9815d8f0880b0d87349bc7d277e43d49d61f1941c154d0a40fe38de045cf3"
+  },
+  {
+    "file": "ctc-0.6b-q6_k.gguf",
+    "family": "ctc-0.6b",
+    "quant": "q6_k",
+    "size_mb": 747,
+    "languages": [
+      "English (en)"
+    ],
+    "url": "https://huggingface.co/mudler/parakeet-cpp-gguf/resolve/07a08a3a405d20c5434b9a1442f6e6cf571f57ad/ctc-0.6b-q6_k.gguf",
+    "sha256": "1183ce28d1013c086063b36b7d8a38f03e19eb7d39ee981e9f5f7e4716df01ab"
+  },
+  {
+    "file": "ctc-0.6b-q5_k.gguf",
+    "family": "ctc-0.6b",
+    "quant": "q5_k",
+    "size_mb": 677,
+    "languages": [
+      "English (en)"
+    ],
+    "url": "https://huggingface.co/mudler/parakeet-cpp-gguf/resolve/07a08a3a405d20c5434b9a1442f6e6cf571f57ad/ctc-0.6b-q5_k.gguf",
+    "sha256": "4e9efeee071776bb1742e15bb79fa613df71cca9c115c89a1c9433fe149082cd"
+  },
+  {
+    "file": "ctc-0.6b-q4_k.gguf",
+    "family": "ctc-0.6b",
+    "quant": "q4_k",
+    "size_mb": 610,
+    "languages": [
+      "English (en)"
+    ],
+    "url": "https://huggingface.co/mudler/parakeet-cpp-gguf/resolve/07a08a3a405d20c5434b9a1442f6e6cf571f57ad/ctc-0.6b-q4_k.gguf",
+    "sha256": "439499ecceacae8309f6581f45dc2decb17e3d61e5112de4b4e4fece7483fc0e"
+  },
+  {
+    "file": "rnnt-0.6b-f16.gguf",
+    "family": "rnnt-0.6b",
+    "quant": "f16",
+    "size_mb": 1403,
+    "languages": [
+      "English (en)"
+    ],
+    "url": "https://huggingface.co/mudler/parakeet-cpp-gguf/resolve/07a08a3a405d20c5434b9a1442f6e6cf571f57ad/rnnt-0.6b-f16.gguf",
+    "sha256": "20308eb952a856b217dc52ae89f530fcef09119f4580b0068c1181a70442a8cf"
+  },
+  {
+    "file": "rnnt-0.6b-q8_0.gguf",
+    "family": "rnnt-0.6b",
+    "quant": "q8_0",
+    "size_mb": 904,
+    "languages": [
+      "English (en)"
+    ],
+    "url": "https://huggingface.co/mudler/parakeet-cpp-gguf/resolve/07a08a3a405d20c5434b9a1442f6e6cf571f57ad/rnnt-0.6b-q8_0.gguf",
+    "sha256": "621326f0dd063f58bee086cb87984e820e4bd9f95f8b1e356b9c552fb5c44843"
+  },
+  {
+    "file": "rnnt-0.6b-q6_k.gguf",
+    "family": "rnnt-0.6b",
+    "quant": "q6_k",
+    "size_mb": 777,
+    "languages": [
+      "English (en)"
+    ],
+    "url": "https://huggingface.co/mudler/parakeet-cpp-gguf/resolve/07a08a3a405d20c5434b9a1442f6e6cf571f57ad/rnnt-0.6b-q6_k.gguf",
+    "sha256": "418dda73f2bafac3ae2207e054f4da50dbf5c4cd7c89a22b702cba12cca40170"
+  },
+  {
+    "file": "rnnt-0.6b-q5_k.gguf",
+    "family": "rnnt-0.6b",
+    "quant": "q5_k",
+    "size_mb": 706,
+    "languages": [
+      "English (en)"
+    ],
+    "url": "https://huggingface.co/mudler/parakeet-cpp-gguf/resolve/07a08a3a405d20c5434b9a1442f6e6cf571f57ad/rnnt-0.6b-q5_k.gguf",
+    "sha256": "d7c132b0131913aa118a7989273d3d34e4309feaac42eff255a988248bad225a"
+  },
+  {
+    "file": "rnnt-0.6b-q4_k.gguf",
+    "family": "rnnt-0.6b",
+    "quant": "q4_k",
+    "size_mb": 640,
+    "languages": [
+      "English (en)"
+    ],
+    "url": "https://huggingface.co/mudler/parakeet-cpp-gguf/resolve/07a08a3a405d20c5434b9a1442f6e6cf571f57ad/rnnt-0.6b-q4_k.gguf",
+    "sha256": "b5e10f0302463cc74262509103275899a0ede3b14f5880162a9b01a72ec74748"
+  },
+  {
+    "file": "tdt-0.6b-v2-f16.gguf",
+    "family": "tdt-0.6b-v2",
+    "quant": "f16",
+    "size_mb": 1405,
+    "languages": [
+      "English (en)"
+    ],
+    "url": "https://huggingface.co/mudler/parakeet-cpp-gguf/resolve/07a08a3a405d20c5434b9a1442f6e6cf571f57ad/tdt-0.6b-v2-f16.gguf",
+    "sha256": "f8df7f5dc7b9ceb5cd0637a81194aab5d93022ace555ce81c8969c7a694b8f3d"
+  },
+  {
+    "file": "tdt-0.6b-v2-q8_0.gguf",
+    "family": "tdt-0.6b-v2",
+    "quant": "q8_0",
+    "size_mb": 904,
+    "languages": [
+      "English (en)"
+    ],
+    "url": "https://huggingface.co/mudler/parakeet-cpp-gguf/resolve/07a08a3a405d20c5434b9a1442f6e6cf571f57ad/tdt-0.6b-v2-q8_0.gguf",
+    "sha256": "2027e2e1a4dc60ccdd8558f93b15e7c0db4ef8895b4e82e889f3a6275d8119c6"
+  },
+  {
+    "file": "tdt-0.6b-v2-q6_k.gguf",
+    "family": "tdt-0.6b-v2",
+    "quant": "q6_k",
+    "size_mb": 776,
+    "languages": [
+      "English (en)"
+    ],
+    "url": "https://huggingface.co/mudler/parakeet-cpp-gguf/resolve/07a08a3a405d20c5434b9a1442f6e6cf571f57ad/tdt-0.6b-v2-q6_k.gguf",
+    "sha256": "232c382715c568cdb92f51fe8ee18e5f1acb13d8beb4dd6f0250e62da01e99d0"
+  },
+  {
+    "file": "tdt-0.6b-v2-q5_k.gguf",
+    "family": "tdt-0.6b-v2",
+    "quant": "q5_k",
+    "size_mb": 705,
+    "languages": [
+      "English (en)"
+    ],
+    "url": "https://huggingface.co/mudler/parakeet-cpp-gguf/resolve/07a08a3a405d20c5434b9a1442f6e6cf571f57ad/tdt-0.6b-v2-q5_k.gguf",
+    "sha256": "1ba06d039a2c38d2d1b6b512230ab62ecd04d8bf3be45234dd1ddc507b6393b8"
+  },
+  {
+    "file": "tdt-0.6b-v2-q4_k.gguf",
+    "family": "tdt-0.6b-v2",
+    "quant": "q4_k",
+    "size_mb": 639,
+    "languages": [
+      "English (en)"
+    ],
+    "url": "https://huggingface.co/mudler/parakeet-cpp-gguf/resolve/07a08a3a405d20c5434b9a1442f6e6cf571f57ad/tdt-0.6b-v2-q4_k.gguf",
+    "sha256": "417e8a8e994ec4bcce7010ab1e205f8b88291a4535ddd3152d24d0e19517bfc8"
+  },
+  {
+    "file": "tdt-0.6b-v3-f16.gguf",
+    "family": "tdt-0.6b-v3",
+    "quant": "f16",
+    "size_mb": 1441,
+    "languages": [
+      "Bulgarian (bg)",
+      "Croatian (hr)",
+      "Czech (cs)",
+      "Danish (da)",
+      "Dutch (nl)",
+      "English (en)",
+      "Estonian (et)",
+      "Finnish (fi)",
+      "French (fr)",
+      "German (de)",
+      "Greek (el)",
+      "Hungarian (hu)",
+      "Italian (it)",
+      "Latvian (lv)",
+      "Lithuanian (lt)",
+      "Maltese (mt)",
+      "Polish (pl)",
+      "Portuguese (pt)",
+      "Romanian (ro)",
+      "Slovak (sk)",
+      "Slovenian (sl)",
+      "Spanish (es)",
+      "Swedish (sv)",
+      "Russian (ru)",
+      "Ukrainian (uk)"
+    ],
+    "url": "https://huggingface.co/mudler/parakeet-cpp-gguf/resolve/07a08a3a405d20c5434b9a1442f6e6cf571f57ad/tdt-0.6b-v3-f16.gguf",
+    "sha256": "8ba47343e1e919895aca90e099150a01ed203ee0942d8ed31e27295efc5abb22"
+  },
+  {
+    "file": "tdt-0.6b-v3-q8_0.gguf",
+    "family": "tdt-0.6b-v3",
+    "quant": "q8_0",
+    "size_mb": 941,
+    "languages": [
+      "Bulgarian (bg)",
+      "Croatian (hr)",
+      "Czech (cs)",
+      "Danish (da)",
+      "Dutch (nl)",
+      "English (en)",
+      "Estonian (et)",
+      "Finnish (fi)",
+      "French (fr)",
+      "German (de)",
+      "Greek (el)",
+      "Hungarian (hu)",
+      "Italian (it)",
+      "Latvian (lv)",
+      "Lithuanian (lt)",
+      "Maltese (mt)",
+      "Polish (pl)",
+      "Portuguese (pt)",
+      "Romanian (ro)",
+      "Slovak (sk)",
+      "Slovenian (sl)",
+      "Spanish (es)",
+      "Swedish (sv)",
+      "Russian (ru)",
+      "Ukrainian (uk)"
+    ],
+    "url": "https://huggingface.co/mudler/parakeet-cpp-gguf/resolve/07a08a3a405d20c5434b9a1442f6e6cf571f57ad/tdt-0.6b-v3-q8_0.gguf",
+    "sha256": "4d69a4a6683f4f2d952bad794c1357ca6eb628027695b4699c5a9ad4cd07d757"
+  },
+  {
+    "file": "tdt-0.6b-v3-q6_k.gguf",
+    "family": "tdt-0.6b-v3",
+    "quant": "q6_k",
+    "size_mb": 813,
+    "languages": [
+      "Bulgarian (bg)",
+      "Croatian (hr)",
+      "Czech (cs)",
+      "Danish (da)",
+      "Dutch (nl)",
+      "English (en)",
+      "Estonian (et)",
+      "Finnish (fi)",
+      "French (fr)",
+      "German (de)",
+      "Greek (el)",
+      "Hungarian (hu)",
+      "Italian (it)",
+      "Latvian (lv)",
+      "Lithuanian (lt)",
+      "Maltese (mt)",
+      "Polish (pl)",
+      "Portuguese (pt)",
+      "Romanian (ro)",
+      "Slovak (sk)",
+      "Slovenian (sl)",
+      "Spanish (es)",
+      "Swedish (sv)",
+      "Russian (ru)",
+      "Ukrainian (uk)"
+    ],
+    "url": "https://huggingface.co/mudler/parakeet-cpp-gguf/resolve/07a08a3a405d20c5434b9a1442f6e6cf571f57ad/tdt-0.6b-v3-q6_k.gguf",
+    "sha256": "5fe7e4631e645463c1f33a597391814bbb9d518b703191e936fb7ccfd2d717aa"
+  },
+  {
+    "file": "tdt-0.6b-v3-q5_k.gguf",
+    "family": "tdt-0.6b-v3",
+    "quant": "q5_k",
+    "size_mb": 742,
+    "languages": [
+      "Bulgarian (bg)",
+      "Croatian (hr)",
+      "Czech (cs)",
+      "Danish (da)",
+      "Dutch (nl)",
+      "English (en)",
+      "Estonian (et)",
+      "Finnish (fi)",
+      "French (fr)",
+      "German (de)",
+      "Greek (el)",
+      "Hungarian (hu)",
+      "Italian (it)",
+      "Latvian (lv)",
+      "Lithuanian (lt)",
+      "Maltese (mt)",
+      "Polish (pl)",
+      "Portuguese (pt)",
+      "Romanian (ro)",
+      "Slovak (sk)",
+      "Slovenian (sl)",
+      "Spanish (es)",
+      "Swedish (sv)",
+      "Russian (ru)",
+      "Ukrainian (uk)"
+    ],
+    "url": "https://huggingface.co/mudler/parakeet-cpp-gguf/resolve/07a08a3a405d20c5434b9a1442f6e6cf571f57ad/tdt-0.6b-v3-q5_k.gguf",
+    "sha256": "5ebd1d55609b5ad9dac1c457eeb87a9904f199d6fbbb738453182d010646c2e4"
+  },
+  {
+    "file": "tdt-0.6b-v3-q4_k.gguf",
+    "family": "tdt-0.6b-v3",
+    "quant": "q4_k",
+    "size_mb": 676,
+    "languages": [
+      "Bulgarian (bg)",
+      "Croatian (hr)",
+      "Czech (cs)",
+      "Danish (da)",
+      "Dutch (nl)",
+      "English (en)",
+      "Estonian (et)",
+      "Finnish (fi)",
+      "French (fr)",
+      "German (de)",
+      "Greek (el)",
+      "Hungarian (hu)",
+      "Italian (it)",
+      "Latvian (lv)",
+      "Lithuanian (lt)",
+      "Maltese (mt)",
+      "Polish (pl)",
+      "Portuguese (pt)",
+      "Romanian (ro)",
+      "Slovak (sk)",
+      "Slovenian (sl)",
+      "Spanish (es)",
+      "Swedish (sv)",
+      "Russian (ru)",
+      "Ukrainian (uk)"
+    ],
+    "url": "https://huggingface.co/mudler/parakeet-cpp-gguf/resolve/07a08a3a405d20c5434b9a1442f6e6cf571f57ad/tdt-0.6b-v3-q4_k.gguf",
+    "sha256": "993d73feb4206dadda865ab25bd64b50c48dc4d013c3bf6126a721f28b1d5ee8"
+  },
+  {
+    "file": "ctc-1.1b-f16.gguf",
+    "family": "ctc-1.1b",
+    "quant": "f16",
+    "size_mb": 2396,
+    "languages": [
+      "English (en)"
+    ],
+    "url": "https://huggingface.co/mudler/parakeet-cpp-gguf/resolve/07a08a3a405d20c5434b9a1442f6e6cf571f57ad/ctc-1.1b-f16.gguf",
+    "sha256": "48eac4cf0975f0e31f5a8b857972524e2536363b88ec2bf7147e70bbb006e57b"
+  },
+  {
+    "file": "ctc-1.1b-q8_0.gguf",
+    "family": "ctc-1.1b",
+    "quant": "q8_0",
+    "size_mb": 1527,
+    "languages": [
+      "English (en)"
+    ],
+    "url": "https://huggingface.co/mudler/parakeet-cpp-gguf/resolve/07a08a3a405d20c5434b9a1442f6e6cf571f57ad/ctc-1.1b-q8_0.gguf",
+    "sha256": "62f9d341173a548af3d5a26aa44aacc34bd2126706f032a25b889f249b51da09"
+  },
+  {
+    "file": "ctc-1.1b-q6_k.gguf",
+    "family": "ctc-1.1b",
+    "quant": "q6_k",
+    "size_mb": 1302,
+    "languages": [
+      "English (en)"
+    ],
+    "url": "https://huggingface.co/mudler/parakeet-cpp-gguf/resolve/07a08a3a405d20c5434b9a1442f6e6cf571f57ad/ctc-1.1b-q6_k.gguf",
+    "sha256": "36e7a711383e9a3d279bc083096ca7c38779d20492609d03fa78f3039c93ced2"
+  },
+  {
+    "file": "ctc-1.1b-q5_k.gguf",
+    "family": "ctc-1.1b",
+    "quant": "q5_k",
+    "size_mb": 1179,
+    "languages": [
+      "English (en)"
+    ],
+    "url": "https://huggingface.co/mudler/parakeet-cpp-gguf/resolve/07a08a3a405d20c5434b9a1442f6e6cf571f57ad/ctc-1.1b-q5_k.gguf",
+    "sha256": "116b30d53a6bf5cc470a6c541a43c89a62cef2823ca03127f9efb1054f9c93ee"
+  },
+  {
+    "file": "ctc-1.1b-q4_k.gguf",
+    "family": "ctc-1.1b",
+    "quant": "q4_k",
+    "size_mb": 1063,
+    "languages": [
+      "English (en)"
+    ],
+    "url": "https://huggingface.co/mudler/parakeet-cpp-gguf/resolve/07a08a3a405d20c5434b9a1442f6e6cf571f57ad/ctc-1.1b-q4_k.gguf",
+    "sha256": "734138ae7262e985bcc9f9d2950542666752606448d83afcb2daa6d946d44640"
+  },
+  {
+    "file": "rnnt-1.1b-f16.gguf",
+    "family": "rnnt-1.1b",
+    "quant": "f16",
+    "size_mb": 2426,
+    "languages": [
+      "English (en)"
+    ],
+    "url": "https://huggingface.co/mudler/parakeet-cpp-gguf/resolve/07a08a3a405d20c5434b9a1442f6e6cf571f57ad/rnnt-1.1b-f16.gguf",
+    "sha256": "981b5941251b5bbbc15bd8672114040ddb697f9b8aae5b15217f445b7cd68e83"
+  },
+  {
+    "file": "rnnt-1.1b-q8_0.gguf",
+    "family": "rnnt-1.1b",
+    "quant": "q8_0",
+    "size_mb": 1555,
+    "languages": [
+      "English (en)"
+    ],
+    "url": "https://huggingface.co/mudler/parakeet-cpp-gguf/resolve/07a08a3a405d20c5434b9a1442f6e6cf571f57ad/rnnt-1.1b-q8_0.gguf",
+    "sha256": "9a8423b60c5340d4139bdb4916e091ff8b6433716ceee72c3e885105a306c5cf"
+  },
+  {
+    "file": "rnnt-1.1b-q6_k.gguf",
+    "family": "rnnt-1.1b",
+    "quant": "q6_k",
+    "size_mb": 1332,
+    "languages": [
+      "English (en)"
+    ],
+    "url": "https://huggingface.co/mudler/parakeet-cpp-gguf/resolve/07a08a3a405d20c5434b9a1442f6e6cf571f57ad/rnnt-1.1b-q6_k.gguf",
+    "sha256": "54c5b1da998408689aafd0c97aa8aaf093ae96e79b94ba683c9ec9845e7cc82a"
+  },
+  {
+    "file": "rnnt-1.1b-q5_k.gguf",
+    "family": "rnnt-1.1b",
+    "quant": "q5_k",
+    "size_mb": 1208,
+    "languages": [
+      "English (en)"
+    ],
+    "url": "https://huggingface.co/mudler/parakeet-cpp-gguf/resolve/07a08a3a405d20c5434b9a1442f6e6cf571f57ad/rnnt-1.1b-q5_k.gguf",
+    "sha256": "c74eee48cd26653cb028a76972adafb88498b592312eade592b854f0c5fb58f5"
+  },
+  {
+    "file": "rnnt-1.1b-q4_k.gguf",
+    "family": "rnnt-1.1b",
+    "quant": "q4_k",
+    "size_mb": 1092,
+    "languages": [
+      "English (en)"
+    ],
+    "url": "https://huggingface.co/mudler/parakeet-cpp-gguf/resolve/07a08a3a405d20c5434b9a1442f6e6cf571f57ad/rnnt-1.1b-q4_k.gguf",
+    "sha256": "47b19e356f4fd58f18d0832b1c1cf5b6c20818a36a05de07fc0e6e930d813926"
+  },
+  {
+    "file": "tdt-1.1b-f16.gguf",
+    "family": "tdt-1.1b",
+    "quant": "f16",
+    "size_mb": 2426,
+    "languages": [
+      "English (en)"
+    ],
+    "url": "https://huggingface.co/mudler/parakeet-cpp-gguf/resolve/07a08a3a405d20c5434b9a1442f6e6cf571f57ad/tdt-1.1b-f16.gguf",
+    "sha256": "83075a3e00c0fe43248f6b8fac24a29096e4fab28b944dbba7ff380a918b56b5"
+  },
+  {
+    "file": "tdt-1.1b-q8_0.gguf",
+    "family": "tdt-1.1b",
+    "quant": "q8_0",
+    "size_mb": 1555,
+    "languages": [
+      "English (en)"
+    ],
+    "url": "https://huggingface.co/mudler/parakeet-cpp-gguf/resolve/07a08a3a405d20c5434b9a1442f6e6cf571f57ad/tdt-1.1b-q8_0.gguf",
+    "sha256": "1f0f112a7b30771ff5a01033562118e72f1146f0659fdd5cbba4bd1ac201aade"
+  },
+  {
+    "file": "tdt-1.1b-q6_k.gguf",
+    "family": "tdt-1.1b",
+    "quant": "q6_k",
+    "size_mb": 1332,
+    "languages": [
+      "English (en)"
+    ],
+    "url": "https://huggingface.co/mudler/parakeet-cpp-gguf/resolve/07a08a3a405d20c5434b9a1442f6e6cf571f57ad/tdt-1.1b-q6_k.gguf",
+    "sha256": "4b8421b395557028ee052ddd0e3b81dbf234e10265e1d9c6b6074131f3f00e14"
+  },
+  {
+    "file": "tdt-1.1b-q5_k.gguf",
+    "family": "tdt-1.1b",
+    "quant": "q5_k",
+    "size_mb": 1208,
+    "languages": [
+      "English (en)"
+    ],
+    "url": "https://huggingface.co/mudler/parakeet-cpp-gguf/resolve/07a08a3a405d20c5434b9a1442f6e6cf571f57ad/tdt-1.1b-q5_k.gguf",
+    "sha256": "0467c265ce5b630e3905b47038b0ba89811cc1375b0b54eed90144e68da973dc"
+  },
+  {
+    "file": "tdt-1.1b-q4_k.gguf",
+    "family": "tdt-1.1b",
+    "quant": "q4_k",
+    "size_mb": 1092,
+    "languages": [
+      "English (en)"
+    ],
+    "url": "https://huggingface.co/mudler/parakeet-cpp-gguf/resolve/07a08a3a405d20c5434b9a1442f6e6cf571f57ad/tdt-1.1b-q4_k.gguf",
+    "sha256": "7b3dd99c994b9da86f70a1afddf82c5f002c9578b6330855e951c941ebf4dfff"
+  },
+  {
+    "file": "tdt_ctc-1.1b-f16.gguf",
+    "family": "tdt_ctc-1.1b",
+    "quant": "f16",
+    "size_mb": 2430,
+    "languages": [
+      "English (en)"
+    ],
+    "url": "https://huggingface.co/mudler/parakeet-cpp-gguf/resolve/07a08a3a405d20c5434b9a1442f6e6cf571f57ad/tdt_ctc-1.1b-f16.gguf",
+    "sha256": "cd53f64eefac2623a12f2f118ef50b56622dc3012f42c815c6adf0d08292f387"
+  },
+  {
+    "file": "tdt_ctc-1.1b-q8_0.gguf",
+    "family": "tdt_ctc-1.1b",
+    "quant": "q8_0",
+    "size_mb": 1559,
+    "languages": [
+      "English (en)"
+    ],
+    "url": "https://huggingface.co/mudler/parakeet-cpp-gguf/resolve/07a08a3a405d20c5434b9a1442f6e6cf571f57ad/tdt_ctc-1.1b-q8_0.gguf",
+    "sha256": "1891d7e28d8937ec5b98a27668c637a50f5fd0bdb425076c105f513428b5f7ba"
+  },
+  {
+    "file": "tdt_ctc-1.1b-q6_k.gguf",
+    "family": "tdt_ctc-1.1b",
+    "quant": "q6_k",
+    "size_mb": 1336,
+    "languages": [
+      "English (en)"
+    ],
+    "url": "https://huggingface.co/mudler/parakeet-cpp-gguf/resolve/07a08a3a405d20c5434b9a1442f6e6cf571f57ad/tdt_ctc-1.1b-q6_k.gguf",
+    "sha256": "d032dbbc252c1302ead80e0a1e0f8cbf564072f9a572b7fd63c218e27b34e67e"
+  },
+  {
+    "file": "tdt_ctc-1.1b-q5_k.gguf",
+    "family": "tdt_ctc-1.1b",
+    "quant": "q5_k",
+    "size_mb": 1212,
+    "languages": [
+      "English (en)"
+    ],
+    "url": "https://huggingface.co/mudler/parakeet-cpp-gguf/resolve/07a08a3a405d20c5434b9a1442f6e6cf571f57ad/tdt_ctc-1.1b-q5_k.gguf",
+    "sha256": "534109578c598bef8c5ba0c9f716af388ef5e2b3a960b4eb6cb1230276243df4"
+  },
+  {
+    "file": "tdt_ctc-1.1b-q4_k.gguf",
+    "family": "tdt_ctc-1.1b",
+    "quant": "q4_k",
+    "size_mb": 1096,
+    "languages": [
+      "English (en)"
+    ],
+    "url": "https://huggingface.co/mudler/parakeet-cpp-gguf/resolve/07a08a3a405d20c5434b9a1442f6e6cf571f57ad/tdt_ctc-1.1b-q4_k.gguf",
+    "sha256": "556016ff60bf585d47fe2c0fa34154c5d543a0170ce41e12daca9620793288fb"
+  },
+  {
+    "file": "lemura-arabic-asr-lite-q8_0.gguf",
+    "family": "Lemura Arabic ASR Lite",
+    "quant": "q8_0",
+    "size_mb": 159,
+    "languages": [
+      "Arabic (ar)"
+    ],
+    "url": "https://huggingface.co/yosef0H4/lemura-arabic-asr-lite-GGUF/resolve/main/lemura-arabic-asr-lite-q8_0.gguf",
+    "sha256": "b0aa3f0f316551a45bbd76d1ac7674102a3b221d5fd8c4cd6cac1c2bc4ccce86"
+  }
+]

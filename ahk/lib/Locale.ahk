@@ -1,5 +1,5 @@
 ; Generated from desktop catalogs and tray menu. Run node web/settings/tools/locales.mjs.
-; catalog-sha256: ab22bfaf5dd932ec8d6f55b4f823d7dcb899f04d3d5cd75a99a2cdfc3ac6d5dd
+; catalog-sha256: 0018430678b78b15326eebd6c8a39c268e1e022924c4095efc1d6fb12ce0d962
 UiSetLanguage(language := "auto") {
     global SmallTalkAIUiLocale
     if language = "auto"
@@ -137,6 +137,7 @@ UiText(id, args := unset) {
         "api.testPassed", "Cleanup test passed",
         "api.focusedApp", "Focused app detected",
         "api.requestOpened", "Request opened",
+        "api.modelsUnloaded", "All models unloaded",
         "error.missingBinary", "Missing {binary}. Build or package the Rust binaries beside the shell.",
         "backend.auto", "Automatic",
         "backend.native", "Native paste",
@@ -382,6 +383,7 @@ UiText(id, args := unset) {
         "api.testPassed", "نجح اختبار التنقيح",
         "api.focusedApp", "رُصد التطبيق النشط",
         "api.requestOpened", "فُتح الطلب",
+        "api.modelsUnloaded", "أُفرغت جميع النماذج",
         "error.missingBinary", "الملف {binary} مفقود. أعد تثبيت التطبيق أو بناء ملفاته.",
         "backend.auto", "تلقائي",
         "backend.native", "لصق مباشر",

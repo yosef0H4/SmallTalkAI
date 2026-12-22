@@ -29,6 +29,13 @@ pub fn library_path(runtime: &Path) -> PathBuf {
 
 // The CPU, CUDA, and Vulkan distributions use the same C ABI.
 fn gpu_backend(runtime: &Path) -> Result<Option<(&'static CStr, &'static CStr)>> {
+    if cfg!(target_os = "android") {
+        anyhow::ensure!(
+            runtime.join("libggml-vulkan.so").is_file(),
+            "gpu_unavailable: Android Vulkan backend is missing"
+        );
+        return Ok(Some((c"vulkan", c"Vulkan0")));
+    }
     let library = |linux: &str, windows: &str| {
         runtime
             .join(if cfg!(windows) { windows } else { linux })

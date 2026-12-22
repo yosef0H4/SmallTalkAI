@@ -16,6 +16,8 @@
   import type { Reasoning } from "../lib/types";
   import { t } from "../lib/i18n";
   let { section = "behavior" }: { section?: "provider" | "behavior" } = $props();
+  // A phone has no ChatGPT sign-in, no window to capture and keeps no transcripts.
+  const phone = $derived(ui.state?.platform === "android");
   let key = $state(""),
     test = $state("uh hello jason no sorry Jayson comma this is a test"),
     result = $state(""),
@@ -73,7 +75,7 @@
 </script>
 
 {#if section === "provider"}
-<Group title="ui.connection.6512ee" icon="connect" paths={["cleanup.provider"]}><Field spec={fields.provider}/></Group>
+{#if !phone}<Group title="ui.connection.6512ee" icon="connect" paths={["cleanup.provider"]}><Field spec={fields.provider}/></Group>{/if}
 <Group
   title="ui.connection.6512ee"
   icon="connect"
@@ -197,7 +199,7 @@
     />{#if result}<output>{result}</output>{/if}
   </div>
 </Group>
-<Group title="ui.screen_context.2ca2ca" icon="screen" paths={["cleanup.screenshot"]}>
+{#if !phone}<Group title="ui.screen_context.2ca2ca" icon="screen" paths={["cleanup.screenshot"]}>
   {#each ["screenshot", "scope", "imageSize", "quality"] as key}<Field
       spec={{ ...fields[key], disabled: !ui.config?.cleanup.enabled }}
     />{/each}
@@ -245,6 +247,6 @@
         onclick={() => navigator.clipboard.writeText(entry.cleaned)}
       />
     </article>{:else}<p class="empty">{t("ui.no_cleaned_dictation_yet.2380b4")}</p>{/each}
-</Group>
+</Group>{/if}
 
 {/if}

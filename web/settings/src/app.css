@@ -117,6 +117,16 @@ textarea {
 button {
   cursor: pointer;
 }
+/* Low priority, so buttons with their own layout keep it. */
+:where(button:has(> svg)) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+:where(button > svg) {
+  flex: none;
+}
 button:disabled,
 input:disabled,
 select:disabled,

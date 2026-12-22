@@ -236,22 +236,6 @@ impl OverlayContent {
     }
 }
 
-/// Keep the most recent words visible without growing the overlay with the recording.
-pub(super) fn recording_excerpt(text: &str) -> String {
-    const MAX_CHARACTERS: usize = 140;
-    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    let Some((index, previous)) = text.char_indices().rev().nth(MAX_CHARACTERS) else {
-        return text;
-    };
-    let tail = &text[index + previous.len_utf8()..];
-    let words = if previous == ' ' {
-        tail
-    } else {
-        tail.split_once(' ').map_or(tail, |(_, words)| words)
-    };
-    format!("…{words}")
-}
-
 pub type VisualizerLevels = [f32; BAR_COUNT];
 
 pub fn empty_visualizer_levels() -> VisualizerLevels {
@@ -466,7 +450,10 @@ mod tests {
         let levels = empty_visualizer_levels();
         content.apply(OverlayCommand::StartRecording(Default::default()), now);
         content.apply(
-            OverlayCommand::RecordingTranscript(1, recording_excerpt("first\nمرحبا")),
+            OverlayCommand::RecordingTranscript(
+                1,
+                crate::infer::chunks::recording_excerpt("first\nمرحبا"),
+            ),
             now,
         );
         let visible = content.text(&levels, false);
@@ -474,7 +461,7 @@ mod tests {
         assert!(visible.ends_with("\nChunk 1 · \u{2068}first مرحبا\u{2069}"));
         let next = format!("{}last words", "earlier words ".repeat(20));
         content.apply(
-            OverlayCommand::RecordingTranscript(2, recording_excerpt(&next)),
+            OverlayCommand::RecordingTranscript(2, crate::infer::chunks::recording_excerpt(&next)),
             now,
         );
         let visible = content.text(&levels, false);

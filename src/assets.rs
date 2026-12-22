@@ -34,6 +34,10 @@ pub struct Asset {
 
 pub const NVIDIA_RUNTIME: &str = "nvidia-runtime";
 
+pub(crate) fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
 pub fn catalog() -> Vec<Asset> {
     let mut assets: Vec<Asset> =
         serde_json::from_str(include_str!("../assets/catalog/downloads.json"))
@@ -608,7 +612,7 @@ impl Job {
             output.sync_all()?;
             self.state.lock().expect("asset progress").phase = "verifying".into();
             anyhow::ensure!(
-                count == asset.bytes && format!("{:x}", hash.finalize()) == asset.sha256,
+                count == asset.bytes && hex(&hash.finalize()) == asset.sha256,
                 "Download checksum mismatch"
             );
             self.check_cancelled()?;
@@ -945,7 +949,7 @@ mod delivery_tests {
         asset.filename = "payload".into();
         asset.required = vec!["payload".into()];
         asset.bytes = bytes.len() as u64;
-        asset.sha256 = format!("{:x}", Sha256::digest(&bytes));
+        asset.sha256 = hex(&Sha256::digest(&bytes));
         asset.url = url;
         let thread = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
@@ -1012,7 +1016,7 @@ mod delivery_tests {
         asset.dependencies.clear();
         asset.components.clear();
         asset.bytes = 7;
-        asset.sha256 = format!("{:x}", Sha256::digest(b"fixture"));
+        asset.sha256 = hex(&Sha256::digest(b"fixture"));
         let (hit_tx, hit_rx) = std::sync::mpsc::channel();
         let (release_tx, release_rx) = std::sync::mpsc::channel();
         let server = std::thread::spawn(move || {

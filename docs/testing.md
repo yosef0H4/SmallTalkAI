@@ -28,7 +28,7 @@ binaries are allowed only in isolated tests. During targeted
 development, run `cd web/settings && npm ci && npm run build`. The build writes
 `dist/index.html`, `dist/app.js`, `dist/styles.css`, and a deterministic
 `dist/manifest.json`. `python scripts/verify-settings-frontend.py` checks source
-and output hashes plus the 100 KiB gzipped JS/CSS and 390 KiB total asset budgets.
+and output hashes plus the 116 KiB gzipped JS/CSS and 460 KiB total asset budgets.
 The Rust build script independently rejects missing or stale frontend output.
 
 On Linux, also run `python scripts/test-linux-static.py`. Run the browser model
@@ -54,6 +54,7 @@ python tools\ipc-poc\test_poc.py
 node scripts\test-settings-model-selection.cjs
 node scripts\test-settings-overhaul.cjs
 node scripts\test-settings-contracts.cjs
+node scripts\test-settings-reader.cjs
 scripts\test-ahk-full.cmd
 ```
 
@@ -681,3 +682,7 @@ explicit closes and zero live sessions. The unchanged installed binary provides
 a differential baseline via `SMALLTALKAI_TEST_READERD=/usr/lib/smalltalkai/smalltalkai-reader`.
 Run the existing `scripts/test-portal-input-e2e.py` private KWin pass to check
 normal Unicode input, cancellation, macros, pointer use and clipboard recovery.
+
+`node scripts/test-settings-reader.cjs` checks the "Text, images and audio" box on the General
+page: opening text, pictures and recordings, recording into the box, reading, and saving or
+copying the result. It uses the isolated fixture and loads no model.

@@ -3,8 +3,8 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use clap::Parser;
 use image::ImageReader;
 use oar_ocr::core::config::{OrtExecutionProvider, OrtSessionConfig};
-use oar_ocr::domain::tasks::text_detection::TextDetectionConfig;
 use oar_ocr::oarocr::{OAROCRBuilder, OAROCR};
+use oar_ocr::predictors::TextDetectionConfig;
 use ort::ep::ExecutionProvider;
 use reader_core::config::data_dir;
 use reader_core::wire::{read_json_frame, write_json_frame, WorkerEvent, WorkerRequest};
@@ -27,7 +27,7 @@ impl LocalPipeline {
         match self {
             Self::Arabic(pipeline) => pipeline.predict(image.to_rgb8()),
             Self::Standard(pipeline) => Ok(pipeline
-                .predict(vec![image.to_rgb8()])
+                .predict([image.to_rgb8()].as_slice())
                 .map_err(|error| anyhow::anyhow!("PaddleOCR inference failed: {error}"))?
                 .iter()
                 .flat_map(|result| result.all_text().into_iter().map(str::to_owned))
@@ -138,15 +138,11 @@ fn load_ocr(args: &Args) -> Result<OcrEngine> {
         .webgpu
         .configure(environment, &args.device)
         .context("gpu_unavailable: Dawn OCR could not initialize")?;
-    environment.commit();
-    #[cfg(target_os = "linux")]
-    if use_webgpu {
-        webgpu::retain_environment_until_exit()?;
-    }
+    webgpu::install_environment(environment)?;
     let use_cuda = args.device == "gpu" && !use_webgpu;
     if use_cuda {
         anyhow::ensure!(
-            ort::ep::CUDA::default().is_available().unwrap_or(false),
+            ort::ep::CUDA::is_available().unwrap_or(false),
             "CUDA execution provider is unavailable in the selected ONNX Runtime"
         );
     }
@@ -578,6 +574,33 @@ mod remote_fallback_tests {
     }
 }
 
+/// Trusts the phone's own certificates. The default verifier asks Android through
+/// Java, which this process does not have.
+fn system_roots(builder: reqwest::blocking::ClientBuilder) -> reqwest::blocking::ClientBuilder {
+    #[cfg(target_os = "android")]
+    {
+        let folders = [
+            "/apex/com.android.conscrypt/cacerts",
+            "/system/etc/security/cacerts",
+        ];
+        let certificates: Vec<_> = folders
+            .iter()
+            .filter_map(|folder| std::fs::read_dir(folder).ok())
+            .map(|files| {
+                files
+                    .flatten()
+                    .filter_map(|file| std::fs::read(file.path()).ok())
+                    .filter_map(|pem| reqwest::Certificate::from_pem(&pem).ok())
+                    .collect::<Vec<_>>()
+            })
+            .find(|certificates| !certificates.is_empty())
+            .unwrap_or_default();
+        builder.tls_certs_only(certificates)
+    }
+    #[cfg(not(target_os = "android"))]
+    builder
+}
+
 fn main() -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(EnvFilter::from_default_env())
@@ -592,7 +615,7 @@ fn main() -> Result<()> {
         return webgpu::probe(runtime);
     }
     let budgets = request_budgets(&args);
-    let client = reqwest::blocking::Client::builder()
+    let client = system_roots(reqwest::blocking::Client::builder())
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(budgets.connect)
         .build()?;

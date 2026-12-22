@@ -1868,7 +1868,7 @@ impl WorkerSupervisor {
                     generation,
                     sentence: unit.sentence_index as u32,
                     unit: unit.unit_index as u32,
-                    text: prepare_speech_text(
+                    text: reader_core::launch::prepare_speech_text(
                         config,
                         &unit.text,
                         unit.starts_in_code ^ starts_in_code,
@@ -2038,7 +2038,11 @@ impl WorkerSupervisor {
             }
             {
                 let worker = guard.as_mut().unwrap();
-                let prepared_text = prepare_speech_text(config, &unit.text, unit.starts_in_code);
+                let prepared_text = reader_core::launch::prepare_speech_text(
+                    config,
+                    &unit.text,
+                    unit.starts_in_code,
+                );
                 worker.write_request(&WorkerRequest::Synthesize {
                     job_id: session.job_id.clone(),
                     generation: session.generation,
@@ -2319,24 +2323,6 @@ fn release_paused_worker(inner: Arc<AppInner>, incarnation: String, generation: 
     tracing::warn!("paused speech worker did not release after targeted termination");
 }
 
-fn configure_worker_requests(command: &mut Command, config: &AppConfig, fallback: bool) {
-    command.arg("--fallback-to-local").arg(fallback.to_string());
-    let budgets = config.request_budgets;
-    for (name, duration) in [
-        ("connect", budgets.connect),
-        ("queue", budgets.queue),
-        ("cold-model-load", budgets.cold_model_load),
-        ("warm-model-load", budgets.warm_model_load),
-        ("warm-inference", budgets.warm_inference),
-        ("stream-inactivity", budgets.stream_inactivity),
-        ("total", budgets.total),
-    ] {
-        command
-            .arg(format!("--request-{name}-timeout-secs"))
-            .arg(duration.as_secs().to_string());
-    }
-}
-
 fn spawn_tts(
     config: &AppConfig,
     retiring: Arc<AtomicBool>,
@@ -2345,59 +2331,13 @@ fn spawn_tts(
 ) -> Result<(WorkerHandle, ChildKill)> {
     let executable = sibling("smalltalkai-tts")?;
     let mut command = Command::new(executable);
-    configure_worker_requests(&mut command, config, config.speech.fallback_to_local);
+    command.args(reader_core::launch::speech_args(config));
     if config.speech.selection.single.runtime.as_deref() == Some("sherpa-webgpu") {
         configure_webgpu_worker(&mut command, &config.speech.selection.single);
     }
-    command.args([
-        "--fallback-provider",
-        if config.speech.selection.single.model.as_deref() == Some("supertonic3")
-            || config
-                .speech
-                .model_dir
-                .file_name()
-                .is_some_and(|name| name == "supertonic3")
-        {
-            "local_supertonic"
-        } else {
-            "local_kokoro"
-        },
-    ]);
-    command
-        .arg("--model-dir")
-        .arg(&config.speech.model_dir)
-        .arg("--runtime-dir")
-        .arg(&config.speech.runtime_dir)
-        .arg("--device")
-        .arg(device_name(config.speech.device))
-        .arg("--language")
-        .arg(&config.speech.language);
-    if matches!(
-        config.speech.provider,
-        reader_core::SpeechProvider::LocalSupertonic
-    ) {
-        command.args(["--provider", "local_supertonic"]);
-    }
-    if let reader_core::SpeechProvider::OpenAiCompatible {
-        base_url,
-        model,
-        voice,
-        format,
-        instructions,
-    } = &config.speech.provider
+    if let reader_core::SpeechProvider::OpenAiCompatible { instructions, .. } =
+        &config.speech.provider
     {
-        command.args([
-            "--provider",
-            "openai_compatible",
-            "--base-url",
-            base_url,
-            "--model",
-            model,
-            "--remote-voice",
-            voice,
-            "--format",
-            format,
-        ]);
         command.env(reader_core::provider_prompts::SPEECH_ENV, instructions);
         command.env(
             "SMALLTALKAI_SPEECH_API_KEY",
@@ -2410,9 +2350,6 @@ fn spawn_tts(
             }
             .unwrap_or_default(),
         );
-    }
-    if let Some(library) = &config.speech.worker_library {
-        command.arg("--library").arg(library);
     }
     reader_core::native_paths::configure_worker_libraries(
         &mut command,
@@ -2435,7 +2372,7 @@ fn spawn_tts(
         fingerprint: fingerprint(config),
         keep_warm_seconds: config.playback.keep_warm_seconds,
         last_used: Instant::now(),
-        device: device_name(config.speech.device).into(),
+        device: reader_core::launch::speech_device(config.speech.device).into(),
         incarnation: incarnation.clone(),
         retiring,
         model_lifecycle,
@@ -2670,14 +2607,6 @@ fn configure_webgpu_worker(command: &mut Command, binding: &reader_core::routing
     }
 }
 
-fn device_name(device: DevicePreference) -> &'static str {
-    match device {
-        DevicePreference::Auto => "auto",
-        DevicePreference::Cpu => "cpu",
-        DevicePreference::Cuda => "cuda",
-    }
-}
-
 fn allows_automatic_cpu_retry(config: &AppConfig) -> bool {
     // The resolved WebGPU route uses Auto for the worker's device argument.
     // Respect the explicit GPU choice retained in its binding.
@@ -2702,7 +2631,7 @@ fn fingerprint(config: &AppConfig) -> String {
         "{}|{}|{}|{}|{:?}|{}|{:?}",
         config.speech.model_dir.display(),
         config.speech.runtime_dir.display(),
-        device_name(config.speech.device),
+        reader_core::launch::speech_device(config.speech.device),
         if matches!(config.speech.provider, SpeechProvider::LocalSupertonic) {
             "multilingual"
         } else {
@@ -2711,30 +2640,6 @@ fn fingerprint(config: &AppConfig) -> String {
         config.speech.provider,
         credentials,
         config.speech.selection.single.webgpu_adapter_index()
-    )
-}
-
-fn prepare_speech_text(config: &AppConfig, text: &str, starts_in_code: bool) -> String {
-    let model = if matches!(config.speech.provider, SpeechProvider::LocalKokoro) {
-        config
-            .speech
-            .selection
-            .single
-            .model
-            .as_deref()
-            .unwrap_or("")
-    } else if matches!(config.speech.provider, SpeechProvider::LocalSupertonic) {
-        "supertonic3"
-    } else {
-        ""
-    };
-    let spoken = reader_core::text_prep::exclude_words(text, &config.speech.excluded_words);
-    reader_core::text_prep::normalize_with_context(
-        &spoken,
-        model,
-        &config.speech.language,
-        &config.speech.selection.single,
-        starts_in_code,
     )
 }
 
@@ -3867,9 +3772,13 @@ impl App {
                     break;
                 }
             };
-            if prepare_speech_text(&unit_config, &unit.text, unit.starts_in_code)
-                .trim()
-                .is_empty()
+            if reader_core::launch::prepare_speech_text(
+                &unit_config,
+                &unit.text,
+                unit.starts_in_code,
+            )
+            .trim()
+            .is_empty()
             {
                 continue;
             }
@@ -4935,7 +4844,7 @@ impl App {
                             anyhow::ensure!(
                                 plan_speech(&text, route.speech.processing_mode)?
                                     .iter()
-                                    .any(|unit| !prepare_speech_text(
+                                    .any(|unit| !reader_core::launch::prepare_speech_text(
                                         &route,
                                         &unit.text,
                                         unit.starts_in_code
@@ -5130,7 +5039,7 @@ impl App {
             current,
             || {
                 let route = media_routing::unit_route(page_route, &unit.text)?;
-                if prepare_speech_text(&route, &unit.text, unit.starts_in_code)
+                if reader_core::launch::prepare_speech_text(&route, &unit.text, unit.starts_in_code)
                     .trim()
                     .is_empty()
                 {
@@ -6710,11 +6619,7 @@ fn with_ocr_worker<T>(
         reader_core::OcrProvider::LocalPaddle => "local_paddle",
         _ => "openai_compatible",
     };
-    let device = match config.ocr.device {
-        DevicePreference::Cuda => "gpu",
-        DevicePreference::Cpu => "cpu",
-        DevicePreference::Auto => "auto",
-    };
+    let device = reader_core::launch::ocr_device(config.ocr.device);
     let fingerprint = format!(
         "{}|{}|{}|{}|{}|{:?}|{max_image_pixels}|{:?}",
         serde_json::to_string(&config.ocr.provider)?,
@@ -6750,38 +6655,13 @@ fn with_ocr_worker<T>(
             );
         }
         let mut command = Command::new(sibling("smalltalkai-ocr")?);
-        configure_worker_requests(&mut command, config, config.ocr.fallback_to_local);
-        command
-            .args(["--provider", provider, "--model-dir"])
-            .arg(&config.ocr.model_dir)
-            .arg("--runtime-dir")
-            .arg(&config.ocr.runtime_dir)
-            .args(["--device", device, "--max-image-pixels"])
-            .arg(max_image_pixels.to_string());
+        command.args(reader_core::launch::ocr_args(config, max_image_pixels));
         if device != "cpu"
             && config.ocr.selection.single.runtime.as_deref() == Some("paddle-webgpu")
         {
             configure_webgpu_worker(&mut command, &config.ocr.selection.single);
         }
-        if let reader_core::OcrProvider::OpenAiCompatible {
-            base_url,
-            model,
-            api,
-            prompt,
-        } = &config.ocr.provider
-        {
-            command.args([
-                "--base-url",
-                base_url,
-                "--model",
-                model,
-                "--api",
-                if *api == reader_core::config::OcrApi::Responses {
-                    "responses"
-                } else {
-                    "chat_completions"
-                },
-            ]);
+        if let reader_core::OcrProvider::OpenAiCompatible { prompt, .. } = &config.ocr.provider {
             command.env(reader_core::provider_prompts::OCR_ENV, prompt);
             command.env(
                 "SMALLTALKAI_OCR_API_KEY",
@@ -6789,9 +6669,6 @@ fn with_ocr_worker<T>(
             );
         } else {
             command.env_remove("SMALLTALKAI_OCR_API_KEY");
-        }
-        if let Some(library) = &config.ocr.worker_library {
-            command.arg("--library").arg(library);
         }
         reader_core::native_paths::configure_worker_libraries(
             &mut command,
@@ -6935,7 +6812,7 @@ fn prepare_ocr(
             write_json_frame(
                 &mut worker.input,
                 &WorkerRequest::Prepare {
-                    device: device_name(config.ocr.device).into(),
+                    device: reader_core::launch::speech_device(config.ocr.device).into(),
                 },
             )?;
             loop {
@@ -7138,7 +7015,7 @@ fn synthesize_media_units(
     for unit in plan_speech(text, route.speech.processing_mode)? {
         anyhow::ensure!((options.current)(), "speech rendering was cancelled");
         route = media_routing::unit_route(&route, &unit.text)?;
-        if prepare_speech_text(&route, &unit.text, unit.starts_in_code)
+        if reader_core::launch::prepare_speech_text(&route, &unit.text, unit.starts_in_code)
             .trim()
             .is_empty()
         {
@@ -11665,11 +11542,11 @@ mod server_model_tests {
         config.speech.excluded_words = vec!["marker".into()];
         let original = "Read MARKER this.".to_owned();
         assert_eq!(
-            super::prepare_speech_text(&config, &original, false),
+            reader_core::launch::prepare_speech_text(&config, &original, false),
             "Read  this."
         );
         assert_eq!(original, "Read MARKER this.");
-        assert!(super::prepare_speech_text(&config, "marker", false).is_empty());
+        assert!(reader_core::launch::prepare_speech_text(&config, "marker", false).is_empty());
     }
 
     #[test]
@@ -11677,7 +11554,7 @@ mod server_model_tests {
         let mut config = super::AppConfig::default();
         config.speech.selection.single.model = Some("kokoro".into());
         config.speech.selection.single.lowercase = true;
-        let text = super::prepare_speech_text(&config, "NASA 42!", false);
+        let text = reader_core::launch::prepare_speech_text(&config, "NASA 42!", false);
         let request = reader_core::wire::WorkerRequest::Synthesize {
             job_id: "job".into(),
             generation: 1,
@@ -11693,12 +11570,12 @@ mod server_model_tests {
         assert_eq!(serde_json::to_value(request).unwrap()["text"], "nasa 42!");
         config.speech.provider = reader_core::SpeechProvider::LocalSupertonic;
         assert_eq!(
-            super::prepare_speech_text(&config, "NASA 42!", false),
+            reader_core::launch::prepare_speech_text(&config, "NASA 42!", false),
             "NASA 42!"
         );
         config.speech.language = "ar".into();
         config.speech.selection.single.model = Some("supertonic3".into());
-        let text = super::prepare_speech_text(&config, "٥$ ۱۲۳", false);
+        let text = reader_core::launch::prepare_speech_text(&config, "٥$ ۱۲۳", false);
         let request = reader_core::wire::WorkerRequest::Synthesize {
             job_id: "job".into(),
             generation: 1,

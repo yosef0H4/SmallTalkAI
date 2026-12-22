@@ -5,6 +5,7 @@ pub mod config;
 pub mod cuda;
 pub mod generation;
 pub mod language;
+pub mod launch;
 pub mod local_ipc;
 pub mod native_paths;
 pub mod paddle;

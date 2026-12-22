@@ -295,6 +295,7 @@ const pageFor = (path: string): Page =>
  path.startsWith("audio.") || path.startsWith("output.") ? "audio" :
  path.startsWith("general.") ? "general" : "cleanup";
 export const searchEntries: {path: string; label: string; page: Page; help?: string; aliases?: string}[] = [
+ {path:"converter",label:"reader.title",page:"general" as Page,aliases:"reader text image audio file record transcribe OCR read aloud تسجيل صورة صوت نص قراءة"},
  {path:"tts.voice",label:"reading.voice",page:"models" as Page,aliases:"voice accent speaker language صوت نبرة لغة"},
  {path:"tts.steps",label:"module.steps",page:"models" as Page,aliases:"Supertonic quality synthesis جودة"},
  {path:"read_along.delay_ms",label:"reading.read_along_delay",page:"reading" as Page,aliases:"read along page advance space screenshot delay قراءة متتابعة صفحة"},

@@ -8,26 +8,26 @@ build = "build.rs"
 autobins = false
 
 [dependencies]
-hound = "3.5"
 tokio = { version = "1", features = ["rt", "time", "macros"] }
+crossbeam-channel = "0.5"
+rand = "0.10"
+hound = "3.5"
 reader-core = { path = "reader/crates/reader-core", features = ["desktop-audio"] }
 flate2 = "1"
 bzip2 = "0.6"
 tar = "0.4"
-zip = { version = "9.0.5", default-features = false, features = ["deflate"] }
+zip = { version = "9.10.0", default-features = false, features = ["deflate"] }
 anyhow = "1"
-base64 = "0.22"
-clap = { version = "4.5", features = ["derive"] }
-crossbeam-channel = "0.5"
-dirs = "6"
+base64 = "0.23"
+clap = { version = "4.6", features = ["derive"] }
+dirs = "7"
 dotenvy = "0.15"
 isolang = { version = "2.4", features = ["english_names"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
-rand = "0.9"
 uuid = { version = "1", features = ["v4"] }
-reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
-sha2 = "0.10"
-ctrlc = { version = "3.4", features = ["termination"] }
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "json", "rustls", "form"] }
+sha2 = "0.11"
+ctrlc = { version = "3.5", features = ["termination"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tracing = "0.1"
@@ -39,21 +39,21 @@ url = "2"
 [build-dependencies]
 embed-resource = "3"
 serde_json = "1"
-sha2 = "0.10"
+sha2 = "0.11"
 
 [target.'cfg(any(windows, target_os = "linux"))'.dependencies]
 ash = { version = "0.38", default-features = false, features = ["loaded", "std"] }
 
 [target.'cfg(windows)'.dependencies]
 cpal = "0.18.2"
-libloading = "0.8"
-windows = { version = "0.62", features = [
+libloading = "0.9"
+windows = { version = "0.101", features = [
   "Win32_Foundation",
   "Win32_Media_Audio",
   "Win32_System_Com",
 ] }
-windows-core = "0.62"
-windows-sys = { version = "0.60", features = [
+windows-core = "0.101"
+windows-sys = { version = "0.101", features = [
   "Win32_Foundation",
   "Win32_Globalization",
   "Win32_Graphics_Gdi",
@@ -72,21 +72,21 @@ windows-sys = { version = "0.60", features = [
 
 [target.'cfg(target_os = "linux")'.dependencies]
 roxmltree = "0.21"
-ashpd = { version = "0.13", default-features = false, features = ["global_shortcuts", "screenshot", "settings", "async-io"] }
+ashpd = { version = "0.14", default-features = false, features = ["global_shortcuts", "screenshot", "settings", "async-io"] }
 async-io = "2"
 futures-lite = "2"
 futures-util = "0.3"
-cairo-rs = { version = "0.21", features = ["png"] }
+cairo-rs = { version = "0.22", features = ["png"] }
 cpal = { version = "0.18.2", features = ["pipewire", "pulseaudio"] }
-libloading = "0.8"
+libloading = "0.9"
 libc = "0.2"
-ksni = { version = "0.3.6", default-features = false, features = ["async-io", "blocking"] }
-pango = { version = "0.21", features = ["v1_44"] }
-pangocairo = "0.21"
-smithay-client-toolkit = { version = "0.20", default-features = false, features = ["calloop"] }
+ksni = { version = "0.3.9", default-features = false, features = ["async-io", "blocking"] }
+pango = { version = "0.22", features = ["v1_44"] }
+pangocairo = "0.22"
+smithay-client-toolkit = { version = "0.21", default-features = false, features = ["calloop"] }
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging"] }
-x11rb = { version = "0.13", features = ["xkb"] }
+x11rb = { version = "0.14", features = ["xkb"] }
 
 [[bin]]
 name = "smalltalkai-capture"
@@ -132,19 +132,15 @@ license = "GPL-2.0-only"
 
 [workspace.dependencies]
 anyhow = "1"
-clap = { version = "4.5", features = ["derive"] }
-crossbeam-channel = "0.5"
-dirs = "6"
-libloading = "0.8"
-rand = "0.9"
-reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls", "stream"] }
+clap = { version = "4.6", features = ["derive"] }
+dirs = "7"
+libloading = "0.9"
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "json", "rustls", "form", "stream"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-sha2 = "0.10"
-thiserror = "2"
+sha2 = "0.11"
 url = "2"
 tiny_http = "0.12"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "sync", "signal"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
 uuid = { version = "1", features = ["v4", "serde"] }

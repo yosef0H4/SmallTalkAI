@@ -52,6 +52,7 @@
       if (result) outputDevices = result.devices;
   }
   onMount(() => {
+    if (ui.state?.platform === "android") return void loadReading();
     void refreshDevices();
     void refresh().catch(error=>notice(t("reading.failed"),"error",String(error)));
     const timer=setInterval(()=>{void api<{status: Record<string,unknown>|null}>("/api/reader-status").then(value=>status=value.status).catch(()=>{});},1500);
@@ -61,6 +62,8 @@
 
 {#if reading.config}
 
+  <!-- Android chooses the speaker itself, and has its own reading controls and screen reader. -->
+  {#if ui.state?.platform !== "android"}
   <Group title="reading.controls" icon="audio">
     <textarea rows="3" dir="auto" bind:value={text} aria-label={t("reading.text")} placeholder={t("reading.text")}></textarea>
     <div class="reading-actions">
@@ -99,6 +102,7 @@
     </div>
   </Group>
   <SelectionCopy />
+  {/if}
   <ReadingBehavior />
 
 {/if}

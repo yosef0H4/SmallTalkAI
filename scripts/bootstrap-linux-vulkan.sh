@@ -7,7 +7,7 @@ models="$root/external/parakeet-runtime/models"
 temporary="$(mktemp -d)"
 trap 'rm -rf -- "$temporary"' EXIT
 
-curl -fL 'https://github.com/mudler/parakeet.cpp/releases/download/v0.5.0/parakeet-v0.5.0-lib-linux-vulkan-x64.tar.gz' -o "$temporary/runtime.tar.gz"
+curl -fL 'https://github.com/mudler/parakeet.cpp/releases/download/v0.6.1/parakeet-v0.6.1-lib-linux-vulkan-x64.tar.gz' -o "$temporary/runtime.tar.gz"
 echo 'a8e7a5af6ef82088a71b0e34708c31bf6ab9f69624bcd2cff2ad7e8c11e7e494  '"$temporary/runtime.tar.gz" | sha256sum -c -
 tar -xzf "$temporary/runtime.tar.gz" -C "$temporary"
 library="$(find "$temporary" -type f -name libparakeet.so -print -quit)"

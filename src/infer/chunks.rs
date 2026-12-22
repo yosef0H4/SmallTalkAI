@@ -59,6 +59,22 @@ pub fn append_chunk_text(transcript: &mut String, text: &str) {
     }
 }
 
+/// Keep the most recent words visible without growing the overlay with the recording.
+pub fn recording_excerpt(text: &str) -> String {
+    const MAX_CHARACTERS: usize = 140;
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let Some((index, previous)) = text.char_indices().rev().nth(MAX_CHARACTERS) else {
+        return text;
+    };
+    let tail = &text[index + previous.len_utf8()..];
+    let words = if previous == ' ' {
+        tail
+    } else {
+        tail.split_once(' ').map_or(tail, |(_, words)| words)
+    };
+    format!("…{words}")
+}
+
 /// Transcribe bounded chunks in one worker and publish only the complete result.
 pub fn transcribe_pcm_chunks(
     samples: &[i16],

@@ -80,18 +80,11 @@ pub fn probe(runtime: &Path) -> Result<()> {
     Ok(())
 }
 
-#[cfg(target_os = "linux")]
-pub fn retain_environment_until_exit() -> Result<()> {
-    use ort::environment::Environment;
-    use std::sync::{Arc, OnceLock};
-
-    // ort's finalizer can release the Dawn environment after the Vulkan driver
-    // has shut down. Keep one reference for the lifetime of this OCR worker.
-    // Model sessions still drop normally, and process exit releases the device.
-    static ENVIRONMENT: OnceLock<Arc<Environment>> = OnceLock::new();
-    if ENVIRONMENT.get().is_none() {
-        let _ = ENVIRONMENT.set(Environment::current()?);
-    }
+/// Every OCR session uses this environment. OAR keeps it in a static, so it is
+/// never dropped: on Linux, releasing Dawn at exit after the Vulkan driver has
+/// shut down would crash. Process exit reclaims everything.
+pub fn install_environment(builder: EnvironmentBuilder) -> Result<()> {
+    oar_ocr::core::inference::set_ort_environment(builder.build()?)?;
     Ok(())
 }
 

@@ -12,10 +12,10 @@ import tarfile
 import tempfile
 import urllib.request
 
-REVISION = "41d4d61f14b9c1dd0b2ccda1e9b85dd415fd0496"
-TREE = "swh:1:dir:b4e80771381c5cc9bf36853527686c12ad531f82"
-ARCHIVE_HASH = "676f0a7280ceb66994f7ee6666f5d226df2e4929a1e41215bef9824c0d96029d"
-ARCHIVE_URL = f"https://archive.softwareheritage.org/api/1/vault/flat/{TREE}/raw/"
+# ONNX Runtime v1.32.0.
+REVISION = "fab30a46491a40f5e4c968b80e8a59acbbb91b53"
+ARCHIVE_HASH = "b5e568e990dd07f9f8a48277baeded007db338156d0f2c6fc1e75de4340b0a68"
+ARCHIVE_URL = f"https://github.com/microsoft/onnxruntime/archive/{REVISION}.tar.gz"
 ADAPTER_QUERY = "SmallTalkAIWebGpuVisitAdaptersV1"
 PATCH = Path(__file__).resolve().with_name("onnxruntime-webgpu-adapters.patch")
 
@@ -44,12 +44,16 @@ def prepare_source(work, patch_id):
         with tarfile.open(archive) as contents:
             for member in contents:
                 parent, _, name = member.name.partition("/")
-                if parent != TREE:
+                if parent != f"onnxruntime-{REVISION}":
                     raise RuntimeError(f"Unexpected ONNX Runtime archive entry: {member.name}")
                 if name:
-                    # Strip Software Heritage's colon-containing directory name on Windows.
+                    # Drop the archive's top folder to keep Windows paths short.
                     contents.extract(member.replace(name=name), staging, filter="data")
-        subprocess.run(["git", "apply", str(PATCH)], cwd=staging, check=True)
+        # Inside another Git work tree, git apply skips every file and still succeeds.
+        subprocess.run(["git", "apply", str(PATCH)], cwd=staging, check=True,
+                       env={**os.environ, "GIT_CEILING_DIRECTORIES": str(staging.resolve().parent)})
+        if ADAPTER_QUERY not in (staging / "onnxruntime/core/providers/webgpu/symbols.txt").read_text(encoding="utf-8"):
+            raise RuntimeError("The WebGPU adapter patch was not applied")
         staging.rename(source)
     return source
 

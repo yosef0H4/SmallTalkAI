@@ -1,10 +1,11 @@
+diff --git a/include/onnxruntime/core/session/onnxruntime_c_api.h b/include/onnxruntime/core/session/onnxruntime_c_api.h
+index dd778fd..adffa68 100644
 --- a/include/onnxruntime/core/session/onnxruntime_c_api.h
 +++ b/include/onnxruntime/core/session/onnxruntime_c_api.h
-@@ -1015,6 +1015,17 @@
-  * Call this to get the a pointer to an ::OrtApiBase
+@@ -1024,6 +1024,17 @@ typedef struct OrtApiBase OrtApiBase;
   */
  ORT_EXPORT const OrtApiBase* ORT_API_CALL OrtGetApiBase(void) NO_EXCEPTION;
-+
+ 
 +// Native Dawn adapters in the built-in WebGPU provider's default order.
 +// Kind 1 is discrete, 2 is integrated, and 0 is unspecified. CPU adapters
 +// are omitted. Index values retain their positions in the provider's list.
@@ -15,19 +16,53 @@
 +                                                             size_t name_len);
 +ORT_EXPORT int ORT_API_CALL SmallTalkAIWebGpuVisitAdaptersV1(SmallTalkAIWebGpuAdapterVisitorV1 visitor,
 +                                                            void* user_data) NO_EXCEPTION;
- 
++
  /** \brief Thread work loop function
   *
+  * Onnxruntime will provide the working loop on custom thread creation
+diff --git a/onnxruntime/core/optimizer/matmul_nbits_fusion.cc b/onnxruntime/core/optimizer/matmul_nbits_fusion.cc
+index 4a53c83..011cf1d 100644
+--- a/onnxruntime/core/optimizer/matmul_nbits_fusion.cc
++++ b/onnxruntime/core/optimizer/matmul_nbits_fusion.cc
+@@ -130,7 +130,7 @@ void BiasFusionRule(SelectorActionRegistry& registry) {
+ 
+ }  // namespace
+ 
+-SelectorActionRegistry MatMulNBitsFusion::CreateSelectorActionRegistry() const {
++SelectorActionRegistry MatMulNBitsFusion::CreateSelectorActionRegistry() {
+   SelectorActionRegistry registry{};
+ 
+   BiasFusionRule(registry);
+diff --git a/onnxruntime/core/optimizer/matmul_nbits_fusion.h b/onnxruntime/core/optimizer/matmul_nbits_fusion.h
+index 2fbe244..e8e498f 100644
+--- a/onnxruntime/core/optimizer/matmul_nbits_fusion.h
++++ b/onnxruntime/core/optimizer/matmul_nbits_fusion.h
+@@ -15,7 +15,7 @@ class MatMulNBitsFusion : public SelectorActionTransformer {
+   MatMulNBitsFusion(const InlinedHashSet<std::string_view>& compatible_eps = {},
+                     const SatApplyContextVariant& apply_context = {});
+ 
+-  SelectorActionRegistry CreateSelectorActionRegistry() const;
++  static SelectorActionRegistry CreateSelectorActionRegistry();
+ };
+ 
+ }  // namespace onnxruntime
+diff --git a/onnxruntime/core/providers/webgpu/symbols.txt b/onnxruntime/core/providers/webgpu/symbols.txt
+index e69de29..4318ab5 100644
+--- a/onnxruntime/core/providers/webgpu/symbols.txt
++++ b/onnxruntime/core/providers/webgpu/symbols.txt
+@@ -0,0 +1 @@
++SmallTalkAIWebGpuVisitAdaptersV1
+diff --git a/onnxruntime/core/providers/webgpu/webgpu_context.cc b/onnxruntime/core/providers/webgpu/webgpu_context.cc
+index abf57ba..81ab333 100644
 --- a/onnxruntime/core/providers/webgpu/webgpu_context.cc
 +++ b/onnxruntime/core/providers/webgpu/webgpu_context.cc
-@@ -41,6 +41,61 @@
- 
+@@ -63,6 +63,28 @@
  namespace onnxruntime {
  namespace webgpu {
-+
+ 
++#if !defined(__wasm__)
 +namespace {
 +
-+#if !defined(__wasm__)
 +std::vector<const char*> GetEnabledAdapterToggles() {
 +  // See the description of all the toggles in toggles.cpp
 +  // "use_dxc" for Shader Model 6+ features (e.g. float16)
@@ -43,83 +78,28 @@
 +  };
 +  return std::vector<const char*>(std::begin(toggles), std::end(toggles));
 +}
-+#endif
-+
-+struct AdapterRequest {
-+  wgpu::RequestAdapterOptions options{};
-+
-+  explicit AdapterRequest(const WebGpuContextConfig& config) {
-+    options.backendType = static_cast<wgpu::BackendType>(config.backend_type);
-+    options.powerPreference = static_cast<wgpu::PowerPreference>(config.power_preference);
-+#if !defined(__wasm__)
-+    toggles.enabledToggleCount = enabled_toggles.size();
-+    toggles.enabledToggles = enabled_toggles.data();
-+    options.nextInChain = &toggles;
-+#endif
-+  }
-+
-+ private:
-+#if !defined(__wasm__)
-+  std::vector<const char*> enabled_toggles = GetEnabledAdapterToggles();
-+  wgpu::DawnTogglesDescriptor toggles{};
-+#endif
-+};
-+
-+wgpu::Instance CreateDefaultDawnInstance() {
-+  wgpu::InstanceFeatureName required_features[] = {wgpu::InstanceFeatureName::TimedWaitAny};
-+  wgpu::InstanceDescriptor descriptor{};
-+  descriptor.requiredFeatures = required_features;
-+  descriptor.requiredFeatureCount = std::size(required_features);
-+#if !defined(__wasm__) && !defined(USE_EXTERNAL_DAWN)
-+  return CreateBundledDawnInstance(descriptor);
-+#else
-+  return wgpu::CreateInstance(&descriptor);
-+#endif
-+}
 +
 +}  // namespace
++#endif
 +
+ #if defined(_WIN32) && defined(ENABLE_D3D12_FILE_LOADING)
+ namespace {
  
- void WebGpuContext::Initialize(const WebGpuContextConfig& config) {
-   std::call_once(init_flag_, [this, &config]() {
-@@ -74,20 +129,8 @@
- 
-     if (device_ == nullptr) {
-       // Create wgpu::Adapter
--      wgpu::RequestAdapterOptions req_adapter_options = {};
--      req_adapter_options.backendType = static_cast<wgpu::BackendType>(config.backend_type);
--      req_adapter_options.powerPreference = static_cast<wgpu::PowerPreference>(config.power_preference);
--
--#if !defined(__wasm__)
--      auto enabled_adapter_toggles = GetEnabledAdapterToggles();
--
--      wgpu::DawnTogglesDescriptor adapter_toggles_desc = {};
--      adapter_toggles_desc.enabledToggleCount = enabled_adapter_toggles.size();
--      adapter_toggles_desc.enabledToggles = enabled_adapter_toggles.data();
--
--      req_adapter_options.nextInChain = &adapter_toggles_desc;
--#endif
--
-+      const AdapterRequest request{config};
-+      const auto& req_adapter_options = request.options;
-       wgpu::Adapter adapter;
-       if (config.adapter_index) {
- #if !defined(__wasm__) && !defined(USE_EXTERNAL_DAWN)
-@@ -131,6 +174,13 @@
-         adapter = std::move(adapter_result.adapter);
+@@ -305,6 +327,13 @@ void WebGpuContext::Initialize(const WebGpuContextConfig& config) {
        }
        ORT_ENFORCE(adapter != nullptr, "Failed to get a WebGPU adapter.");
-+
+ 
 +#if !defined(__wasm__) && !defined(USE_EXTERNAL_DAWN)
-+      wgpu::AdapterInfo adapter_info{};
-+      ORT_ENFORCE(adapter.GetInfo(&adapter_info) == wgpu::Status::Success &&
-+                      adapter_info.adapterType != wgpu::AdapterType::CPU,
++      wgpu::AdapterInfo physical_info{};
++      ORT_ENFORCE(adapter.GetInfo(&physical_info) == wgpu::Status::Success &&
++                      physical_info.adapterType != wgpu::AdapterType::CPU,
 +                  "WebGPU requires a physical GPU. Select CPU inference to run on the processor.");
 +#endif
- 
-       // Create wgpu::Device
-       wgpu::DeviceDescriptor device_desc = {};
-@@ -804,22 +854,6 @@
++
+ #if defined(_WIN32) && defined(ENABLE_D3D12_FILE_LOADING)
+       d3d12_shared_resource_features_available_ =
+           adapter.HasFeature(wgpu::FeatureName::SharedBufferMemoryD3D12Resource) &&
+@@ -1045,22 +1074,6 @@ Status WebGpuContext::Run(ComputeContextBase& context, const ProgramBase& progra
    return Status::OK();
  }
  
@@ -142,14 +122,28 @@
  std::vector<const char*> WebGpuContext::GetEnabledDeviceToggles() const {
    // Enable / disable other toggles that may affect the performance.
    // Other toggles that may be useful: "dump_shaders", "disable_symbol_renaming"
-@@ -1395,14 +1429,10 @@
+@@ -1724,28 +1737,10 @@ std::once_flag WebGpuContextFactory::init_default_flag_;
  std::unordered_map<int32_t, WebGpuContextFactory::WebGpuContextInfo>* WebGpuContextFactory::contexts_ = nullptr;
- WGPUInstance WebGpuContextFactory::default_instance_ = nullptr;
+ WebGpuInstanceWrapper* WebGpuContextFactory::default_instance_ = nullptr;
  
 -WebGpuContext& WebGpuContextFactory::CreateContext(const WebGpuContextConfig& config) {
+-  return CreateContextImpl(config, false);
+-}
+-
+-WebGpuContext& WebGpuContextFactory::CreateContextImpl(const WebGpuContextConfig& config, bool retain_existing) {
+-  std::lock_guard<std::mutex> lock(mutex_);
 -  const int context_id = config.context_id;
 -  WGPUInstance instance = config.instance;
 -  WGPUDevice device = config.device;
+-
+-  // Allocators retain the configured context without requesting a configuration change.
+-  if (retain_existing && contexts_ != nullptr) {
+-    auto it = contexts_->find(context_id);
+-    if (it != contexts_->end()) {
+-      ++it->second.ref_count;
+-      return *it->second.context;
+-    }
+-  }
 -
 +void WebGpuContextFactory::InitializeDawn([[maybe_unused]] const void* dawn_proc_table) {
    std::call_once(init_default_flag_, [
@@ -159,23 +153,36 @@
  #endif
    ]() {
    // Setup dawn proc table (only for non-WASM build)
-@@ -1424,20 +1454,55 @@
+@@ -1766,6 +1761,78 @@ WebGpuContext& WebGpuContextFactory::CreateContextImpl(const WebGpuContextConfig
+ #endif
  #endif
    });
- 
 +}
 +
 +int WebGpuContextFactory::VisitBundledAdapters([[maybe_unused]] SmallTalkAIWebGpuAdapterVisitorV1 visitor,
 +                                                [[maybe_unused]] void* user_data) {
 +#if !defined(__wasm__) && !defined(USE_EXTERNAL_DAWN)
 +  InitializeDawn(nullptr);
-+  const auto instance = CreateDefaultDawnInstance();
-+  if (instance == nullptr) {
++  wgpu::InstanceFeatureName features[] = {wgpu::InstanceFeatureName::TimedWaitAny};
++  wgpu::InstanceDescriptor descriptor{};
++  descriptor.requiredFeatures = features;
++  descriptor.requiredFeatureCount = std::size(features);
++  const WebGpuInstanceWrapper instance(descriptor);
++  if (instance.Get() == nullptr) {
 +    return 1;
 +  }
 +
-+  const AdapterRequest request{WebGpuContextConfig{}};
-+  const auto adapters = EnumerateBundledDawnAdapters(instance.Get(), request.options);
++  const WebGpuContextConfig defaults{};
++  wgpu::RequestAdapterOptions options{};
++  options.backendType = static_cast<wgpu::BackendType>(defaults.backend_type);
++  options.powerPreference = static_cast<wgpu::PowerPreference>(defaults.power_preference);
++  const auto enabled = GetEnabledAdapterToggles();
++  wgpu::DawnTogglesDescriptor toggles{};
++  toggles.enabledToggleCount = enabled.size();
++  toggles.enabledToggles = enabled.data();
++  options.nextInChain = &toggles;
++
++  const auto adapters = EnumerateBundledDawnAdapters(instance.Get(), options);
 +  for (uint32_t index = 0; index < adapters.size(); ++index) {
 +    wgpu::AdapterInfo info{};
 +    if (adapters[index].GetInfo(&info) != wgpu::Status::Success) {
@@ -203,30 +210,29 @@
 +}
 +
 +WebGpuContext& WebGpuContextFactory::CreateContext(const WebGpuContextConfig& config) {
++  return CreateContextImpl(config, false);
++}
++
++WebGpuContext& WebGpuContextFactory::CreateContextImpl(const WebGpuContextConfig& config, bool retain_existing) {
++  std::lock_guard<std::mutex> lock(mutex_);
 +  const int context_id = config.context_id;
 +  WGPUInstance instance = config.instance;
 +  WGPUDevice device = config.device;
 +
++  // Allocators retain the configured context without requesting a configuration change.
++  if (retain_existing && contexts_ != nullptr) {
++    auto it = contexts_->find(context_id);
++    if (it != contexts_->end()) {
++      ++it->second.ref_count;
++      return *it->second.context;
++    }
++  }
++
 +  InitializeDawn(config.dawn_proc_table);
-   std::lock_guard<std::mutex> lock(mutex_);
  
    if (default_instance_ == nullptr) {
--    // Create wgpu::Instance
--    wgpu::InstanceFeatureName required_instance_features[] = {wgpu::InstanceFeatureName::TimedWaitAny};
--    wgpu::InstanceDescriptor instance_desc{};
--    instance_desc.requiredFeatures = required_instance_features;
--    instance_desc.requiredFeatureCount = sizeof(required_instance_features) / sizeof(required_instance_features[0]);
--#if !defined(__wasm__) && !defined(USE_EXTERNAL_DAWN)
--    default_instance_ = CreateBundledDawnInstance(instance_desc).MoveToCHandle();
--#else
--    default_instance_ = wgpu::CreateInstance(&instance_desc).MoveToCHandle();
--#endif
--
-+    default_instance_ = CreateDefaultDawnInstance().MoveToCHandle();
-     ORT_ENFORCE(default_instance_ != nullptr, "Failed to create wgpu::Instance.");
-   }
- 
-@@ -1554,3 +1619,15 @@
+     // Create wgpu::Instance
+@@ -1898,3 +1965,15 @@ WGPUDevice GetDevice(int context_id) {
  
  }  // namespace webgpu
  }  // namespace onnxruntime
@@ -242,9 +248,11 @@
 +    return 1;
 +  }
 +}
+diff --git a/onnxruntime/core/providers/webgpu/webgpu_context.h b/onnxruntime/core/providers/webgpu/webgpu_context.h
+index 2b8bd33..539ae23 100644
 --- a/onnxruntime/core/providers/webgpu/webgpu_context.h
 +++ b/onnxruntime/core/providers/webgpu/webgpu_context.h
-@@ -224,9 +224,11 @@
+@@ -269,9 +269,11 @@ class WebGpuContextFactory {
    /// Return the default context. Create if not present.
    /// </summary>
    static WebGpuContext& DefaultContext();
@@ -254,39 +262,13 @@
    WebGpuContextFactory() {}
 +  static void InitializeDawn(const void* dawn_proc_table);
  
-   static std::mutex mutex_;
-   static std::once_flag init_default_flag_;
-@@ -414,7 +416,6 @@
-   void DispatchCommand(const webgpu::CapturedCommandInfo& command, CommandRecordingState& recording);
+   static WebGpuContext& CreateContextImpl(const WebGpuContextConfig& config, bool retain_existing);
+ 
+@@ -482,7 +484,6 @@ class WebGpuContext final {
+   void DispatchCommand(const webgpu::DispatchCommandInfo& command, CommandRecordingState& recording);
    Status EncodeDeferredDispatches(CommandRecordingState& recording);
  
 -  std::vector<const char*> GetEnabledAdapterToggles() const;
    std::vector<const char*> GetEnabledDeviceToggles() const;
    std::vector<const char*> GetDisabledDeviceToggles() const;
    std::vector<wgpu::FeatureName> GetAvailableRequiredFeatures(const wgpu::Adapter& adapter) const;
---- a/onnxruntime/core/providers/webgpu/symbols.txt
-+++ b/onnxruntime/core/providers/webgpu/symbols.txt
-@@ -0,0 +1 @@
-+SmallTalkAIWebGpuVisitAdaptersV1
---- a/onnxruntime/core/optimizer/matmul_nbits_fusion.h
-+++ b/onnxruntime/core/optimizer/matmul_nbits_fusion.h
-@@ -15,7 +15,7 @@
-   MatMulNBitsFusion(const InlinedHashSet<std::string_view>& compatible_eps = {},
-                     const SatApplyContextVariant& apply_context = {});
- 
--  SelectorActionRegistry CreateSelectorActionRegistry() const;
-+  static SelectorActionRegistry CreateSelectorActionRegistry();
- };
- 
- }  // namespace onnxruntime
---- a/onnxruntime/core/optimizer/matmul_nbits_fusion.cc
-+++ b/onnxruntime/core/optimizer/matmul_nbits_fusion.cc
-@@ -130,7 +130,7 @@
- 
- }  // namespace
- 
--SelectorActionRegistry MatMulNBitsFusion::CreateSelectorActionRegistry() const {
-+SelectorActionRegistry MatMulNBitsFusion::CreateSelectorActionRegistry() {
-   SelectorActionRegistry registry{};
- 
-   BiasFusionRule(registry);

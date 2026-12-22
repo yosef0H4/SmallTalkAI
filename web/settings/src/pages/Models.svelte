@@ -37,7 +37,7 @@
     'tts.runtime': newFilter(), 'tts.model': newFilter(),
     'ocr.runtime': newFilter(), 'ocr.model': newFilter(),
   });
-  const feature = $derived(local ? "stt" : setup?.feature ?? catalogView.feature);
+  const feature = $derived(setup?.feature ?? catalogView.feature);
   const showEfficiency = $derived(feature === 'stt');
   type SortKey = 'name' | 'size' | 'params' | 'wer' | 'accuracy' | 'efficiency';
   const columns = $derived<{ key: SortKey; label: string }[]>([
@@ -244,7 +244,7 @@
     {/each}
   </section>
 {/if}
-{#if !local}<div class="feature-catalogs" role="group" aria-label={t('module.feature_filter')}>
+<div class="feature-catalogs" role="group" aria-label={t('module.feature_filter')}>
   {#each features as option}
     <button type="button" data-catalog-feature={option.id} class:chosen={!cleanupSelected && feature === option.id}
       aria-pressed={!cleanupSelected && feature === option.id} onclick={() => {catalogView.feature = option.id;catalogView.panel="models";}}>
@@ -252,9 +252,9 @@
     </button>
   {/each}
   <button type="button" data-catalog-feature="cleanup" class:chosen={cleanupSelected} aria-pressed={cleanupSelected} onclick={()=>catalogView.panel="cleanup"}><Icon name="cleanup"/><span>{t("ui.text_cleanup.52f093")}</span></button>
-</div>{/if}
+</div>
 {/if}
-{#if cleanupSelected && !local}
+{#if cleanupSelected}
 <Cleanup section="provider"/>
 {:else}
 {#if !setup}<div class="selection-section" data-catalog-selection={feature}>

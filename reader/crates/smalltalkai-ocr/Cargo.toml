@@ -6,12 +6,12 @@ license.workspace = true
 
 [dependencies]
 anyhow.workspace = true
-base64 = "0.22"
+base64 = "0.23"
 clap.workspace = true
 libloading.workspace = true
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
-oar-ocr = { version = "=0.10.2", default-features = false, features = ["cuda"] }
-ort = { version = "=2.0.0-rc.13", default-features = false, features = ["std", "load-dynamic", "cuda", "webgpu"] }
+oar-ocr = { version = "=0.12.0", default-features = false, features = ["cuda"] }
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "api-28", "cuda", "webgpu"] }
 reader-core = { path = "../reader-core" }
 reqwest.workspace = true
 serde.workspace = true

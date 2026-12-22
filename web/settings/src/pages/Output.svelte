@@ -92,6 +92,8 @@
   }
 </script>
 
+<!-- The Android keyboard types into the field itself. -->
+{#if ui.state?.platform !== "android"}
 <Group
   title="ui.delivery.9631af"
   icon="output"
@@ -185,6 +187,7 @@
     {/each}
   </div>
 </Group>
+{/if}
 <Group
   title="ui.text.c3328c"
   icon="text"

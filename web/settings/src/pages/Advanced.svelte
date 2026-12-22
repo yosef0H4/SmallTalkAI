@@ -13,6 +13,7 @@
   import { api } from "../lib/api";
   type Agent = { id: string; name: string; detected: boolean; installed: boolean };
   let agents = $state<Agent[]>([]);
+  const android = $derived(ui.state?.platform === "android");
   let installing = $state("");
   let markdown = $state("");
   let preview = $state<HTMLTextAreaElement>();
@@ -45,7 +46,7 @@
       resetting = false;
     }
   }
-  onMount(() => { void api<Agent[]>("/api/agent-skills").then((items) => agents = items).catch(() => {}); });
+  onMount(() => { if (ui.state?.platform !== "android") void api<Agent[]>("/api/agent-skills").then((items) => agents = items).catch(() => {}); });
   async function install(agent: Agent) {
     installing = agent.id;
     await run(async () => {
@@ -85,8 +86,8 @@
  {/if}
 </Group>
 
-<Group title="settings.memory" icon="advanced" paths={["speech.idle_worker_timeout_secs","speech.worker_shutdown_grace_ms"]}>
- <Field spec={fields.idle}/><Field spec={fields.grace}/>
+<Group title="settings.memory" icon="advanced" paths={["speech.idle_worker_timeout_secs",...(android?[]:["speech.worker_shutdown_grace_ms"])]}>
+ <Field spec={fields.idle}/>{#if !android}<Field spec={fields.grace}/>{/if}
  {#if reading.config}
  {@const { playback, ocr } = reading.config}
  <div class="field"><label for="reading-idle">{t("reading.idle_timeout")}</label><div class="control">
@@ -99,6 +100,7 @@
  </div></div>
  {/if}
 </Group>
+{#if !android}
 <ReaderAdmin/>
 {#if agents.length}
 <details class="guide" ontoggle={(event) => {
@@ -146,6 +148,7 @@
 <div class="reset-setting">
   <button type="button" onclick={confirmReset}>{t("system.factory_reset")}</button>
 </div>
+{/if}
 <dialog bind:this={resetDialog} class="reset-confirmation" aria-labelledby="reset-title" aria-describedby="reset-description"
   oncancel={event => { if (resetting) event.preventDefault(); }}>
   <h2 id="reset-title">{t("system.factory_reset")}</h2>

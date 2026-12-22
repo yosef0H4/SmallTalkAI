@@ -30,7 +30,7 @@ async function main() {
     await dictation.waitFor();
     await page.evaluate(() => document.fonts.ready);
     assert.equal((await rail.boundingBox()).width, 184);
-    assert((await dictation.boundingBox()).y < 250, "Dictation should appear beside App-wide shortcuts");
+    assert.equal((await dictation.boundingBox()).y, (await page.locator("#shortcuts-app-heading").boundingBox()).y, "Dictation should appear beside App-wide shortcuts");
     const record = page.locator('[data-setting-path="general.record_hotkey"] input');
     const recordWidth = await record.evaluate((input) => {
       const style = getComputedStyle(input);

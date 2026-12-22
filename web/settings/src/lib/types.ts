@@ -125,7 +125,7 @@ export interface SettingsState {
   config_hash: string;
   config_path?: string;
   config_error?: string;
-  platform: "linux" | "windows" | "other";
+  platform: "linux" | "windows" | "android" | "other";
   ui_localization: {
     system_locale: "en" | "ar";
     locale: "en" | "ar";

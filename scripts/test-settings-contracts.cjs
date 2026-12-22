@@ -87,10 +87,13 @@ const { chromium } = require("playwright");
       .waitFor();
     await page.locator('[data-download-kind="runtime"]').click();
     const runtimes = page.locator('[data-catalog="stt.runtime"]');
+    const inventory = await (await fetch(parsed.origin + "/api/modules", { headers })).json();
+    const shipped = inventory.runtimes.find((entry) => entry.id === "parakeet-vulkan");
+    await runtimes.locator('[data-model-id="nvidia-runtime"]').waitFor();
     const vulkan = runtimes.locator('[data-model-id="parakeet-vulkan"] .recommendation');
-    await vulkan.waitFor();
-    assert.equal(await vulkan.getAttribute("title"), "Supports CPU and GPU.");
-    assert.equal(await runtimes.locator('[data-model-id="nvidia-runtime"]').count(), 1);
+    // A runtime that came with the app is not offered as a download.
+    if (shipped.bundled && shipped.installed) assert.equal(await vulkan.count(), 0);
+    else assert.equal(await vulkan.getAttribute("title"), "Supports CPU and GPU.");
     assert.equal(await runtimes.locator('[data-model-id="parakeet-cuda"]').count(), 0);
     assert.deepEqual(errors, [], "compiled UI must run under real Rust CSP");
     fs.writeFileSync(path.join(temp, "config.json"), "{invalid");

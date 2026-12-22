@@ -27,6 +27,9 @@ const SETTINGS_FONT: &[u8] = include_bytes!("../web/settings/dist/settings-sans.
 const SETTINGS_FONT_LICENSE: &str = include_str!("../web/settings/dist/settings-sans-license.txt");
 const JS: &str = include_str!("../web/settings/dist/app.js");
 const MAX_BODY: usize = 2 * 1024 * 1024;
+const MAX_IMAGE_UPLOAD: u64 = 12 * 1024 * 1024;
+// About two hours of 16 kHz mono audio.
+const MAX_AUDIO_UPLOAD: u64 = 256 * 1024 * 1024;
 const IDLE_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 
 #[derive(Parser)]
@@ -650,6 +653,44 @@ fn handle(request: &mut Request, state: &AppState) -> Result<Response<std::io::C
                 &json!({"message":message}),
                 state,
             ))
+        }
+        (&Method::Post, "/api/reader-ocr") => {
+            use crate::cli::Backend;
+            let image = read_upload(request, MAX_IMAGE_UPLOAD)?;
+            let text = crate::reader::ConfiguredBackend::default().ocr_image(&image)?;
+            Ok(json_response(StatusCode(200), &json!({"text":text}), state))
+        }
+        (&Method::Post, "/api/reader-transcribe") => {
+            use crate::cli::Backend;
+            let wav = read_upload(request, MAX_AUDIO_UPLOAD)?;
+            let text = crate::reader::ConfiguredBackend::default().transcribe_wav(&wav, None)?;
+            Ok(json_response(StatusCode(200), &json!({"text":text}), state))
+        }
+        (&Method::Post, "/api/reader-save-text") => {
+            let payload: Value = serde_json::from_slice(&read_body(request)?)?;
+            let path = save_reader_text(
+                &dirs::download_dir().context("Could not find the Downloads folder")?,
+                payload["name"].as_str().unwrap_or_default(),
+                payload["text"].as_str().context("Missing text")?,
+            )?;
+            Ok(json_response(StatusCode(200), &json!({"path":path}), state))
+        }
+        (&Method::Post, "/api/reader-save-audio") => {
+            use crate::cli::Backend;
+            let payload: Value = serde_json::from_slice(&read_body(request)?)?;
+            let path = download_names(
+                &dirs::download_dir().context("Could not find the Downloads folder")?,
+                payload["name"].as_str().unwrap_or_default(),
+                "wav",
+            )
+            .find(|path| !path.exists())
+            .context("Too many files with this name in Downloads")?;
+            crate::reader::ConfiguredBackend::default().speak_text(
+                payload["text"].as_str().context("Missing text")?,
+                Some(&path),
+                None,
+            )?;
+            Ok(json_response(StatusCode(200), &json!({"path":path}), state))
         }
         (&Method::Post, "/api/preview-voice") => {
             let payload: Value = serde_json::from_slice(&read_body(request)?)?;
@@ -1754,6 +1795,71 @@ fn read_body(request: &mut Request) -> Result<Vec<u8>> {
     Ok(body)
 }
 
+/// Streams an opened image or recording to a private file that is deleted when
+/// the returned path is dropped, so large files never sit in memory.
+fn read_upload(request: &mut Request, limit: u64) -> Result<tempfile::TempPath> {
+    let directory = crate::reader::data_dir().join("cli");
+    std::fs::create_dir_all(&directory)?;
+    let mut file = tempfile::NamedTempFile::new_in(directory)?;
+    let copied = std::io::copy(&mut request.as_reader().take(limit + 1), &mut file)?;
+    anyhow::ensure!(copied > 0, "The file is empty");
+    anyhow::ensure!(copied <= limit, "The file is too large");
+    Ok(file.into_temp_path())
+}
+
+/// Free-to-try paths for a new file: "name.ext", then "name (2).ext" and so on.
+fn download_names(
+    folder: &Path,
+    name: &str,
+    extension: &'static str,
+) -> impl Iterator<Item = PathBuf> {
+    let stem = name
+        .strip_suffix(extension)
+        .and_then(|stem| stem.strip_suffix('.'))
+        .unwrap_or(name);
+    let stem: String = stem
+        .chars()
+        .map(|c| {
+            if c.is_control() || r#"<>:"/\|?*"#.contains(c) {
+                '_'
+            } else {
+                c
+            }
+        })
+        .take(80)
+        .collect();
+    let stem = match stem.trim_matches(['.', ' ']) {
+        "" => "SmallTalkAI".to_owned(),
+        stem => stem.to_owned(),
+    };
+    let folder = folder.to_path_buf();
+    (1..1000).map(move |number| {
+        folder.join(match number {
+            1 => format!("{stem}.{extension}"),
+            _ => format!("{stem} ({number}).{extension}"),
+        })
+    })
+}
+
+/// Writes a new text file without ever replacing an existing one.
+fn save_reader_text(folder: &Path, name: &str, text: &str) -> Result<PathBuf> {
+    for path in download_names(folder, name, "txt") {
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(mut file) => {
+                std::io::Write::write_all(&mut file, text.as_bytes())?;
+                return Ok(path);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error).context("Could not save the text file"),
+        }
+    }
+    anyhow::bail!("Too many files with this name in Downloads")
+}
+
 fn authenticate(request: &Request, state: &AppState) -> Result<()> {
     let token = header(request, "Authorization")
         .and_then(|value| value.strip_prefix("Bearer "))
@@ -2043,6 +2149,20 @@ fn configure_shortcuts() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn reader_text_is_saved_under_a_safe_new_name() {
+        let folder = tempfile::tempdir().unwrap();
+        let save = |name: &str| {
+            let path = super::save_reader_text(folder.path(), name, "نص").unwrap();
+            assert_eq!(path.parent().unwrap(), folder.path());
+            path.file_name().unwrap().to_str().unwrap().to_owned()
+        };
+        assert_eq!(save("photo.txt"), "photo.txt");
+        assert_eq!(save("photo.txt"), "photo (2).txt");
+        assert_eq!(save("../../evil:name.txt"), "_.._evil_name.txt");
+        assert_eq!(save(" . .txt"), "SmallTalkAI.txt");
+    }
+
     #[test]
     fn token_is_256_bits() {
         assert_eq!(random_token().len(), 64)

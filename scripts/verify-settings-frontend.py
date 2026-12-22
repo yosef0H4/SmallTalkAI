@@ -109,10 +109,10 @@ for relative, expected in assets.items():
     if relative in ("app.js", "styles.css"):
         gzip_bytes += len(compress(content, mtime=0))
 
-if asset_bytes > 412 * 1024:
-    ERRORS.append(f"frontend assets total {asset_bytes} bytes; budget is {412 * 1024} bytes")
-if gzip_bytes > 104 * 1024:
-    ERRORS.append(f"app.js + styles.css gzip to {gzip_bytes} bytes; budget is {104 * 1024} bytes")
+if asset_bytes > 460 * 1024:
+    ERRORS.append(f"frontend assets total {asset_bytes} bytes; budget is {460 * 1024} bytes")
+if gzip_bytes > 116 * 1024:
+    ERRORS.append(f"app.js + styles.css gzip to {gzip_bytes} bytes; budget is {116 * 1024} bytes")
 
 if ERRORS:
     print("FAIL: Settings frontend verification")

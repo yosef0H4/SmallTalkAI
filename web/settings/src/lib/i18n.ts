@@ -12,8 +12,6 @@ const messages: Record<Locale, Record<string, string>> = {
 };
 
 export function locale(): Locale {
-  if (document.documentElement.dataset.settingsPlatform === "android")
-    return document.documentElement.lang === "ar" ? "ar" : "en";
   const choice = ui.config?.general.ui_language || "auto";
   return choice === "auto"
     ? ui.state?.ui_localization?.system_locale || "en"

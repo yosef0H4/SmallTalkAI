@@ -377,18 +377,20 @@ fn receipt_matches(id: &str, directory: &std::path::Path) -> bool {
 }
 
 pub fn bundled_asset(id: &str) -> Option<std::path::PathBuf> {
-    let directory = std::env::current_exe()
-        .ok()?
-        .parent()?
-        .join("bundled-runtimes")
-        .join(id);
+    let executable = std::env::current_exe().ok()?;
+    // Android installs every native file of the app, workers included, in one folder.
+    #[cfg(target_os = "android")]
+    if id == "sherpa-cpu" {
+        return Some(executable.parent()?.to_owned());
+    }
+    let directory = executable.parent()?.join("bundled-runtimes").join(id);
     (receipt_matches(id, &directory) || bundled_dawn_matches(id, &directory)).then_some(directory)
 }
 
 fn bundled_dawn_matches(id: &str, directory: &std::path::Path) -> bool {
     matches!(id, "paddle-webgpu-linux" | "paddle-webgpu-windows")
         && std::fs::read_to_string(directory.join(".verified")).is_ok_and(|receipt| {
-            receipt == "source:onnxruntime:41d4d61f14b9c1dd0b2ccda1e9b85dd415fd0496"
+            receipt == "source:onnxruntime:fab30a46491a40f5e4c968b80e8a59acbbb91b53"
         })
         && asset_receipt(id).is_some_and(|asset| {
             asset
@@ -418,6 +420,10 @@ pub fn bundled_default(feature: Feature) -> Option<Runtime> {
 }
 
 pub fn runtime_installed(runtime: &Runtime, assets: &std::path::Path) -> bool {
+    #[cfg(target_os = "android")]
+    if runtime.asset.as_deref() == Some("sherpa-cpu") {
+        return true;
+    }
     match &runtime.asset {
         Some(id) => runtime_asset_installed(id, assets),
         None => false,
@@ -797,6 +803,65 @@ mod tests {
             ..Default::default()
         };
         assert!(ocr.validate(Feature::Ocr).is_err());
+    }
+    #[test]
+    fn follow_keyboard_ocr_uses_english_and_arabic_paddle_models() {
+        let assets = tempfile::tempdir().unwrap();
+        let registry = registry();
+        let runtime_asset = registry
+            .runtimes
+            .iter()
+            .find(|r| r.id == "paddle-cpu")
+            .unwrap()
+            .asset
+            .clone()
+            .unwrap();
+        let mut selection = Selection {
+            mode: SelectionMode::FollowKeyboard,
+            ..Default::default()
+        };
+        for (language, model) in [("en", "paddle-pp-ocrv6-small-rec"), ("ar", "paddle-ar-en")] {
+            let asset = &registry
+                .models
+                .iter()
+                .find(|m| m.id == model)
+                .unwrap()
+                .asset;
+            for id in [runtime_asset.as_str(), asset.as_str()] {
+                let receipt = asset_receipt(id).unwrap();
+                let directory = assets.path().join(id);
+                std::fs::create_dir_all(&directory).unwrap();
+                std::fs::write(directory.join(".verified"), &receipt.sha256).unwrap();
+                for file in &receipt.required {
+                    let path = directory.join(file);
+                    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                    std::fs::write(path, []).unwrap();
+                }
+            }
+            selection.languages.insert(
+                language.into(),
+                Binding {
+                    device: Device::Cpu,
+                    runtime: Some("paddle-cpu".into()),
+                    model: Some(model.into()),
+                    ..Default::default()
+                },
+            );
+        }
+        let resolved = |keyboard| {
+            resolve(&selection, Feature::Ocr, Some(keyboard), assets.path())
+                .map(|(_, model)| model.id)
+        };
+        assert_eq!(resolved("en-US").unwrap(), "paddle-pp-ocrv6-small-rec");
+        assert_eq!(resolved("ar-SA").unwrap(), "paddle-ar-en");
+        // PP-OCRv6 does not cover Arabic, so it can never be bound to Arabic.
+        let v6 = registry
+            .models
+            .iter()
+            .find(|m| m.id == "paddle-pp-ocrv6-small-rec")
+            .unwrap();
+        assert!(!v6.languages.iter().any(|l| l == "ar"));
+        assert!(resolved("ja-JP").is_err());
     }
     #[test]
     fn incompatible_pair_is_rejected() {

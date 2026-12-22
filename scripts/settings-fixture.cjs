@@ -119,6 +119,8 @@ const options = {
 let keyboardRequests = 0;
 let eventSeq = 0;
 const actions = [];
+const uploads = [];
+let readerStatus = null;
 const modelDownloads = new Map();
 const models = [
   {
@@ -319,10 +321,18 @@ const server = http.createServer(async (req, res) => {
     }
     if(url.pathname==="/api/provider-discovery") {const body=JSON.parse(await readBody(req));actions.push({action:'provider_discovery',...body});return sendJson(res,200,{models:[{id:'server-model',label:'Server model'}],voices:[{id:'af_bella',label:'Bella',model:'server-model'}],voices_supported:true});}
     if(url.pathname==="/api/reader") return sendJson(res,200,{config:clone(readerConfig),status:null,speech_key_saved:false,ocr_key_saved:false});
-    if(url.pathname==="/api/reader-status") return sendJson(res,200,{status:null});
+    if(url.pathname==="/api/reader-status") return sendJson(res,200,{status:readerStatus});
+    if(url.pathname==="/api/reader-ocr"||url.pathname==="/api/reader-transcribe") {
+      const chunks=[];for await(const chunk of req)chunks.push(chunk);
+      const file=Buffer.concat(chunks);uploads.push({path:url.pathname,file});
+      return sendJson(res,200,{text:url.pathname.endsWith("ocr")?"Text from the image":"Words from the recording"});
+    }
+    if(url.pathname==="/api/reader-save-audio") {const body=JSON.parse(await readBody(req));actions.push({action:"save_audio",...body});return sendJson(res,200,{path:"C:\\Downloads\\"+body.name+".wav"});}
+    if(url.pathname==="/api/dictation-preview") {const body=JSON.parse(await readBody(req));return sendJson(res,200,body.action==="stop"?{text:"Recorded words"}:{waveform:"▁▂▃▄▅▄▃▂▁▁"});}
+    if(url.pathname==="/api/reader-save-text") {const body=JSON.parse(await readBody(req));actions.push({action:"save_text",...body});return sendJson(res,200,{path:"C:\\Downloads\\"+body.name});}
     if(url.pathname==="/api/reader-output-devices") return sendJson(res,200,{devices:[{id:"fixture:headset",name:"Fixture headphones"}]});
     if(url.pathname==="/api/reader-save") {const body=JSON.parse(await readBody(req));assert.equal(body.expected_revision,readerConfig.revision);readerConfig=body.config;readerConfig.revision++;return sendJson(res,200,{config:clone(readerConfig)});}
-    if(url.pathname==="/api/reader-action") {actions.push(JSON.parse(await readBody(req)));return sendJson(res,200,{message:"Reading started"});}
+    if(url.pathname==="/api/reader-action") {const body=JSON.parse(await readBody(req));actions.push(body);if(body.action==="read_text")readerStatus={state:"reading",sentence_text:body.text.slice(0,60)};if(body.action==="pause")readerStatus={...readerStatus,state:"paused"};if(body.action==="stop")readerStatus=null;return sendJson(res,200,{message:"Reading started"});}
     if(url.pathname==="/api/state" && req.method === "GET")
       return sendJson(res, 200, {
         config: clone(serverConfig),
@@ -541,6 +551,7 @@ async function setChoice(control, value) {
 }
 
 module.exports = {
+  uploads,
   setChoice,
   publishEvent,
   options,

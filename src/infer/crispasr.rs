@@ -55,7 +55,7 @@ fn gpu_backend(runtime: &Path) -> Result<Option<(&'static CStr, &'static CStr)>>
     Ok(None)
 }
 
-// ABI from CrispASR v0.8.57. Version 1 uses the runtime's defaults for
+// ABI from CrispASR v0.8.61. Version 1 uses the runtime's defaults for
 // flash attention and layer offload.
 #[repr(C)]
 struct OpenParams {

@@ -72,7 +72,7 @@ impl OverlayHandle {
     pub fn set_recording_transcript(&self, number: usize, text: &str) {
         self.send(overlay_model::OverlayCommand::RecordingTranscript(
             number,
-            overlay_model::recording_excerpt(text),
+            crate::infer::chunks::recording_excerpt(text),
         ));
     }
 

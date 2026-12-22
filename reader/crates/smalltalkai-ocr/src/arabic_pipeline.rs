@@ -16,12 +16,8 @@ use std::sync::Arc;
 use anyhow::{ensure, Context, Result};
 use image::{imageops::FilterType, RgbImage};
 use oar_ocr::core::config::OrtSessionConfig;
-use oar_ocr::core::traits::{AdapterBuilder, ImageTaskInput, ModelAdapter, OrtConfigurable};
-use oar_ocr::domain::adapters::{
-    TextDetectionAdapter, TextDetectionAdapterBuilder, TextRecognitionAdapter,
-    TextRecognitionAdapterBuilder,
-};
 use oar_ocr::oarocr::{EdgeProcessor, TextCroppingProcessor};
+use oar_ocr::predictors::{TextDetectionPredictor, TextRecognitionPredictor};
 use oar_ocr::processors::sort_quad_boxes;
 use reader_core::paddle::PaddleProfile;
 
@@ -44,8 +40,8 @@ fn widened_width(width: u32, height: u32) -> Option<u32> {
 }
 
 pub struct ArabicPipeline {
-    detection: TextDetectionAdapter,
-    recognition: TextRecognitionAdapter,
+    detection: TextDetectionPredictor,
+    recognition: TextRecognitionPredictor,
 }
 
 impl ArabicPipeline {
@@ -57,11 +53,11 @@ impl ArabicPipeline {
         );
         let dictionary = std::fs::read_to_string(model_dir.join(&profile.dictionary))
             .context("reading OCR character dictionary")?;
-        let detection = TextDetectionAdapterBuilder::new()
+        let detection = TextDetectionPredictor::builder()
             .with_ort_config(ort.clone())
             .build(model_dir.join(&profile.detector))
             .map_err(|error| anyhow::anyhow!("loading OCR detector: {error}"))?;
-        let recognition = TextRecognitionAdapterBuilder::new()
+        let recognition = TextRecognitionPredictor::builder()
             .character_dict(dictionary.lines().map(str::to_owned).collect())
             .with_ort_config(ort)
             .build(model_dir.join(&profile.recognizer))
@@ -78,10 +74,7 @@ impl ArabicPipeline {
         let image = Arc::new(image);
         let detected = self
             .detection
-            .execute(
-                ImageTaskInput::from_arc_images(vec![Arc::clone(&image)]),
-                None,
-            )
+            .predict_refs(&[image.as_ref()])
             .map_err(|error| anyhow::anyhow!("detecting OCR regions: {error}"))?;
         ensure!(
             detected.detections.len() == 1,
@@ -114,7 +107,7 @@ impl ArabicPipeline {
                 .collect::<Result<Vec<_>>>()?;
             let mut output = self
                 .recognition
-                .execute(ImageTaskInput::from_arc_images(crops.clone()), None)
+                .predict_refs(&crops.iter().map(AsRef::as_ref).collect::<Vec<_>>())
                 .map_err(|error| anyhow::anyhow!("recognizing OCR region: {error}"))?;
             ensure!(
                 output.texts.len() == crops.len() && output.scores.len() == crops.len(),
@@ -134,13 +127,13 @@ impl ArabicPipeline {
                     let resized =
                         image::imageops::resize(crop.as_ref(), width, HEIGHT, FilterType::Triangle);
                     candidate_indices.push(index);
-                    candidate_crops.push(Arc::new(resized));
+                    candidate_crops.push(resized);
                 }
             }
             if !candidate_crops.is_empty() {
                 let wider = self
                     .recognition
-                    .execute(ImageTaskInput::from_arc_images(candidate_crops), None)
+                    .predict(&candidate_crops)
                     .map_err(|error| anyhow::anyhow!("recognizing Arabic OCR region: {error}"))?;
                 ensure!(
                     wider.texts.len() == candidate_indices.len()

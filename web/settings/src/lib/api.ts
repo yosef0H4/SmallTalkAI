@@ -40,6 +40,17 @@ export async function api<T>(
   if (!response.ok) throw new ApiError(data.error || response.statusText, data);
   return data as T;
 }
+/** Sends a file as it is; JSON would need a third more memory. */
+export async function upload<T>(path: string, body: Blob): Promise<T> {
+  const response = await fetch(path, {
+    method: "POST",
+    headers: { "X-SmallTalkAI-Token": token, "Content-Type": "application/octet-stream" },
+    body,
+  });
+  const data = await response.json();
+  if (!response.ok) throw new ApiError(data.error || response.statusText, data);
+  return data as T;
+}
 export async function events(
   after: number,
   signal: AbortSignal,

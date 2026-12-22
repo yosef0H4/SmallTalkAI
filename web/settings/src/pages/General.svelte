@@ -2,17 +2,21 @@
   import Combo from "../components/Combo.svelte";
   import { ui, platformAction, run, set, markDirty, notice, resetPaths } from "../lib/state.svelte";
   import { t } from "../lib/i18n";
-  import { onMount } from "svelte";
+  import { onMount, type Snippet } from "svelte";
+  import type { ReaderHost } from "../lib/reader.svelte";
   import { loadReading, reading } from "../lib/reading-state.svelte";
   import type { ReaderConfig } from "../lib/reader";
   onMount(() => { void loadReading().catch(() => {}); });
   import { fields, hotkeys, readerHotkeys } from "../lib/settings";
+  import Converter from "../components/Converter.svelte";
   import Group from "../components/Group.svelte";
   import Field from "../components/Field.svelte";
   import Shortcut from "../components/Shortcut.svelte";
   import IconButton from "../components/IconButton.svelte";
   import Icon from "../components/Icon.svelte";
-  let { setupShortcuts = false }: { setupShortcuts?: boolean } = $props();
+  /** Android passes its own file handling, and its own groups in place of shortcuts. */
+  let { setupShortcuts = false, host, children }: { setupShortcuts?: boolean; host?: ReaderHost; children?: Snippet } = $props();
+  const android = $derived(ui.state?.platform === "android");
   const tools = $derived(ui.state?.linux_automation || {});
   const selected = $derived(ui.config?.general.linux_hotkey_backend || "auto");
   const backend = $derived(
@@ -108,7 +112,9 @@
   <h3 id={id}><Icon name={icon} size={17} />{t(label)}</h3>
 {/snippet}
 
-<Group
+{#if !setupShortcuts}<Converter {host} />{/if}
+{@render children?.()}
+{#if !android}<Group
   title="ui.shortcuts.90c935"
   icon="keyboard"
   onreset={() => run(resetShortcuts)}
@@ -186,19 +192,18 @@
       </section>
     {/if}
   </div>
-</Group>
+</Group>{/if}
 {#if !setupShortcuts}
 <Group
   title="ui.system.bc0792"
   icon="system"
   paths={[
-    "general.capslock_behavior",
-    "general.start_at_login",
+    ...(android ? [] : ["general.capslock_behavior", "general.start_at_login"]),
     "general.ui_theme",
     "general.ui_language",
   ]}
 >
-  {#if ui.state?.platform !== "linux"}<Field spec={fields.caps} />{/if}<Combo selectOnly id="ui-language" path="general.ui_language" label="ui.language.89b86a"
+  {#if ui.state?.platform !== "linux" && !android}<Field spec={fields.caps} />{/if}<Combo selectOnly id="ui-language" path="general.ui_language" label="ui.language.89b86a"
     value={ui.config?.general.ui_language || "auto"}
     items={[
       { value: "auto", label: "ui.system.bc0792" },
@@ -206,9 +211,7 @@
       { value: "ar", label: "ui.label.997063" },
     ]}
     onselect={value => set("general.ui_language", value)}
-  /><Field
-    spec={fields.startup}
-  /><Field spec={fields.theme} />
+  />{#if !android}<Field spec={fields.startup} />{/if}<Field spec={fields.theme} />
 </Group>
 {/if}
 

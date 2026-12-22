@@ -115,9 +115,11 @@ impl Api {
             let abi_version: unsafe extern "C" fn() -> c_int =
                 sym(&lib, b"parakeet_capi_abi_version\0")?;
             let actual_abi = abi_version();
+            // Versions 7 to 10 only add functions. 6 is the v0.5.0 engine that the
+            // catalog still ships for Linux CUDA.
             anyhow::ensure!(
-                actual_abi == 6,
-                "unsupported parakeet.cpp C ABI {actual_abi}; expected 6 (v0.5.0)"
+                (6..=10).contains(&actual_abi),
+                "unsupported parakeet.cpp C ABI {actual_abi}; expected 6 to 10"
             );
             #[cfg(target_os = "linux")]
             select_native_gpu_device(&lib)?;

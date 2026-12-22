@@ -17,7 +17,8 @@ const downloads = require('../assets/catalog/downloads.json');
         f.assets.push({ ...asset, installed: false, available: true, directory: `/assets/${asset.id}` });
       }
     }
-    f.options.recommendations = { 'paddle-ar-en': 'available_ocr' };
+    const recommendations = { 'paddle-ar-en': 'available_ocr', 'paddle-pp-ocrv6-small-rec': 'english_ocr' };
+    f.options.recommendations = recommendations;
     await new Promise(resolve => f.server.listen(0, '127.0.0.1', resolve));
     browser = await chromium.launch({ headless: true });
     const page = await browser.newPage({ viewport: { width: 360, height: 900 } });
@@ -29,8 +30,8 @@ const downloads = require('../assets/catalog/downloads.json');
       inventory.models.push(...ocr.map(model => ({
         ...model,
         installed: !!f.assets.find(asset => asset.id === model.asset)?.installed,
-        recommended: model.id === 'paddle-ar-en',
-        recommendation: model.id === 'paddle-ar-en' ? 'available_ocr' : null,
+        recommended: model.id in recommendations,
+        recommendation: recommendations[model.id] ?? null,
       })));
       return route.fulfill({ json: inventory });
     });
@@ -42,9 +43,10 @@ const downloads = require('../assets/catalog/downloads.json');
       await page.locator(`[data-catalog="${feature}.model"]`).waitFor();
     };
     const refresh = async () => {
-      const inventory = page.waitForResponse('**/api/modules');
-      await section.locator('.catalog-toolbar button').click();
-      await inventory;
+      await Promise.all([
+        page.waitForResponse('**/api/modules'),
+        section.getByRole('button', { name: 'Refresh models and runtimes', exact: true }).click(),
+      ]);
     };
     const row = id => page.locator(`[data-model-id="${id}"]`);
     const section = page.locator('[data-catalog="ocr.model"]');
@@ -63,7 +65,7 @@ const downloads = require('../assets/catalog/downloads.json');
     await row('paddle-ar-en').waitFor();
     const recommendedFirst = section.getByRole('checkbox', { name: 'Recommended first' });
     assert(await recommendedFirst.isChecked(), 'Image text opens with recommended models first');
-    assert.equal(await section.locator('.model-result').first().getAttribute('data-model-id'), 'paddle-ar-en');
+    assert.deepEqual(await section.locator('.model-result').evaluateAll(nodes => nodes.slice(0, 2).map(node => node.dataset.modelId)), ['paddle-pp-ocrv6-small-rec', 'paddle-ar-en']);
     assert.equal(await row('paddle-ar-en').locator('.model-metric').last().textContent(), 'Unknown');
     assert(await section.locator('.model-result').evaluateAll(rows => rows.every(row => getComputedStyle(row).contentVisibility !== 'auto')),
       'bounded catalog rows are rendered before they scroll into view');
@@ -106,7 +108,7 @@ const downloads = require('../assets/catalog/downloads.json');
     assert.deepEqual(results.slice(0, 5).map(row => row.score), [83.2, 81.3, 78.1, 73.7, 73.5]);
     assert(results.slice(5).every(row => !Number.isFinite(row.score)), 'unknown scores follow known scores');
     assert.deepEqual(new Set(await section.locator('.model-result').evaluateAll(nodes => nodes.map(node => node.dataset.modelId))), new Set(ocr.map(model => model.id)));
-    assert.deepEqual(await section.locator('.model-result:has(.recommendation)').evaluateAll(nodes => nodes.map(node => node.dataset.modelId)), ['paddle-ar-en']);
+    assert.deepEqual(await section.locator('.model-result:has(.recommendation)').evaluateAll(nodes => nodes.map(node => node.dataset.modelId)), ['paddle-pp-ocrv6-small-rec', 'paddle-ar-en']);
     for (const [query, expected] of [
       ['paddle', 'paddle-ar-en'],
       ['latin', idFor('latin_pp-ocrv5_mobile_rec.onnx')],

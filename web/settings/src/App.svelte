@@ -142,6 +142,10 @@
     };
   });
   $effect(() => {
+    // Exposes the capture-service connection, which the desktop window hides.
+    document.documentElement.dataset.service = ui.state?.service_online ? "online" : "offline";
+  });
+  $effect(() => {
     if (embedded) return;
     if (ui.config)
       document.documentElement.dataset.theme = ui.config.general.ui_theme;

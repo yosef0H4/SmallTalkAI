@@ -548,7 +548,7 @@ where
             output.sync_all()?;
             if let Some(expected) = expected_hash {
                 anyhow::ensure!(
-                    format!("{:x}", hasher.finalize()) == expected,
+                    crate::assets::hex(&hasher.finalize()) == expected,
                     "downloaded model checksum mismatch"
                 );
             }

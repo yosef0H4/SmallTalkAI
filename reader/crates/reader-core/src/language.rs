@@ -4,8 +4,10 @@ use std::sync::{Mutex, OnceLock};
 static CLASSIFIER: OnceLock<Option<Mutex<fasttext::FastText>>> = OnceLock::new();
 
 fn load_classifier() -> Option<Mutex<fasttext::FastText>> {
-    let executable = std::env::current_exe().ok()?;
-    let installed = executable.parent()?.join("lid.176.ftz");
+    let installed = match std::env::var_os("SMALLTALKAI_LANGUAGE_MODEL") {
+        Some(path) => path.into(),
+        None => std::env::current_exe().ok()?.parent()?.join("lid.176.ftz"),
+    };
     #[cfg(debug_assertions)]
     let path = if installed.is_file() {
         installed

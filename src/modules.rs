@@ -491,6 +491,7 @@ fn model_recommendation(id: &str, usable_nvidia_voice: bool) -> Option<&'static 
         "supertonic3" if usable_nvidia_voice => Some("multilingual_voice"),
         "supertonic3" => Some("cpu_voice"),
         "paddle-ar-en" => Some("available_ocr"),
+        "paddle-pp-ocrv6-small-rec" => Some("english_ocr"),
         _ => None,
     }
 }
@@ -1435,5 +1436,16 @@ mod recommendation_tests {
             Some("multilingual_voice")
         );
         assert_eq!(model_recommendation("unknown", true), None);
+    }
+    #[test]
+    fn ocr_recommends_v6_small_for_english_and_arabic_bundle_for_both() {
+        assert_eq!(
+            model_recommendation("paddle-pp-ocrv6-small-rec", false),
+            Some("english_ocr")
+        );
+        assert_eq!(
+            model_recommendation("paddle-ar-en", false),
+            Some("available_ocr")
+        );
     }
 }

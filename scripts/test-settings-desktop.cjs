@@ -119,7 +119,8 @@ async function main() {
   }
   async function settingsPage() {
     await waitFor("WebView2 debug listener", async () => (await fetch(`${cdp}/json/version`)).ok);
-    const browser = await chromium.connectOverCDP(cdp);
+    // Right after a restart the port can still answer for the window that is closing.
+    const browser = await waitFor("WebView2 connection", () => chromium.connectOverCDP(cdp, { timeout: 5000 }));
     browsers.push(browser);
     const context = browser.contexts()[0];
     const page = await waitFor("Settings document", () => context.pages().find((tab) => tab.url().includes("127.0.0.1")));
@@ -191,19 +192,18 @@ async function main() {
     const language = page.locator("#ui-language");
     await setChoice(language, "en");
     await page.locator("[data-page=models]").click();
-    await page.getByText("Custom model locations", { exact: true }).filter({ visible: true }).first().click();
-    const unload = page.getByRole("button", { name: "Unload speech model" });
-    await waitFor("capture actions disabled while offline", () => unload.isDisabled());
+    const service = () => page.evaluate(() => document.documentElement.dataset.service);
+    await waitFor("Settings shows the capture service offline", async () => (await service()) === "offline");
     const firstCapture = runCapture();
-    await waitFor("capture actions enabled on connection", () => unload.isEnabled());
+    await waitFor("Settings connects to the capture service", async () => (await service()) === "online");
     const webview = await context.newCDPSession(page);
     await webview.send("Page.setWebLifecycleState", { state: "frozen" });
     firstCapture.kill();
     await waitFor("capture to exit while Settings is suspended", () => firstCapture.exitCode !== null || firstCapture.signalCode !== null);
     await webview.send("Page.setWebLifecycleState", { state: "active" });
-    await waitFor("capture actions disabled after disconnect", () => unload.isDisabled());
+    await waitFor("Settings notices the disconnect", async () => (await service()) === "offline");
     const capture = runCapture();
-    await waitFor("capture actions reenabled after restart", () => unload.isEnabled());
+    await waitFor("Settings reconnects after restart", async () => (await service()) === "online");
     await page.locator("[data-page=general]").click();
     assert.equal(await language.getAttribute("data-value"), "en", "Reconnect discarded the unsaved draft");
     const [savedNotice] = await Promise.all([

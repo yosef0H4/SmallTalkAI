@@ -25,6 +25,7 @@
       "M12 8a4 4 0 1 1 0 8 4 4 0 0 1 0-8M12 2v3m0 14v3M2 12h3m14 0h3M5 5l2 2m10 10 2 2M5 19l2-2M17 7l2-2",
     config: "M14 2H5v20h14V7l-5-5Zm0 0v5h5M8 12h8m-8 4h8",
     plus: "M12 4v16M4 12h16",
+    play: "M7 4v16l13-8L7 4Z",
     folder: "M3 5h7l2 3h9v12H3V5Z",
     upload: "M12 17V3m-5 5 5-5 5 5M5 21h14",
     keyboard:

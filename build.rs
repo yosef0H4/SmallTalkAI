@@ -7,7 +7,10 @@ use std::path::{Component, Path, PathBuf};
 
 fn sha256(path: &Path) -> Result<String, String> {
     let bytes = fs::read(path).map_err(|error| format!("{}: {error}", path.display()))?;
-    Ok(format!("{:x}", Sha256::digest(bytes)))
+    Ok(Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>())
 }
 
 fn checked_path(root: &Path, relative: &str) -> Result<PathBuf, String> {
@@ -107,7 +110,14 @@ fn verify_frontend(root: &Path) -> Result<(), String> {
     digest.update(fs::read(menu).map_err(|e| e.to_string())?);
     let generated = root.join("ahk/lib/Locale.ahk");
     println!("cargo:rerun-if-changed={}", generated.display());
-    let expected = format!("; catalog-sha256: {:x}", digest.finalize());
+    let expected = format!(
+        "; catalog-sha256: {}",
+        digest
+            .finalize()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    );
     if !fs::read_to_string(generated)
         .map_err(|e| e.to_string())?
         .contains(&expected)

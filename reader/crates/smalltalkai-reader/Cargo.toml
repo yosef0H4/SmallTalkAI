@@ -9,11 +9,11 @@ anyhow.workspace = true
 clap.workspace = true
 dirs.workspace = true
 cpal = "0.18.2"
-ctrlc = { version = "3.4", features = ["termination"] }
+ctrlc = { version = "3.5", features = ["termination"] }
 reader-core = { path = "../reader-core", features = ["desktop-audio"] }
 serde_json.workspace = true
 serde.workspace = true
-base64 = "0.22"
+base64 = "0.23"
 tiny_http.workspace = true
 hound = "3.5"
 tracing.workspace = true
@@ -30,19 +30,19 @@ tempfile = "3"
 [target.'cfg(target_os = "linux")'.dependencies]
 cpal = { version = "0.18.2", features = ["pipewire", "pulseaudio"] }
 libc = "0.2"
-nix = { version = "0.31.3", features = ["fs"] }
+nix = { version = "0.32.0", features = ["fs"] }
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging"] }
-ksni = { version = "0.3.6", default-features = false, features = ["async-io", "blocking"] }
-x11rb = { version = "0.13", features = ["xkb", "xfixes"] }
-ashpd = { version = "0.13", default-features = false, features = ["global_shortcuts", "memory_monitor", "screenshot", "remote_desktop", "screencast", "async-io"] }
+ksni = { version = "0.3.9", default-features = false, features = ["async-io", "blocking"] }
+x11rb = { version = "0.14", features = ["xkb", "xfixes"] }
+ashpd = { version = "0.14", default-features = false, features = ["global_shortcuts", "memory_monitor", "screenshot", "remote_desktop", "screencast", "async-io"] }
 async-io = "2"
 futures-lite = "2"
 reis = "0.7.1"
-zbus = { version = "5.19", default-features = false, features = ["async-io"] }
+zbus = { version = "6.8", default-features = false, features = ["default-rt", "proxy", "service"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.62", features = ["Graphics_Capture", "Graphics_DirectX_Direct3D11", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Gdi", "Win32_System_WinRT_Graphics_Capture", "Win32_System_WinRT_Direct3D11"] }
-windows-sys = { version = "0.60", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_Storage_Xps", "Win32_System_DataExchange", "Win32_System_IO", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Pipes", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_HiDpi", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse"] }
+windows = { version = "0.101", features = ["Graphics_Capture", "Graphics_DirectX_Direct3D11", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Gdi", "Win32_System_WinRT_Graphics_Capture", "Win32_System_WinRT_Direct3D11"] }
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_Storage_Xps", "Win32_System_DataExchange", "Win32_System_IO", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Pipes", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_HiDpi", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse"] }
 image = { version = "0.25", default-features = false, features = ["bmp", "png", "jpeg", "webp"] }

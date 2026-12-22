@@ -64,57 +64,57 @@ struct Args {
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 struct Vits {
-    model: *const i8,
-    lexicon: *const i8,
-    tokens: *const i8,
-    data_dir: *const i8,
+    model: *const std::ffi::c_char,
+    lexicon: *const std::ffi::c_char,
+    tokens: *const std::ffi::c_char,
+    data_dir: *const std::ffi::c_char,
     noise_scale: f32,
     noise_scale_w: f32,
     length_scale: f32,
-    dict_dir: *const i8,
+    dict_dir: *const std::ffi::c_char,
 }
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 struct Matcha {
-    acoustic_model: *const i8,
-    vocoder: *const i8,
-    lexicon: *const i8,
-    tokens: *const i8,
-    data_dir: *const i8,
+    acoustic_model: *const std::ffi::c_char,
+    vocoder: *const std::ffi::c_char,
+    lexicon: *const std::ffi::c_char,
+    tokens: *const std::ffi::c_char,
+    data_dir: *const std::ffi::c_char,
     noise_scale: f32,
     length_scale: f32,
-    dict_dir: *const i8,
+    dict_dir: *const std::ffi::c_char,
 }
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 struct Kokoro {
-    model: *const i8,
-    voices: *const i8,
-    tokens: *const i8,
-    data_dir: *const i8,
+    model: *const std::ffi::c_char,
+    voices: *const std::ffi::c_char,
+    tokens: *const std::ffi::c_char,
+    data_dir: *const std::ffi::c_char,
     length_scale: f32,
-    dict_dir: *const i8,
-    lexicon: *const i8,
-    lang: *const i8,
+    dict_dir: *const std::ffi::c_char,
+    lexicon: *const std::ffi::c_char,
+    lang: *const std::ffi::c_char,
 }
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 struct Kitten {
-    model: *const i8,
-    voices: *const i8,
-    tokens: *const i8,
-    data_dir: *const i8,
+    model: *const std::ffi::c_char,
+    voices: *const std::ffi::c_char,
+    tokens: *const std::ffi::c_char,
+    data_dir: *const std::ffi::c_char,
     length_scale: f32,
 }
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 struct Zipvoice {
-    tokens: *const i8,
-    encoder: *const i8,
-    decoder: *const i8,
-    vocoder: *const i8,
-    data_dir: *const i8,
-    lexicon: *const i8,
+    tokens: *const std::ffi::c_char,
+    encoder: *const std::ffi::c_char,
+    decoder: *const std::ffi::c_char,
+    vocoder: *const std::ffi::c_char,
+    data_dir: *const std::ffi::c_char,
+    lexicon: *const std::ffi::c_char,
     feat_scale: f32,
     t_shift: f32,
     target_rms: f32,
@@ -123,25 +123,25 @@ struct Zipvoice {
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 struct Pocket {
-    lm_flow: *const i8,
-    lm_main: *const i8,
-    encoder: *const i8,
-    decoder: *const i8,
-    text_conditioner: *const i8,
-    vocab_json: *const i8,
-    token_scores_json: *const i8,
+    lm_flow: *const std::ffi::c_char,
+    lm_main: *const std::ffi::c_char,
+    encoder: *const std::ffi::c_char,
+    decoder: *const std::ffi::c_char,
+    text_conditioner: *const std::ffi::c_char,
+    vocab_json: *const std::ffi::c_char,
+    token_scores_json: *const std::ffi::c_char,
     voice_embedding_cache_capacity: i32,
 }
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 struct Supertonic {
-    duration_predictor: *const i8,
-    text_encoder: *const i8,
-    vector_estimator: *const i8,
-    vocoder: *const i8,
-    tts_json: *const i8,
-    unicode_indexer: *const i8,
-    voice_style: *const i8,
+    duration_predictor: *const std::ffi::c_char,
+    text_encoder: *const std::ffi::c_char,
+    vector_estimator: *const std::ffi::c_char,
+    vocoder: *const std::ffi::c_char,
+    tts_json: *const std::ffi::c_char,
+    unicode_indexer: *const std::ffi::c_char,
+    voice_style: *const std::ffi::c_char,
 }
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -149,7 +149,7 @@ struct Model {
     vits: Vits,
     num_threads: i32,
     debug: i32,
-    provider: *const i8,
+    provider: *const std::ffi::c_char,
     matcha: Matcha,
     kokoro: Kokoro,
     kitten: Kitten,
@@ -161,9 +161,9 @@ struct Model {
 #[derive(Clone, Copy, Default)]
 struct TtsConfig {
     model: Model,
-    rule_fsts: *const i8,
+    rule_fsts: *const std::ffi::c_char,
     max_num_sentences: i32,
-    rule_fars: *const i8,
+    rule_fars: *const std::ffi::c_char,
     silence_scale: f32,
 }
 #[repr(C)]
@@ -181,21 +181,21 @@ struct GenerationConfig {
     reference_audio: *const f32,
     reference_audio_len: i32,
     reference_sample_rate: i32,
-    reference_text: *const i8,
+    reference_text: *const std::ffi::c_char,
     num_steps: i32,
-    extra: *const i8,
+    extra: *const std::ffi::c_char,
 }
 
 struct NativeTts {
     _lib: Library,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "android"))]
     _onnx: Library,
     #[cfg(target_os = "linux")]
     _onnx: Option<Library>,
     handle: *const std::ffi::c_void,
     generate: unsafe extern "C" fn(
         *const std::ffi::c_void,
-        *const i8,
+        *const std::ffi::c_char,
         *const GenerationConfig,
         Option<unsafe extern "C" fn(*const f32, i32, f32, *mut std::ffi::c_void) -> i32>,
         *mut std::ffi::c_void,
@@ -235,6 +235,8 @@ impl NativeTts {
                 .into_iter()
                 .find(|path| path.is_file())
                 .unwrap_or_else(|| args.runtime_dir.join("bin/sherpa-onnx-c-api.dll"))
+            } else if cfg!(target_os = "android") {
+                args.runtime_dir.join("libsherpa-onnx-c-api.so")
             } else {
                 args.runtime_dir.join("lib/libsherpa-onnx-c-api.so")
             }
@@ -269,6 +271,11 @@ impl NativeTts {
         } else {
             None
         };
+        #[cfg(target_os = "android")]
+        // An app's library folder is not on a worker's search path, so Sherpa would not
+        // find its ONNX runtime unless that is already loaded.
+        let onnx = unsafe { Library::new(library_path.with_file_name("libonnxruntime.so")) }
+            .context("loading the Android ONNX runtime")?;
         #[cfg(windows)]
         let library = unsafe {
             // Resolve ONNX dependencies beside the selected runtime, before System32.
@@ -285,7 +292,9 @@ impl NativeTts {
         let library = library
             .with_context(|| format!("loading Sherpa-ONNX C API at {}", library_path.display()))?;
         let version = unsafe {
-            library.get::<unsafe extern "C" fn() -> *const i8>(b"SherpaOnnxGetVersionStr\0")
+            library.get::<unsafe extern "C" fn() -> *const std::ffi::c_char>(
+                b"SherpaOnnxGetVersionStr\0",
+            )
         }
         .context("Sherpa library has no version function")?;
         let version = unsafe { CStr::from_ptr(version()) }.to_string_lossy();
@@ -312,7 +321,7 @@ impl NativeTts {
         let generate = *unsafe {
             library.get::<unsafe extern "C" fn(
                 *const std::ffi::c_void,
-                *const i8,
+                *const std::ffi::c_char,
                 *const GenerationConfig,
                 Option<unsafe extern "C" fn(*const f32, i32, f32, *mut std::ffi::c_void) -> i32>,
                 *mut std::ffi::c_void,
@@ -405,7 +414,7 @@ impl NativeTts {
         }
         Ok(Self {
             _lib: library,
-            #[cfg(any(windows, target_os = "linux"))]
+            #[cfg(any(windows, target_os = "linux", target_os = "android"))]
             _onnx: onnx,
             handle,
             generate,
@@ -1486,14 +1495,47 @@ fn synthesize_remote(
     .map(|_| ())
 }
 
+/// Trusts the phone's own certificates. The default verifier asks Android through
+/// Java, which this process does not have.
+fn system_roots(builder: reqwest::blocking::ClientBuilder) -> reqwest::blocking::ClientBuilder {
+    #[cfg(target_os = "android")]
+    {
+        let folders = [
+            "/apex/com.android.conscrypt/cacerts",
+            "/system/etc/security/cacerts",
+        ];
+        let certificates: Vec<_> = folders
+            .iter()
+            .filter_map(|folder| std::fs::read_dir(folder).ok())
+            .map(|files| {
+                files
+                    .flatten()
+                    .filter_map(|file| std::fs::read(file.path()).ok())
+                    .filter_map(|pem| reqwest::Certificate::from_pem(&pem).ok())
+                    .collect::<Vec<_>>()
+            })
+            .find(|certificates| !certificates.is_empty())
+            .unwrap_or_default();
+        builder.tls_certs_only(certificates)
+    }
+    #[cfg(not(target_os = "android"))]
+    builder
+}
+
 fn main() -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(EnvFilter::from_default_env())
         .with_writer(std::io::stderr)
         .init();
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--plan")
+    {
+        return reader_core::launch::run_plan();
+    }
     let args = Args::parse();
     let budgets = request_budgets(&args);
-    let client = reqwest::blocking::Client::builder()
+    let client = system_roots(reqwest::blocking::Client::builder())
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(budgets.connect)
         .build()?;

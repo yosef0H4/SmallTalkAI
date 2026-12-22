@@ -21,7 +21,9 @@
   let previewError = $state("");
   let mounted = false;
   const transcriptId = $props.id();
-  const runtime = $derived(modules.runtimes.find(row => row.id === binding.runtime));
+  const runtime = $derived(modules.runtimes.find(row => binding.runtime
+    ? row.id === binding.runtime
+    : row.feature === feature && row.default));
   const model = $derived(modules.models.find(row => row.id === binding.model));
   const voice = $derived(binding.voice ?? (binding.model === "supertonic3" ? "sid:0" : "af_heart"));
   const voiceLanguage = $derived(language || model?.languages[0] || "en");
@@ -156,7 +158,7 @@
         readonly={feature === "stt"} value={feature === "tts" ? voiceText : transcript}
         oninput={event => { sampleText = event.currentTarget.value; }} dir="auto"></textarea>
     </div>
-  {:else}
+  {:else if ui.state?.platform !== "android"}
     <div class="reading-actions">
       <button type="button" disabled={busy} aria-busy={busy} onclick={test}>
         {t(ocrChanged ? "setup.save_copy" : "reading.copy_region")}

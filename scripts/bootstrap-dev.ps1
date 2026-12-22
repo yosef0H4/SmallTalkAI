@@ -1,5 +1,5 @@
 param(
-    [string]$RuntimeUrl = "https://github.com/mudler/parakeet.cpp/releases/download/v0.5.0/parakeet-v0.5.0-lib-win-vulkan-x64.zip",
+    [string]$RuntimeUrl = "https://github.com/mudler/parakeet.cpp/releases/download/v0.6.1/parakeet-v0.6.1-lib-win-vulkan-x64.zip",
     [switch]$SkipToolInstall,
     [switch]$SkipRuntime,
     [switch]$SkipBuild,

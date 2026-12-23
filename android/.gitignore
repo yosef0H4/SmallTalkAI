@@ -1,0 +1,10 @@
+.cache/
+.gradle/
+build/
+app/build/
+app/src/main/jniLibs/
+app/src/main/assets/*
+!app/src/main/assets/LICENSE-Lucide.txt
+PLAN.md
+rust/target/
+local.properties

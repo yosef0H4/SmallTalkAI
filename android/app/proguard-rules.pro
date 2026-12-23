@@ -1,0 +1,2 @@
+-keep class ai.smalltalk.android.Native { native <methods>; }
+-keepclassmembers class ai.smalltalk.android.SetupActivity$SettingsBridge { @android.webkit.JavascriptInterface <methods>; }

@@ -21,6 +21,8 @@ pub mod residency;
 pub mod secrets;
 pub mod text;
 pub mod text_prep;
+#[cfg(target_os = "linux")]
+pub mod wait;
 #[cfg(windows)]
 pub mod windows_job;
 pub mod wire;

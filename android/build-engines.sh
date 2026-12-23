@@ -33,6 +33,16 @@ cmake -S "$cache/CrispASR" -B "$cache/vulkan-arm64" "${android[@]}" -DBUILD_SHAR
     "-DVulkan_GLSLC_EXECUTABLE=$ndk/shader-tools/linux-x86_64/glslc"
 cmake --build "$cache/vulkan-arm64" --target crispasr-lib --parallel "$jobs"
 
+# The processor part again for newer cores. The app picks one of them when it loads the engine.
+# Not with +fp16: it adds up in half precision, which can change the text.
+for feature in dotprod i8mm; do
+    arch=armv8.2-a+dotprod
+    [ "$feature" = i8mm ] && arch=$arch+i8mm
+    cmake -S "$cache/CrispASR" -B "$cache/cpu-$feature-arm64" "${android[@]}" -DBUILD_SHARED_LIBS=ON \
+        -DCRISPASR_BUILD_EXAMPLES=OFF -DCRISPASR_BUILD_TESTS=OFF -DCRISPASR_BUILD_SERVER=OFF "-DGGML_CPU_ARM_ARCH=$arch"
+    cmake --build "$cache/cpu-$feature-arm64" --target ggml-cpu --parallel "$jobs"
+done
+
 if [ ! -d "$cache/parakeet" ]; then
     git clone https://github.com/mudler/parakeet.cpp "$cache/parakeet"
     git -C "$cache/parakeet" checkout 5c9b0fbbd8e611d88e47d7e1ebae9bca9b447e8f

@@ -175,11 +175,13 @@ impl OverlayContent {
         }
     }
 
+    pub(super) fn notice_expires_at(&self) -> Option<Instant> {
+        self.notice.as_ref().and_then(|notice| notice.expires_at)
+    }
+
     pub(super) fn expire_notice(&mut self, now: Instant) -> bool {
         let expired = self
-            .notice
-            .as_ref()
-            .and_then(|notice| notice.expires_at)
+            .notice_expires_at()
             .is_some_and(|deadline| now >= deadline);
         if expired {
             self.notice = None;

@@ -94,8 +94,12 @@ export function changedPaths(
     changedPaths(b[k], a[k], prefix ? `${prefix}.${k}` : k),
   );
 }
+let keysTimer: ReturnType<typeof setTimeout> | undefined;
 export async function refreshState(reloaded = false, signal?: AbortSignal) {
   const next = await api<SettingsState>("/api/state", undefined, signal);
+  // The desktop keyring is still locked. Ask again until it is known which keys are saved.
+  clearTimeout(keysTimer);
+  if (next.cleanup?.keys_pending) keysTimer = setTimeout(() => void refreshState().catch(() => {}), 3000);
   if (next.config) assertConfig(next.config);
   const discovery = ui.state?.keyboard_languages;
   ui.state = {
@@ -386,6 +390,7 @@ export function delay(ms: number, signal: AbortSignal): Promise<void> {
   });
 }
 export function dispose() {
+  clearTimeout(keysTimer);
   clearTimeout(noticeTimer);
 }
 

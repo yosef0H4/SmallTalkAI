@@ -518,6 +518,12 @@ external copy, then exit without leaving its socket behind.
 The fixture records MIME request names only, so a warm hit can be distinguished
 from another full backup. The original cold-owner suite remains separate.
 
+`python3 scripts/test-linux-clipboard-cache.py` checks the same buffer without a
+keyboard: eight pastes, each followed by the original text or binary clipboard,
+and an idle buffer that never wakes up. It needs a compositor with
+ext-data-control. KWin 6.3 has none, so pass `--compositor sway` with Sway 1.12
+or later there.
+
 The GTK fixtures in the Wayland clipboard suite disable their own AT-SPI bridge:
 Fedora GTK3 can crash in its key-snooper callback list with the private registry,
 and the deliberately stalled image provider must not block unrelated foreground

@@ -107,6 +107,8 @@ pub fn init_component(component: &str, path: &Path, level: &LogLevel) -> Result<
     } else {
         effective_level.tracing_filter().to_owned()
     };
+    // The sound library calls each connection we close an error.
+    let filter = format!("{filter},pulseaudio::client::reactor=off");
     tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::new(filter))
         .with_writer(writer)

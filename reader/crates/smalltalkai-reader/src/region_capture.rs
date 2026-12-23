@@ -143,7 +143,7 @@ fn portal_capture(current: &impl Fn() -> bool) -> Result<PathBuf> {
             let response = Screenshot::request()
                 .interactive(true)
                 .modal(true)
-                .target(AvailableTargets::Area)
+                .target(AvailableTargets::AREA)
                 .send()
                 .await?;
             Ok::<_, ashpd::Error>(response.response()?.uri().as_str().to_owned())

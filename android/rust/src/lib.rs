@@ -61,21 +61,25 @@ pub extern "system" fn Java_ai_smalltalk_android_Native_transcriptionPrompt(
 #[path = "../../../src/common/stuck_deadline.rs"]
 mod stuck_deadline;
 
+// Without this, Linux looks inside a "src/infer" folder that does not exist.
+#[path = "."]
 mod infer {
-    #[path = "../../../../src/infer/chunks.rs"]
+    #[path = "../../../src/infer/chunks.rs"]
     pub mod chunks;
-    #[path = "../../../../src/infer/crispasr.rs"]
+    #[path = "../../../src/infer/crispasr.rs"]
     pub mod crispasr;
     #[cfg(target_os = "android")]
     #[allow(dead_code)]
-    #[path = "../../../../src/infer/parakeet_native.rs"]
+    #[path = "../../../src/infer/parakeet_native.rs"]
     pub mod parakeet_native;
-    #[path = "../../../../reader/crates/reader-core/src/processor.rs"]
+    #[path = "../../../reader/crates/reader-core/src/processor.rs"]
     pub mod processor;
 }
 
 use infer::{
-    chunks::{append_chunk_text, next_pcm_chunk_len, recording_excerpt, transcribe_pcm_chunks, transcribe_remaining},
+    chunks::{
+        append_chunk_text, next_pcm_chunk_len, recording_excerpt, speech_has_ended, transcribe_pcm_chunks, transcribe_remaining, warm_up,
+    },
     crispasr::CrispAsr,
 };
 use stuck_deadline::{base_deadline, Hardware, Phase};
@@ -240,6 +244,14 @@ pub extern "system" fn Java_ai_smalltalk_android_Native_nextChunk(
     if len == samples.len() { 0 } else { len as jint }
 }
 
+/// Whether the speaker has clearly finished, judged by the end of the recording.
+#[no_mangle]
+pub extern "system" fn Java_ai_smalltalk_android_Native_speechHasEnded(env: JNIEnv, _class: JClass, pcm: JShortArray) -> jboolean {
+    let mut samples = vec![0; env.get_array_length(&pcm).unwrap_or(0) as usize];
+    let read = env.get_short_array_region(&pcm, 0, &mut samples).is_ok();
+    jboolean::from(read && speech_has_ended(&samples))
+}
+
 #[no_mangle]
 pub extern "system" fn Java_ai_smalltalk_android_Native_joinChunks(
     mut env: JNIEnv,
@@ -308,6 +320,20 @@ pub extern "system" fn Java_ai_smalltalk_android_Native_transcribe(
         Ok(text) => new_string(&mut env, &text),
         Err(error) => new_string(&mut env, &format!("\u{1}{error:#}")),
     }
+}
+
+/// Runs one round of silence through the loaded model. Returns whether another one helps.
+#[no_mangle]
+pub extern "system" fn Java_ai_smalltalk_android_Native_warmUp(_env: JNIEnv, _class: JClass, round: jint) -> jboolean {
+    let engine = ENGINE.lock().unwrap_or_else(|poison| poison.into_inner());
+    let round = round.max(0) as usize;
+    let more = match engine.as_ref() {
+        Some(Engine::CrispAsr(engine)) => warm_up(round, |silence| engine.transcribe_pcm16_16k(silence)),
+        #[cfg(target_os = "android")]
+        Some(Engine::Parakeet(engine)) => warm_up(round, |silence| engine.transcribe_pcm16_16k(silence)),
+        None => Ok(false),
+    };
+    jboolean::from(more.unwrap_or(false))
 }
 
 #[no_mangle]

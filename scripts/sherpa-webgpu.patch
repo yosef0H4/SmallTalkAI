@@ -3,7 +3,7 @@ index 8ab11a1..84a73e5 100644
 --- a/sherpa-onnx/c-api/c-api.cc
 +++ b/sherpa-onnx/c-api/c-api.cc
 @@ -6,6 +6,7 @@
-
+ 
  #include <algorithm>
  #include <cstring>
 +#include <exception>
@@ -11,9 +11,9 @@ index 8ab11a1..84a73e5 100644
  #include <sstream>
  #include <string>
 @@ -1627,7 +1628,13 @@ const SherpaOnnxOfflineTts *SherpaOnnxCreateOfflineTts(
-
+ 
    SherpaOnnxOfflineTts *tts = new SherpaOnnxOfflineTts;
-
+ 
 -  tts->impl = std::make_unique<sherpa_onnx::OfflineTts>(tts_config);
 +  try {
 +    tts->impl = std::make_unique<sherpa_onnx::OfflineTts>(tts_config);
@@ -22,40 +22,45 @@ index 8ab11a1..84a73e5 100644
 +    delete tts;
 +    return nullptr;
 +  }
-
+ 
    return tts;
  }
 diff --git a/sherpa-onnx/csrc/session.cc b/sherpa-onnx/csrc/session.cc
-index e5c220c..dfaeea9 100755
+index e5c220c..7b25586 100755
 --- a/sherpa-onnx/csrc/session.cc
 +++ b/sherpa-onnx/csrc/session.cc
 @@ -5,6 +5,7 @@
  #include "sherpa-onnx/csrc/session.h"
-
+ 
  #include <algorithm>
 +#include <cstdlib>
  #include <fstream>
  #include <sstream>
  #include <string>
-@@ -144,6 +145,21 @@ Ort::SessionOptions GetSessionOptionsImpl(
-
+@@ -144,6 +145,26 @@ Ort::SessionOptions GetSessionOptionsImpl(
+ 
    SplitProviderAndConfig(provider_str, new_provider_str, config);
-
+ 
 +  if (new_provider_str == "webgpu") {
 +    Ort::SessionOptions options;
 +    options.SetIntraOpNumThreads(num_threads);
 +    options.SetInterOpNumThreads(num_threads);
++    // Waiting threads otherwise stay busy, which only wastes power.
++    options.AddConfigEntry("session.intra_op.allow_spinning", "0");
 +    if (std::getenv("SMALLTALKAI_SHERPA_WEBGPU_TRACE")) {
 +      options.SetLogSeverityLevel(0);
 +    }
 +    const char *index = std::getenv("SMALLTALKAI_WEBGPU_ADAPTER_INDEX");
-+    const char *keys[] = {index ? "adapterIndex" : "powerPreference"};
-+    const char *values[] = {index ? index : "high-performance"};
++    // One node name per line. These run on the CPU.
++    const char *cpu_nodes = std::getenv("SMALLTALKAI_SHERPA_WEBGPU_CPU_NODES");
++    const char *keys[] = {index ? "adapterIndex" : "powerPreference",
++                          "forceCpuNodeNames"};
++    const char *values[] = {index ? index : "high-performance", cpu_nodes};
 +    Ort::ThrowOnError(Ort::GetApi().SessionOptionsAppendExecutionProvider(
-+        options, "WebGPU", keys, values, 1));
++        options, "WebGPU", keys, values, cpu_nodes ? 2 : 1));
 +    return options;
 +  }
 +
    Provider p = StringToProvider(new_provider_str);
-
+ 
    Ort::SessionOptions sess_opts;

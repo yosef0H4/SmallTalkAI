@@ -16,16 +16,42 @@ Goal: the app should run all day unnoticed, and feel instant when used. Keep Aut
 | Copied text | Windows announces a copy. Nothing polls. |
 | After an update | The installer starts each program once, because the antivirus check of a new program can take 25 s. |
 
-## Still open, best judged on a slower computer
+## What the Linux and Android pass changed
 
-These are ideas, not measured wins. None of the changes above has been built or run on Linux.
+Measured on a 4-core i5-7600K from 2017 with a GTX 1070, medians of the release builds before and after.
 
-- **Linux shell (`src/bin/smalltalkai_linux.rs`).** Commands still start `smalltalkai-ctl`. `ipc_server` and `local_client` may allow direct requests, as on Windows. Several loops wake every 200 to 750 ms.
-- **X11 clipboard.** `start_clipboard_listener` checks every 50 ms. Waiting on the connection would avoid that.
-- **CPU dictation.** Transcribing at pauses while the user still talks would hide most of the work. Compare the final text with a whole-recording run on many clips first.
-- **Thread counts.** `fast_cores()` and the limits in `crispasr.rs` and `smalltalkai-tts` were chosen on a 16-thread desktop. Check them on 2 and 4 cores, including CPU time and heat.
-- **Cold starts.** Measure from starting the worker to the first text with the model file out of the disk cache.
-- **Memory.** Look at the peak while loading as well as the size at rest.
+| Path | Change | Before | After |
+| --- | --- | --- | --- |
+| Key release to text, Cohere nano q4_k, GPU, 7.4 s clip | Shell commands ask the service directly, and events are pushed | 464 ms | 251 ms |
+| The same with Cohere 2.0 q4_k, GPU | | 633 ms | 436 ms |
+| The same with Cohere nano q4_k, CPU | | 647 ms | 445 ms |
+| The first dictation after an install or driver update, Cohere nano, GPU | The warm-up covers longer recordings when the driver had nothing saved (`chunks::warm_up`) | 1038 ms | 318 ms |
+| Listening while idle | The microphone is read from PulseAudio/PipeWire in larger blocks (`pulse_input.rs`) | 4.5 % CPU | 0.1 % |
+| Idle shell | Loops wait for events (`reader_core::wait`) instead of polling | 110 wakeups/s | 2 |
+| Idle Wayland overlay | It sleeps until a command, a compositor event or the end of a notice | 63 wakeups/s | 0 |
+| Wayland clipboard buffer | It sleeps until the clipboard changes | 99 wakeups/s | 0 |
+| Kokoro, GPU, 4.2 s of speech | The recurrent layers run on the processor (`KOKORO_CPU_NODES`) | 831 ms | 358 ms |
+| Kokoro, CPU, 4.2 s of speech | One thread for each physical core, up to six | 1958 ms | 1431 ms |
+| Image text, CPU, full page | Scale and shift steps become part of the convolutions (`fold.rs`), on the bundled ONNX Runtime | 5272 ms | 2747 ms |
+| Image text, GPU, full page | The same model change | 614 ms | 509 ms |
+| Opening Settings | WebKitGTK draws no frame while hidden, so the window no longer waits for one | 678 ms | 436 ms |
+| Settings with a locked keyring | Saved keys are looked up in the background | empty until unlocked | opens normally |
+
+On phones, `libggml-cpu.so` had no code for the dot-product instructions of newer cores. The APK now ships two more builds of it, and `preload_processor_library` picks one. They leave out half-precision arithmetic, which can change the text. The keyboard's stop delay ends as soon as speech has clearly ended. The keyboard's engine also warms up after loading, which it never did before. None of this has been timed on a phone.
+
+The model change moves numbers by float rounding only. The four test images gave the same text on the CPU and the GPU.
+
+## Tried and not kept
+
+- **Transcribing at pauses while the user still talks.** The words stay the same, but the text depends on how much quiet follows the speech. Of 43 cuts, 6 changed with Cohere nano and 4 with Cohere 2.0 when 240 ms of quiet became 1.2 s, almost always in punctuation or spelling. Neither version was better.
+- **Cohere's other Vulkan switches** (`CRISPASR_COHERE_V2_*`). The text was the same, but the best one saved 4 %.
+- **Leaving out Kokoro's Chinese word list.** It saves 80 ms of a 1.65 s start, but an English voice could no longer read Chinese words.
+
+## Still open
+
+- Kokoro still needs about 1.65 s to start on the GPU. ONNX Runtime spends 0.6 s of that reading and optimizing the model.
+- Cohere computes its sound features on one thread, about 57 ms for 16 s of audio.
+- While a model is loaded, the NVIDIA driver's own threads wake up about 118 times a second.
 
 ## Measuring
 
@@ -33,3 +59,4 @@ These are ideas, not measured wins. None of the changes above has been built or 
 - Launch workers with the environment from `configure_worker_libraries`. Without it, the overlay layers hide the real result.
 - Compare transcripts between builds with the same clips, not only times.
 - `scripts/bench-windows.py` measures installed Windows workers. [performance.md](performance.md) holds the older full-app figures.
+- On Linux, `scripts/bench-linux.py` measures the whole app on a private desktop, and `scripts/bench-linux-workers.py` measures one worker and prints its output. `scripts/test-linux-clipboard-cache.py` also reports idle wakeups.

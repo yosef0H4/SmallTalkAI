@@ -36,7 +36,7 @@ def need(path: str, *needles: str) -> str:
     return body
 
 
-need("Cargo.toml", 'features = ["pipewire", "pulseaudio"]', 'libloading = "0.8"')
+need("Cargo.toml", 'features = ["pipewire", "pulseaudio"]', 'libloading = "0.9"')
 need(
     "src/capture/audio.rs",
     'cfg(any(windows, target_os = "linux"))',
@@ -79,7 +79,7 @@ if not (ROOT / "scripts/test-linux-overlay-output-loss.py").is_file():
 need("resources/smalltalkai-paste.c", 'adapted from OpenWhispr', 'PASTE_MODE_SHIFT_INSERT', '--detect-terminal', '--active-app', 'active_app_atspi', 'RemoteDesktop', '--ctrl-v', 'force_ctrl_v ? PASTE_MODE_CTRL_V')
 need("src/bin/smalltalkai_linux.rs", 'desktop_input', 'send_paste_key', '"kind":"text"')
 need("reader/crates/smalltalkai-reader/src/read_along_capture/kde_backend.rs", 'workspace.stackingOrder', 'crate::portal_input::run', 'fn input_ready', 'smalltalkai-kwin-query.lock', 'unload_script')
-need("reader/crates/smalltalkai-reader/src/portal_input.rs", 'DeviceType::Keyboard', 'PersistMode::ExplicitlyRevoked', 'restore_token', 'KeyState::Released', 'connect_to_eis', 'canceled')
+need("reader/crates/smalltalkai-reader/src/portal_input.rs", 'DeviceType::KEYBOARD', 'PersistMode::ExplicitlyRevoked', 'restore_token', 'KeyState::Released', 'connect_to_eis', 'canceled')
 need("scripts/build-smalltalkai-paste.py", 'libx11 development packages missing', 'HAVE_GIO')
 need("src/common/clipboard.rs", "output_bounded", "--foreground", "text/plain;charset=utf-8", "owner.verify()", "dictation superseded", "MAX_READ")
 need("src/bin/smalltalkai_linux.rs", "acquire_clipboard_lock", "file.try_lock()", "invalidate_delivery_session", "clipboard.verify()", "transcript retained in clipboard")
@@ -91,7 +91,7 @@ need("docs/linux-wayland.md", 'Shared shortcut fields remain in JSON', 'Same Par
 
 need("src/common/clipboard.rs", 'publish_private', '--sensitive')
 need("src/common/private_clipboard.rs", 'x-kde-passwordManagerHint', 'INCR', 'MAX_PAYLOAD')
-need("src/bin/smalltalkai_linux.rs", 'LinuxCommand::Repeat', 'shortcuts::ACTIONS', 'desktop_input', 'memory_delivery_command')
+need("src/bin/smalltalkai_linux.rs", 'LinuxCommand::Repeat', 'shortcuts::ACTIONS', 'desktop_input', 'service_request')
 need("src/shortcuts.rs", 'id: "retry"', 'retry_delivery_hotkey')
 helper_source = need("resources/smalltalkai-paste.c", 'ATSPI_ROLE_PASSWORD_TEXT', 'g_dbus_connection_call_sync')
 for obsolete in ['XTestFakeKeyEvent', 'paste_via_uinput', 'insert_text_direct', 'activate_window(']:
@@ -161,7 +161,7 @@ need("scripts/package-linux-release.sh", "ls-files --cached --deduplicate", "':!
 
 need("src/bin/smalltalkai_capture.rs", "begin_delivery_session", "OverlayPrimary::WaitingForKeys")
 need("src/common/shell_protocol.rs", 'DeliveryProgress', 'PreparingClipboard', 'WaitingForPaste')
-need("src/bin/smalltalkai_linux.rs", 'memory_delivery_command_with_timeout', 'config.output.delivery_for_app(identity.as_deref())', 'fn paste_key_uses_the_resolved_delivery_mode')
+need("src/bin/smalltalkai_linux.rs", 'service_request(', 'config.output.delivery_for_app(identity.as_deref())', 'fn paste_key_uses_the_resolved_delivery_mode')
 need("scripts/test-linux-unicode-input.py", 'zero PRIMARY transfers', 'Smart Paste displaced original PRIMARY owner')
 
 need("src/infer/parakeet_native.rs", 'pcm_with_end_context', 'END_CONTEXT_SAMPLES', 'end_context_keeps_the_complete_original_audio')

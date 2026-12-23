@@ -237,8 +237,8 @@ fn linux_screenshots_require_a_backend_that_can_check_exclusions() {
 fn capture_wayland_portal(config: &ScreenshotConfig) -> Result<Option<DynamicImage>> {
     use ashpd::desktop::screenshot::{AvailableTargets, Screenshot};
     let target = match config.scope {
-        ScreenshotScope::ActiveWindow => AvailableTargets::ActiveWindow,
-        ScreenshotScope::FullScreen => AvailableTargets::Screen,
+        ScreenshotScope::ActiveWindow => AvailableTargets::ACTIVE_WINDOW,
+        ScreenshotScope::FullScreen => AvailableTargets::SCREEN,
     };
     let response = async_io::block_on(async {
         Screenshot::request()

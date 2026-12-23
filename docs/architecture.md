@@ -209,7 +209,17 @@ Routine unload stays in logs unless diagnostic overlay is enabled.
 Windows and Linux use the same overlay model for localized text, read-along
 progress, shortcut reminders, and notice priority and expiry. The Win32
 tooltip and Wayland layer surface handle placement, text shaping, and their
-own waveform update cadence.
+own waveform update cadence. The Wayland overlay sets no timer while it is
+hidden or shows fixed text.
+
+## Waiting on Linux
+
+The Linux shell, the clipboard buffer and the Reader's X11 clipboard listener
+sleep until something happens. `reader_core::wait` waits for file descriptors,
+the exit of a child process (`pidfd`), or a changed file (`inotify`, with a check
+every second where that is missing). Add new background work the same way rather
+than with a polling loop. `src/capture/pulse_input.rs` reads the microphone from
+PulseAudio or PipeWire directly, and CPAL remains the fallback.
 
 ## Install-relative runtime paths
 
@@ -265,6 +275,8 @@ from deletion, including assignments saved in an inactive selection mode.
 Dictation defaults to keyboard-language routing; reading defaults to automatic text-language routing, and OCR uses a single Paddle selection by default. Automatic reading detects each text unit with native fastText 0.7.8 and the bundled compressed `lid.176.ftz` model (CC BY-SA 3.0), then applies saved assignments and fallback. CLI and HTTP speech rendering use the same per-unit routing. Reader speech and OCR workers have independent warmth timeouts. Speech retains at most one active and one cached worker. The last successful speech route metadata is persisted as a hint, but does not load a model at startup. The resident controller and capture service remain separate from these disposable workers. Lifecycle notices identify the feature and model; reading phases reflect actual preparation, playback and completion.
 
 Local TTS bindings own voice choices, optional Kokoro lowercasing, and Supertonic generation steps (5–12). These generation-time options do not recycle the model worker. Speech cleanup defaults on, runs after language/model routing, preserves code context across chunks, and has a literal-input switch. Settings shows application-prepared text; the model frontend may still transform it. Normal tooltips identify the action, model and language; CPU/GPU verification remains in diagnostics. One shell-owned Abort chord cancels active dictation and reading/OCR work together.
+
+The OCR worker rewrites a Paddle model while loading it (`smalltalkai-ocr/src/fold.rs`): constant scale and shift steps become part of the convolution next to them. The files on disk stay as downloaded, and a model it does not understand loads unchanged. On Linux, CPU recognition uses the ONNX Runtime that the package ships for WebGPU, because its processor code is faster than that of the Sherpa download. Kokoro on WebGPU keeps its recurrent layers on the processor. The worker names them in `SMALLTALKAI_SHERPA_WEBGPU_CPU_NODES`, which the patched Sherpa adapter reads.
 
 Automatic local Paddle OCR uses CPU. Explicit GPU mode uses the selected CUDA or WebGPU runtime. After normal completion, each worker stays reusable until its configured idle timeout. Estimates do not cause immediate retirement; actual system memory pressure and explicit unload can release workers earlier.
 

@@ -20,6 +20,19 @@ pub fn fast_cores() -> usize {
     all
 }
 
+/// Cores that do not share their hardware with another one. `None` when the kernel does not say.
+#[cfg(target_os = "linux")]
+pub fn physical_cores() -> Option<usize> {
+    let all = std::thread::available_parallelism().ok()?.get();
+    let siblings: std::collections::HashSet<String> = (0..all)
+        .map(|core| {
+            let path = format!("/sys/devices/system/cpu/cpu{core}/topology/thread_siblings_list");
+            std::fs::read_to_string(path).ok()
+        })
+        .collect::<Option<_>>()?;
+    Some(siblings.len())
+}
+
 #[cfg(any(target_os = "linux", target_os = "android", test))]
 fn count_fast(ratings: &[u32]) -> usize {
     let strongest = ratings.iter().copied().max().unwrap_or(0);

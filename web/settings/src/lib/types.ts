@@ -149,6 +149,7 @@ export interface SettingsState {
   cleanup?: {
     compatible_key_saved?: boolean;
     chatgpt_connected?: boolean;
+    keys_pending?: boolean;
     auth_status?: { state: string; message?: string; code?: string };
     history: HistoryEntry[];
   };

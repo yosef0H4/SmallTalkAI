@@ -14,6 +14,7 @@ import android.os.SystemClock
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * The speech worker. It runs in the ":infer" process (see the manifest) and is
@@ -46,6 +47,7 @@ open class InferService : Service() {
 
     private lateinit var worker: Handler
     private var loadedKey: String? = null
+    private val waiting = AtomicInteger()
 
     private val messenger by lazy {
         Messenger(Handler(Looper.getMainLooper()) { message ->
@@ -56,7 +58,11 @@ open class InferService : Service() {
             if (what == MSG_HELLO) {
                 send(reply, MSG_HELLO, Process.myPid())
             } else {
-                worker.post { work(what, arg, data, reply) }
+                waiting.incrementAndGet()
+                worker.post {
+                    waiting.decrementAndGet()
+                    work(what, arg, data, reply)
+                }
             }
             true
         })
@@ -107,7 +113,12 @@ open class InferService : Service() {
                 Log.add(this, if (error == null) "Loaded in ${SystemClock.elapsedRealtime() - started} ms" else "Load failed: $error")
                 if (error == null) {
                     loadedKey = key
-                    send(reply, MSG_LOADED, 0, Bundle().apply { putLong("ms", SystemClock.elapsedRealtime() - started) })
+                    val loaded = SystemClock.elapsedRealtime()
+                    send(reply, MSG_LOADED, 0, Bundle().apply { putLong("ms", loaded - started) })
+                    // Usually the user is still talking. Real audio goes first.
+                    var round = 0
+                    while (waiting.get() == 0 && Native.warmUp(round++) && gpu) Unit
+                    if (round > 0) Log.add(this, "Warmed up in ${SystemClock.elapsedRealtime() - loaded} ms, $round rounds")
                 } else {
                     send(reply, MSG_ERROR, -1, Bundle().apply { putString("error", error) })
                 }

@@ -15,6 +15,18 @@ use tauri::{
     WindowEvent,
 };
 
+/// Shows the window once the page has drawn, or after `wait`. A hidden WebView can defer
+/// animation frames, and WebKitGTK draws none at all until the window shows.
+const SHOW_WHEN_DRAWN: &str = "(wait) => {
+    const ready = () => window.location.replace('/__settings_frame/ready');
+    const fallback = setTimeout(ready, wait);
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+        clearTimeout(fallback);
+        ready();
+    }));
+}";
+const FRAME_WAIT_MS: u32 = if cfg!(target_os = "linux") { 1 } else { 250 };
+
 // Match the Settings --paper colors while the WebView composites its first frame.
 const LIGHT_BACKGROUND: Color = Color(216, 216, 216, 255);
 const DARK_BACKGROUND: Color = Color(48, 48, 48, 255);
@@ -139,17 +151,7 @@ fn open_window(settings: DesktopSettings) -> Result<()> {
                     if finished {
                         publish_maximized(&window);
                         if !page_shown.load(Ordering::Relaxed) {
-                            // A hidden WebView can defer animation frames.
-                            let _ = window.eval(
-                                "(() => {
-                                    const ready = () => window.location.replace('/__settings_frame/ready');
-                                    const fallback = setTimeout(ready, 250);
-                                    requestAnimationFrame(() => requestAnimationFrame(() => {
-                                        clearTimeout(fallback);
-                                        ready();
-                                    }));
-                                })()",
-                            );
+                            let _ = window.eval(format!("({SHOW_WHEN_DRAWN})({FRAME_WAIT_MS})"));
                         }
                     }
                 })

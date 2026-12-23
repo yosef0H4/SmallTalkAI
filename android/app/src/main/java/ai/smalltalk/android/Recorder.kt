@@ -138,6 +138,11 @@ class Recorder(private val onLevel: (Float) -> Unit) {
     /** What is recorded so far, once it is longer than [more] samples. */
     fun peek(more: Int): ShortArray? = synchronized(lock) { if (size > more) buffer.copyOf(size) else null }
 
+    /** Whether the speaker has clearly finished. The last ten seconds decide. */
+    fun speechHasEnded() = Native.speechHasEnded(
+        synchronized(lock) { buffer.copyOfRange((size - RATE * 10).coerceAtLeast(0), size) },
+    )
+
     /** Forgets the first [count] samples, which are already text. */
     fun drop(count: Int) = synchronized(lock) {
         val left = (size - count).coerceAtLeast(0)

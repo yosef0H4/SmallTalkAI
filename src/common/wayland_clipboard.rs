@@ -65,16 +65,25 @@ pub enum CachePhase {
     Failed,
 }
 
-fn publish_status(status: &std::sync::Mutex<CacheStatus>, mut next: CacheStatus) {
+impl CacheStatus {
+    pub fn latest_event(&self) -> u64 {
+        self.events.last().map_or(0, |event| event.sequence)
+    }
+}
+
+/// The published status and a signal for clients that wait for its next event.
+type SharedStatus = (std::sync::Mutex<CacheStatus>, std::sync::Condvar);
+
+fn publish_status((status, _): &SharedStatus, mut next: CacheStatus) {
     let mut current = status.lock().unwrap();
     next.instance = current.instance;
     next.events = std::mem::take(&mut current.events);
     *current = next;
 }
 
-fn publish_event(status: &std::sync::Mutex<CacheStatus>, generation: u64, phase: CachePhase) {
+fn publish_event((status, changed): &SharedStatus, generation: u64, phase: CachePhase) {
     let mut status = status.lock().unwrap();
-    let sequence = status.events.last().map_or(1, |event| event.sequence + 1);
+    let sequence = status.latest_event() + 1;
     if status.events.len() == 32 {
         status.events.remove(0);
     }
@@ -83,6 +92,7 @@ fn publish_event(status: &std::sync::Mutex<CacheStatus>, generation: u64, phase:
         generation,
         phase,
     });
+    changed.notify_all();
     eprintln!(
         "[smalltalkai-linux] clipboard buffer generation={generation} phase={phase:?} formats={} bytes={}",
         status.formats, status.cached_bytes
@@ -114,27 +124,32 @@ pub fn serve_cache_daemon(socket_path: &Path) -> Result<()> {
         .with_context(|| format!("binding clipboard cache socket {}", socket_path.display()))?;
     let _socket_cleanup = SocketCleanup(socket_path.to_path_buf());
     std::fs::set_permissions(socket_path, std::fs::Permissions::from_mode(0o600))?;
-    let published_status = Arc::new(std::sync::Mutex::new(CacheStatus {
-        instance: std::process::id(),
-        generation: 0,
-        ready: false,
-        warming: true,
-        formats: 0,
-        cached_bytes: 0,
-        ..CacheStatus::default()
-    }));
+    let published_status = Arc::new((
+        std::sync::Mutex::new(CacheStatus {
+            instance: std::process::id(),
+            warming: true,
+            ..CacheStatus::default()
+        }),
+        std::sync::Condvar::new(),
+    ));
     let status_server = Arc::clone(&published_status);
     let (transaction_sender, transaction_receiver) = mpsc::channel();
+    // Written after each request, so the loop below can sleep until one arrives.
+    let (mut requested, request_signal) = std::io::pipe()?;
     std::thread::spawn(move || loop {
         match listener.accept() {
             Ok((stream, _)) => {
                 if !is_same_user(&stream).unwrap_or(false) {
                     continue;
                 }
-                let status = status_server.lock().unwrap().clone();
+                let status = Arc::clone(&status_server);
                 let sender = transaction_sender.clone();
+                let signal = request_signal.try_clone();
                 std::thread::spawn(move || {
-                    if let Err(error) = handle_cache_request(stream, &status, &sender) {
+                    let result = signal
+                        .map_err(anyhow::Error::from)
+                        .and_then(|signal| handle_cache_request(stream, &status, &sender, signal));
+                    if let Err(error) = result {
                         eprintln!("[smalltalkai-linux] clipboard cache request failed: {error:#}");
                     }
                 });
@@ -165,7 +180,7 @@ pub fn serve_cache_daemon(socket_path: &Path) -> Result<()> {
     let mut cache_ready = false;
     let mut enabled = true;
     loop {
-        pump(&mut queue, &mut state, &connection)?;
+        let mut transacted = false;
         let selected = state.clipboard.clone();
         if enabled && state.restored_sources.is_empty() && selected != cached_offer {
             // Drop the old generation before reading the replacement. A
@@ -307,6 +322,7 @@ pub fn serve_cache_daemon(socket_path: &Path) -> Result<()> {
                         // A transaction may have changed clipboard ownership.
                         // Repump and invalidate the cache before serving another
                         // queued client against the previous offer generation.
+                        transacted = true;
                         break;
                     }
                 }
@@ -315,20 +331,42 @@ pub fn serve_cache_daemon(socket_path: &Path) -> Result<()> {
         if !enabled && state.restored_sources.is_empty() {
             return Ok(());
         }
-        std::thread::sleep(Duration::from_millis(10));
+        let busy = transacted
+            || state.clipboard != selected
+            || (enabled && state.restored_sources.is_empty() && state.clipboard != cached_offer);
+        let wait = if busy { 10 } else { -1 };
+        if pump_or(&mut queue, &mut state, &connection, Some(&requested), wait)? {
+            // One byte per request. Several at once are all taken from the channel above.
+            let _ = requested.read(&mut [0; 64])?;
+        }
     }
 }
 
 fn handle_cache_request(
     stream: UnixStream,
-    status: &CacheStatus,
+    status: &SharedStatus,
     transactions: &mpsc::Sender<CacheRequest>,
+    mut signal: std::io::PipeWriter,
 ) -> Result<()> {
     stream.set_read_timeout(Some(Duration::from_secs(2)))?;
     let mut reader = std::io::BufReader::new(stream.try_clone()?);
     let line = read_bounded_line(&mut reader, MAX_FORMAT + 256)?;
     if line == b"status\n" {
-        return serve_cache_status(stream, status);
+        let status = status.0.lock().unwrap().clone();
+        return serve_cache_status(stream, &status);
+    }
+    if let Some(known) = line.strip_prefix(b"wait ") {
+        let (instance, sequence, milliseconds): (u32, u64, u64) = serde_json::from_slice(known)?;
+        let (current, _) = status
+            .1
+            .wait_timeout_while(
+                status.0.lock().unwrap(),
+                Duration::from_millis(milliseconds),
+                |status| status.instance == instance && status.latest_event() == sequence,
+            )
+            .unwrap();
+        let current = current.clone();
+        return serve_cache_status(stream, &current);
     }
     if line == b"disable\n" || line == b"enable\n" {
         let request = if line == b"disable\n" {
@@ -339,6 +377,7 @@ fn handle_cache_request(
         transactions
             .send(request)
             .map_err(|_| anyhow::anyhow!("clipboard cache service stopped"))?;
+        signal.write_all(b"!")?;
         return Ok(());
     }
     #[derive(serde::Deserialize)]
@@ -357,7 +396,9 @@ fn handle_cache_request(
             request.primary,
             request.text,
         ))
-        .map_err(|_| anyhow::anyhow!("clipboard transaction service stopped"))
+        .map_err(|_| anyhow::anyhow!("clipboard transaction service stopped"))?;
+    signal.write_all(b"!")?;
+    Ok(())
 }
 
 fn read_bounded_line(reader: &mut impl BufRead, limit: usize) -> Result<Vec<u8>> {
@@ -418,11 +459,29 @@ fn serve_cache_status(mut stream: UnixStream, status: &CacheStatus) -> Result<()
 }
 
 pub fn query_cache_status(socket_path: &Path) -> Result<CacheStatus> {
+    ask_cache_status(socket_path, "status", Duration::ZERO)
+}
+
+/// Answers once there is a newer event than in `known`, or after `timeout`.
+pub fn wait_cache_status(
+    socket_path: &Path,
+    known: &CacheStatus,
+    timeout: Duration,
+) -> Result<CacheStatus> {
+    let known = serde_json::to_string(&(
+        known.instance,
+        known.latest_event(),
+        timeout.as_millis() as u64,
+    ))?;
+    ask_cache_status(socket_path, &format!("wait {known}"), timeout)
+}
+
+fn ask_cache_status(socket_path: &Path, request: &str, wait: Duration) -> Result<CacheStatus> {
     let mut stream = UnixStream::connect(socket_path)
         .with_context(|| format!("connecting to clipboard cache {}", socket_path.display()))?;
-    stream.set_read_timeout(Some(Duration::from_secs(1)))?;
+    stream.set_read_timeout(Some(wait + Duration::from_secs(1)))?;
     stream.set_write_timeout(Some(Duration::from_secs(1)))?;
-    writeln!(stream, "status")?;
+    writeln!(stream, "{request}")?;
     stream.flush()?;
     let mut response = String::new();
     std::io::BufReader::new(stream).read_line(&mut response)?;
@@ -920,16 +979,37 @@ impl Dispatch<source::ExtDataControlSourceV1, (u64, bool)> for State {
 }
 
 fn pump(queue: &mut EventQueue<State>, state: &mut State, connection: &Connection) -> Result<()> {
-    queue.dispatch_pending(state)?;
+    pump_or(queue, state, connection, None, 10).map(drop)
+}
+
+/// Handles compositor events, waiting up to `timeout` milliseconds for one, or forever when it is
+/// negative. `other` ends the wait too; returns whether it did.
+fn pump_or(
+    queue: &mut EventQueue<State>,
+    state: &mut State,
+    connection: &Connection,
+    other: Option<&std::io::PipeReader>,
+    timeout: i32,
+) -> Result<bool> {
+    let handled = queue.dispatch_pending(state)?;
     connection.flush()?;
+    let mut other_ready = false;
+    // Events that were already here may have changed what the caller waits for.
+    let timeout = if handled > 0 { 0 } else { timeout };
     if let Some(guard) = queue.prepare_read() {
-        let mut poll = libc::pollfd {
-            fd: connection.as_fd().as_raw_fd(),
+        let polled = |fd| libc::pollfd {
+            fd,
             events: libc::POLLIN,
             revents: 0,
         };
-        let ready = unsafe { libc::poll(&mut poll, 1, 10) };
-        if ready > 0 {
+        let mut polls = [
+            polled(connection.as_fd().as_raw_fd()),
+            // Negative descriptors are skipped.
+            polled(other.map_or(-1, |other| other.as_raw_fd())),
+        ];
+        let ready = unsafe { libc::poll(polls.as_mut_ptr(), 2, timeout) };
+        other_ready = ready > 0 && polls[1].revents != 0;
+        if ready > 0 && polls[0].revents != 0 {
             guard.read()?;
         } else {
             drop(guard);
@@ -939,7 +1019,7 @@ fn pump(queue: &mut EventQueue<State>, state: &mut State, connection: &Connectio
     if state.errors {
         bail!("Wayland clipboard device disconnected");
     }
-    Ok(())
+    Ok(other_ready)
 }
 
 fn backup(
@@ -1289,10 +1369,8 @@ mod backup_tests {
 
     #[test]
     fn phase_events_are_bounded_and_survive_status_updates() {
-        let status = std::sync::Mutex::new(CacheStatus {
-            instance: 123,
-            ..CacheStatus::default()
-        });
+        let status = SharedStatus::default();
+        status.0.lock().unwrap().instance = 123;
         for generation in 1..=20 {
             publish_event(&status, generation, CachePhase::Buffering);
             publish_event(&status, generation, CachePhase::Ready);
@@ -1305,7 +1383,7 @@ mod backup_tests {
                 ..CacheStatus::default()
             },
         );
-        let status = status.lock().unwrap();
+        let status = status.0.lock().unwrap();
         assert_eq!(status.instance, 123);
         assert_eq!(status.events.len(), 32);
         assert_eq!(status.events.first().unwrap().sequence, 9);
@@ -1314,6 +1392,39 @@ mod backup_tests {
         let json = serde_json::to_string(&*status).unwrap();
         assert!(json.len() < 16384);
         assert!(!json.contains("text"));
+    }
+
+    #[test]
+    fn a_waiting_client_is_answered_by_the_next_event() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("cache");
+        let listener = UnixListener::bind(&path).unwrap();
+        let shared = Arc::new(SharedStatus::default());
+        shared.0.lock().unwrap().instance = 7;
+        let server = Arc::clone(&shared);
+        std::thread::spawn(move || {
+            let (sender, _receiver) = mpsc::channel();
+            for stream in listener.incoming() {
+                let signal = std::io::pipe().unwrap().1;
+                handle_cache_request(stream.unwrap(), &server, &sender, signal).unwrap();
+            }
+        });
+        // A client that knows nothing yet gets the present state at once.
+        let known =
+            wait_cache_status(&path, &CacheStatus::default(), Duration::from_secs(5)).unwrap();
+        assert_eq!((known.instance, known.latest_event()), (7, 0));
+        // Nothing new: the answer comes after the client's own limit.
+        let same = wait_cache_status(&path, &known, Duration::from_millis(20)).unwrap();
+        assert_eq!(same, known);
+        let copied = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            publish_event(&shared, 0, CachePhase::Buffering);
+        });
+        let started = Instant::now();
+        let next = wait_cache_status(&path, &known, Duration::from_secs(5)).unwrap();
+        assert_eq!(next.latest_event(), 1);
+        assert!(started.elapsed() < Duration::from_secs(4));
+        copied.join().unwrap();
     }
 
     #[test]

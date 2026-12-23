@@ -279,15 +279,15 @@ impl Connection {
         std::fs::create_dir_all(reader_core::config::data_dir())?;
         let token = std::fs::read_to_string(&path).ok();
         let device = if pointer {
-            DeviceType::Pointer
+            DeviceType::POINTER
         } else {
-            DeviceType::Keyboard
+            DeviceType::KEYBOARD
         };
         request(
             portal.select_devices(
                 &session.0,
                 SelectDevicesOptions::default()
-                    .set_devices(Some(device.into()))
+                    .set_devices(Some(device))
                     .set_persist_mode(PersistMode::ExplicitlyRevoked)
                     .set_restore_token(token.as_deref().map(str::trim)),
             ),

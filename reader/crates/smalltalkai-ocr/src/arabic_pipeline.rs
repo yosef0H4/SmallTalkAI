@@ -55,12 +55,12 @@ impl ArabicPipeline {
             .context("reading OCR character dictionary")?;
         let detection = TextDetectionPredictor::builder()
             .with_ort_config(ort.clone())
-            .build(model_dir.join(&profile.detector))
+            .build(crate::fold::load(&model_dir.join(&profile.detector))?)
             .map_err(|error| anyhow::anyhow!("loading OCR detector: {error}"))?;
         let recognition = TextRecognitionPredictor::builder()
             .character_dict(dictionary.lines().map(str::to_owned).collect())
             .with_ort_config(ort)
-            .build(model_dir.join(&profile.recognizer))
+            .build(crate::fold::load(&model_dir.join(&profile.recognizer))?)
             .map_err(|error| anyhow::anyhow!("loading OCR recognizer: {error}"))?;
         Ok(Self {
             detection,

@@ -21,6 +21,9 @@ import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputMethodManager
 import kotlin.math.abs
 
+/** The longest stop delay that is only there to keep the last word, as on the desktop. */
+private const val SYLLABLE_GRACE_MS = 500L
+
 /**
  * The dictation keyboard. One talk key (tap to start and finish, hold to talk until
  * release, or only one of the two), and the few editing keys dictation needs.
@@ -495,6 +498,7 @@ class DictationIme : InputMethodService(), InferClient.Listener {
         // A server gets the whole recording, and so does a model that is set to one shot.
         val remote = allowsRemote && prefs.remoteFor(prefs.language) != null
         main.removeCallbacks(slice)
+        main.removeCallbacks(endRecording) // left over from a recording that was cancelled
         if (!prefs.oneShot && !remote) main.postDelayed(slice, 500)
     }
 
@@ -509,14 +513,30 @@ class DictationIme : InputMethodService(), InferClient.Listener {
     /** The display has two short lines, and the last words say best where the dictation is. */
     private fun newest(text: String) = if (text.length <= 34) text else "…" + text.takeLast(34).substringAfter(' ')
 
-    /** Keeps listening for the shared stop delay, so the last word is not cut. Pressing again ends it now. */
+    /**
+     * Keeps listening for the shared stop delay, so the last word is not cut. Pressing again ends it now.
+     * A short delay also ends once the speaker has clearly finished, as on the desktop. Someone who
+     * chose a longer one wants the time.
+     */
     private fun finishRecording() {
         val waiting = main.hasCallbacks(endRecording)
         main.removeCallbacks(endRecording)
-        if (waiting || prefs.stopGraceMs == 0L) endRecording.run() else main.postDelayed(endRecording, prefs.stopGraceMs)
+        val grace = prefs.stopGraceMs
+        stopAt = SystemClock.uptimeMillis() + if (waiting) 0 else grace
+        stopWhenQuiet = grace <= SYLLABLE_GRACE_MS
+        endRecording.run()
     }
 
-    private val endRecording = Runnable { if (mode == Mode.RECORDING) endRecording() }
+    private var stopAt = 0L
+    private var stopWhenQuiet = false
+    private val endRecording = object : Runnable {
+        override fun run() {
+            if (mode != Mode.RECORDING) return
+            val left = stopAt - SystemClock.uptimeMillis()
+            if (left <= 0 || stopWhenQuiet && recorder.speechHasEnded()) endRecording()
+            else main.postDelayed(this, if (stopWhenQuiet) minOf(left, 40L) else left)
+        }
+    }
 
     private fun endRecording() {
         val pcm = recorder.stop()

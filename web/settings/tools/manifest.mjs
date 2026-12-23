@@ -18,6 +18,13 @@ const files = [
   "svelte.config.js",
 ].sort();
 const assets = ["index.html", "app.js", "styles.css", "arabic.woff2", "settings-sans.woff2", "settings-sans-license.txt"];
+// Git checks these files out with LF, but an editor on Windows can leave CRLF behind. The
+// hashes would then match on that computer only.
+if (!process.argv.includes("--verify"))
+  for (const p of files.filter((p) => !p.endsWith(".woff2"))) {
+    const text = readFileSync(p, "latin1");
+    if (text.includes("\r\n")) writeFileSync(p, text.replaceAll("\r\n", "\n"), "latin1");
+  }
 const manifest = {
   sources: Object.fromEntries(files.map((p) => [p, hash(p)])),
   shared_sources: Object.fromEntries(["assets/fonts/NotoSansArabic-Regular.ttf", "assets/fonts/NotoSansArabic-Regular.woff2", "assets/fonts/LICENSE-NotoSansArabic.txt"].map(p => [p, hash(`../../${p}`)])),

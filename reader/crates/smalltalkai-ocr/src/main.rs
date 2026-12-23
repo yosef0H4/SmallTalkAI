@@ -15,6 +15,7 @@ use std::time::Duration;
 use tracing_subscriber::EnvFilter;
 
 mod arabic_pipeline;
+mod fold;
 mod webgpu;
 
 enum LocalPipeline {
@@ -128,6 +129,13 @@ fn load_ocr(args: &Args) -> Result<OcrEngine> {
         .runtime_dir
         .as_ref()
         .context("local OCR needs --runtime-dir")?;
+    // The package brings a newer ONNX Runtime for the GPU. Its processor kernels are faster too.
+    #[cfg(target_os = "linux")]
+    let bundled = (args.device == "cpu")
+        .then(|| reader_core::routing::bundled_asset("paddle-webgpu-linux"))
+        .flatten();
+    #[cfg(target_os = "linux")]
+    let runtime_dir = bundled.as_ref().unwrap_or(runtime_dir);
     let library = webgpu::ort_library(runtime_dir);
     let library = args.library.as_ref().unwrap_or(&library);
     #[cfg(windows)]
@@ -167,8 +175,8 @@ fn load_ocr(args: &Args) -> Result<OcrEngine> {
     };
     let profile = reader_core::paddle::PaddleProfile::for_directory(model_dir)?;
     let mut builder = OAROCRBuilder::new(
-        model_dir.join(&profile.detector),
-        model_dir.join(&profile.recognizer),
+        fold::load(&model_dir.join(&profile.detector)).context("reading the OCR detector")?,
+        fold::load(&model_dir.join(&profile.recognizer)).context("reading the OCR recognizer")?,
         model_dir.join(&profile.dictionary),
     );
     use reader_core::paddle::DetectionPreset;

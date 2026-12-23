@@ -1,20 +1,17 @@
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
-use smalltalkai::capture::state::ServiceState;
 use smalltalkai::common::line_codec::{escape_field, unescape_field};
+use smalltalkai::common::service_client::ServiceClient;
 use smalltalkai::common::service_command::{render_response, ServiceCommand};
-use smalltalkai::common::shell_protocol::{
-    ClientMessage, ServerMessage, ShellCommand, ShellResponse, SHELL_PROTOCOL_VERSION,
-};
+use smalltalkai::common::shell_protocol::{ShellCommand, ShellResponse};
 use smalltalkai::config::{
     replace_file_atomic, unique_atomic_temp_path, AppConfig, CapsLockBehavior, InferenceDevice,
     LogLevel, RecordingMode, ShortcutHintMode, TextDeliveryMode, UiTheme,
 };
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
-use std::net::TcpStream;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -223,7 +220,7 @@ fn run(args: Args) -> Result<ShellResponse> {
     let state_file = args
         .state_file
         .context("--state-file is required for service commands")?;
-    let (mut stream, mut reader) = connect(&state_file, args.token)?;
+    let mut service = ServiceClient::connect(&state_file, args.token, Duration::from_secs(30))?;
     match args.command {
         CommandKind::RememberDelivery { session_id } => {
             use std::io::Read;
@@ -235,74 +232,13 @@ fn run(args: Args) -> Result<ShellResponse> {
                 text.len() <= 1024 * 1024,
                 "dictation exceeds retry cache limit"
             );
-            request_once(
-                &mut stream,
-                &mut reader,
-                ShellCommand::RememberDelivery { session_id, text },
-            )
+            service.request(ShellCommand::RememberDelivery { session_id, text })
         }
-        CommandKind::Service(command) => request_once(&mut stream, &mut reader, command.into()),
+        CommandKind::Service(command) => service.request(command.into()),
         _ => unreachable!("local commands are handled before IPC"),
     }
 }
 
-fn connect(state_file: &Path, token: Option<String>) -> Result<(TcpStream, BufReader<TcpStream>)> {
-    let state = ServiceState::load(state_file)?;
-    let token = match token {
-        Some(token) => token,
-        None => state.authentication_token()?.trim().to_owned(),
-    };
-    anyhow::ensure!(
-        state.protocol == SHELL_PROTOCOL_VERSION,
-        "capture state uses protocol {}, helper expects {}",
-        state.protocol,
-        SHELL_PROTOCOL_VERSION
-    );
-    let mut stream = TcpStream::connect(state.loopback_address()?)
-        .with_context(|| format!("connecting to capture service at {}", state.address))?;
-    stream.set_nodelay(true)?;
-    stream.set_read_timeout(Some(Duration::from_secs(30)))?;
-    stream.set_write_timeout(Some(Duration::from_secs(5)))?;
-    write_json_line(
-        &mut stream,
-        &ClientMessage::Hello {
-            protocol: SHELL_PROTOCOL_VERSION,
-            token,
-        },
-    )?;
-    let mut reader = BufReader::new(stream.try_clone()?);
-    match read_json_line::<ServerMessage>(&mut reader)? {
-        ServerMessage::HelloAck { protocol, .. } if protocol == SHELL_PROTOCOL_VERSION => {}
-        ServerMessage::Error { code, message } => anyhow::bail!("{code}: {message}"),
-        other => anyhow::bail!("unexpected handshake response: {other:?}"),
-    }
-    Ok((stream, reader))
-}
-fn request_once(
-    stream: &mut TcpStream,
-    reader: &mut BufReader<TcpStream>,
-    command: ShellCommand,
-) -> Result<ShellResponse> {
-    let request_id = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_micros() as u64;
-    write_json_line(
-        stream,
-        &ClientMessage::Command {
-            request_id,
-            command,
-        },
-    )?;
-    match read_json_line::<ServerMessage>(reader)? {
-        ServerMessage::Response {
-            request_id: actual,
-            response,
-        } if actual == request_id => Ok(response),
-        ServerMessage::Error { code, message } => anyhow::bail!("{code}: {message}"),
-        other => anyhow::bail!("unexpected command response: {other:?}"),
-    }
-}
 fn config_show() -> Result<ShellResponse> {
     let config = AppConfig::load()?;
     let reader = smalltalkai::reader::load().unwrap_or_else(|_| smalltalkai::reader::defaults());
@@ -826,23 +762,6 @@ fn parse_ui_theme(value: &str) -> Result<UiTheme> {
     }
 }
 
-fn read_json_line<T: serde::de::DeserializeOwned>(reader: &mut impl BufRead) -> Result<T> {
-    let mut line = String::new();
-    anyhow::ensure!(
-        reader.read_line(&mut line)? > 0,
-        "capture service closed the connection"
-    );
-    anyhow::ensure!(line.len() <= 1024 * 1024, "capture response exceeded 1 MiB");
-    Ok(serde_json::from_str(line.trim_end())?)
-}
-fn write_json_line<T: serde::Serialize>(writer: &mut impl Write, message: &T) -> Result<()> {
-    // One write, so the line leaves in one packet instead of waiting for acknowledgements.
-    let mut line = serde_json::to_vec(message)?;
-    line.push(b'\n');
-    writer.write_all(&line)?;
-    writer.flush()?;
-    Ok(())
-}
 fn write_atomic(path: &Path, body: &str) -> Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;

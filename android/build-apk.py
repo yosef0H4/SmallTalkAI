@@ -147,6 +147,14 @@ def main() -> None:
                         shutil.copyfileobj(source, target)
                     run(strip, "--strip-unneeded", "-o", jni / name, raw)
                     raw.unlink()
+    for feature in ("dotprod", "i8mm"):
+        name = f"libggml-cpu-{feature}.so"
+        source = cache / f"cpu-{feature}-arm64/ggml/src/libggml-cpu.so"
+        (jni / name).unlink(missing_ok=True)
+        if args.vulkan_build and source.is_file():
+            run(strip, "--strip-unneeded", "-o", jni / name, source)
+        else:
+            print(f"without {name}: speech on the processor is slower on newer phones")
     if args.parakeet_build:
         native = args.parakeet_build / "libparakeet.so"
         if not native.is_file():

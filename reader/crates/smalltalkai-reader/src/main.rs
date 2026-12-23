@@ -858,6 +858,7 @@ fn start_clipboard_listener(app: App, epoch: u64) -> Result<()> {
 
 #[cfg(target_os = "linux")]
 fn x11_clipboard_listener_loop(app: &App, epoch: u64) -> Result<()> {
+    use std::os::fd::AsFd;
     use x11rb::connection::Connection;
     use x11rb::protocol::xfixes::{self, SelectionEventMask};
     use x11rb::protocol::xproto::{ConnectionExt as _, CreateWindowAux, WindowClass};
@@ -898,7 +899,11 @@ fn x11_clipboard_listener_loop(app: &App, epoch: u64) -> Result<()> {
                 }
             }
         } else {
-            std::thread::sleep(Duration::from_millis(50));
+            // Each copy arrives as an event. The timeout only notices that listening stopped.
+            reader_core::wait::readable(
+                &[connection.stream().as_fd()],
+                Some(Duration::from_secs(1)),
+            );
         }
     }
     let _ = connection.destroy_window(window);

@@ -940,6 +940,30 @@ fn locate_hotkey_recorder() -> Result<(PathBuf, PathBuf)> {
     Ok((runtime, script))
 }
 
+/// Whether the cleanup API key and the ChatGPT login are saved. A locked desktop keyring only
+/// answers once the user unlocks it, so this gives up after `limit` and returns `None`. The next
+/// call then joins the lookup that is still running.
+fn saved_cleanup_keys(limit: Duration) -> Option<(bool, bool)> {
+    type Lookup = (bool, Option<(bool, bool)>);
+    static LOOKUP: Mutex<Lookup> = Mutex::new((false, None));
+    static FINISHED: std::sync::Condvar = std::sync::Condvar::new();
+    let mut lookup = LOOKUP.lock().expect("saved keys lock");
+    if !lookup.0 {
+        *lookup = (true, None);
+        std::thread::spawn(|| {
+            let chatgpt = std::thread::spawn(auth::chatgpt_connected);
+            let compatible = secrets::compatible_api_key().ok().flatten().is_some();
+            let chatgpt = chatgpt.join().unwrap_or(false);
+            *LOOKUP.lock().expect("saved keys lock") = (false, Some((compatible, chatgpt)));
+            FINISHED.notify_all();
+        });
+    }
+    let (lookup, _) = FINISHED
+        .wait_timeout_while(lookup, limit, |lookup| lookup.0)
+        .expect("saved keys lock");
+    lookup.1
+}
+
 fn state_response(state: &AppState) -> Result<Response<std::io::Cursor<Vec<u8>>>> {
     let config_guard = state.config_lock.lock().expect("config lock");
     let path = AppConfig::config_path();
@@ -987,8 +1011,8 @@ fn state_response(state: &AppState) -> Result<Response<std::io::Cursor<Vec<u8>>>
     } else {
         json!([])
     };
-    let compatible_key_saved = secrets::compatible_api_key().ok().flatten().is_some();
-    let chatgpt_connected = auth::chatgpt_connected();
+    let saved_keys = saved_cleanup_keys(Duration::from_millis(700));
+    let (compatible_key_saved, chatgpt_connected) = saved_keys.unwrap_or_default();
     let cleanup_auth_status = state
         .cleanup_auth_status
         .lock()
@@ -1016,6 +1040,7 @@ fn state_response(state: &AppState) -> Result<Response<std::io::Cursor<Vec<u8>>>
             "cleanup": {
                 "compatible_key_saved": compatible_key_saved,
                 "chatgpt_connected": chatgpt_connected,
+                "keys_pending": saved_keys.is_none(),
                 "auth_status": cleanup_auth_status,
                 "history": cleanup_history
             }

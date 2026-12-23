@@ -330,8 +330,14 @@ mod platform {
     use reader_core::audio_devices::{default_host, picker_id};
     use std::sync::{atomic::Ordering, Mutex};
 
+    #[allow(dead_code)] // Held open until the capture ends.
+    enum InputStream {
+        Cpal(Stream),
+        #[cfg(target_os = "linux")]
+        Pulse(crate::capture::pulse_input::RecordStream),
+    }
     pub struct CaptureHandle {
-        _stream: Stream,
+        _stream: InputStream,
         selection: InputDeviceSelection,
         generation: u64,
     }
@@ -534,6 +540,14 @@ mod platform {
             event_tx,
             generation,
         };
+        #[cfg(target_os = "linux")]
+        if let Some(stream) = open_pulse_input(&device, &config, &stream_context) {
+            return Ok(CaptureHandle {
+                _stream: InputStream::Pulse(stream),
+                selection,
+                generation,
+            });
+        }
         let stream = match sample_format {
             SampleFormat::F32 => build_stream::<f32>(&device, config, stream_context)?,
             SampleFormat::F64 => build_stream::<f64>(&device, config, stream_context)?,
@@ -545,10 +559,39 @@ mod platform {
         };
         stream.play().context("starting microphone stream")?;
         Ok(CaptureHandle {
-            _stream: stream,
+            _stream: InputStream::Cpal(stream),
             selection,
             generation,
         })
+    }
+
+    /// CPAL remains the way in for ALSA and for microphones this cannot open.
+    #[cfg(target_os = "linux")]
+    fn open_pulse_input(
+        device: &cpal::Device,
+        config: &StreamConfig,
+        context: &InputStreamContext,
+    ) -> Option<crate::capture::pulse_input::RecordStream> {
+        let id = device.id().ok()?;
+        if id.host() != cpal::HostId::PulseAudio {
+            return None;
+        }
+        let mut reader = InputReader::<f32>::new(context, config.sample_rate, config.channels);
+        let (events, generation) = (context.event_tx.clone(), context.generation);
+        crate::capture::pulse_input::record(
+            id.id(),
+            config.sample_rate,
+            config.channels,
+            move |input| reader.push(input),
+            move |error| {
+                tracing::warn!(%error, "microphone stream ended");
+                if let Some(events) = events {
+                    let _ = events.try_send(AudioEvent::StreamError { generation, error });
+                }
+            },
+        )
+        .inspect_err(|error| tracing::warn!(%error, "opening the microphone through CPAL"))
+        .ok()
     }
 
     struct InputStreamContext {
@@ -560,6 +603,102 @@ mod platform {
         generation: u64,
     }
 
+    /// Turns raw input into 20 ms frames while recording, and keeps the newest sound otherwise.
+    struct InputReader<T> {
+        assembler: Arc<Mutex<FrameAssembler>>,
+        tx: Sender<Vec<i16>>,
+        latest_waveform: Option<Arc<AtomicU32>>,
+        recording_active: Option<Arc<AtomicBool>>,
+        converted: Vec<f32>,
+        /// The newest input while nothing records. It never leaves this reader otherwise.
+        lead_in: std::collections::VecDeque<T>,
+        lead_in_len: usize,
+        was_recording: bool,
+        display_level: f32,
+        level_monitor: InputLevelMonitor,
+        debug_levels: bool,
+        debug_frame_index: u64,
+    }
+
+    impl<T: Sample + Copy> InputReader<T>
+    where
+        f32: FromSample<T>,
+    {
+        fn new(context: &InputStreamContext, sample_rate: u32, channels: u16) -> Self {
+            let lead_in_len = sample_rate as usize * channels as usize * LEAD_IN_MS / 1000;
+            Self {
+                assembler: Arc::clone(&context.assembler),
+                tx: context.tx.clone(),
+                latest_waveform: context.latest_waveform.clone(),
+                recording_active: context.recording_active.clone(),
+                converted: Vec::new(),
+                lead_in: std::collections::VecDeque::with_capacity(lead_in_len),
+                lead_in_len,
+                was_recording: false,
+                display_level: 0.0,
+                level_monitor: InputLevelMonitor::default(),
+                debug_levels: std::env::var_os("SMALLTALKAI_AUDIO_LEVEL_DEBUG").is_some(),
+                debug_frame_index: 0,
+            }
+        }
+
+        /// Returns whether the input belongs to a recording.
+        fn push(&mut self, data: &[T]) -> bool {
+            let is_recording = self
+                .recording_active
+                .as_ref()
+                .map(|active| active.load(Ordering::Relaxed))
+                .unwrap_or(true);
+            if !is_recording {
+                self.was_recording = false;
+                let newest = &data[data.len().saturating_sub(self.lead_in_len)..];
+                let excess = (self.lead_in.len() + newest.len()).saturating_sub(self.lead_in_len);
+                self.lead_in.drain(..excess);
+                self.lead_in.extend(newest);
+                return false;
+            }
+            let mut assembler = self.assembler.lock().unwrap();
+            if !self.was_recording {
+                assembler.reset();
+                self.display_level = 0.0;
+                self.level_monitor = InputLevelMonitor::default();
+                self.was_recording = true;
+            }
+            self.converted.clear();
+            self.converted
+                .extend(self.lead_in.drain(..).map(f32::from_sample));
+            self.converted
+                .extend(data.iter().copied().map(f32::from_sample));
+            for frame in assembler.push(&self.converted) {
+                let reading = smooth_recording_level(frame.input_rms, self.display_level);
+                self.display_level = reading.level;
+                if let Some(level) = &self.latest_waveform {
+                    let warning = self
+                        .level_monitor
+                        .update(frame.input_rms * assembler.gain, frame.clipped);
+                    level.store(
+                        reading.waveform | ((warning as u32) << WARNING_SHIFT),
+                        Ordering::Relaxed,
+                    );
+                }
+                if self.debug_levels {
+                    self.debug_frame_index = self.debug_frame_index.wrapping_add(1);
+                    if self.debug_frame_index.is_multiple_of(5) {
+                        eprintln!(
+                            "audio_level input_rms={:.6} dbfs={:.1} mapped={:.3} bars={}",
+                            reading.rms,
+                            reading.dbfs,
+                            reading.level,
+                            crate::capture::overlay::waveform_text(reading.waveform)
+                        );
+                    }
+                }
+                let _ = self.tx.try_send(frame.samples);
+            }
+            true
+        }
+    }
+
     fn build_stream<T>(
         device: &cpal::Device,
         config: StreamConfig,
@@ -569,76 +708,15 @@ mod platform {
         T: cpal::SizedSample + Copy + Send + 'static,
         f32: FromSample<T>,
     {
-        let InputStreamContext {
-            assembler,
-            tx,
-            latest_waveform,
-            recording_active,
-            event_tx,
-            generation,
-        } = context;
-        let mut converted = Vec::new();
-        // The newest input while nothing records. It never leaves this callback otherwise.
-        let lead_in_len =
-            config.sample_rate as usize * config.channels as usize * LEAD_IN_MS / 1000;
-        let mut lead_in = std::collections::VecDeque::<T>::with_capacity(lead_in_len);
-        let mut was_recording = false;
-        let mut display_level = 0.0;
-        let mut level_monitor = InputLevelMonitor::default();
-        let debug_levels = std::env::var_os("SMALLTALKAI_AUDIO_LEVEL_DEBUG").is_some();
-        let mut debug_frame_index: u64 = 0;
+        let mut reader = InputReader::<T>::new(&context, config.sample_rate, config.channels);
         Ok(device.build_input_stream(
             config,
             move |data: &[T], _| {
-                let is_recording = recording_active
-                    .as_ref()
-                    .map(|active| active.load(Ordering::Relaxed))
-                    .unwrap_or(true);
-                if !is_recording {
-                    was_recording = false;
-                    let newest = &data[data.len().saturating_sub(lead_in_len)..];
-                    let excess = (lead_in.len() + newest.len()).saturating_sub(lead_in_len);
-                    lead_in.drain(..excess);
-                    lead_in.extend(newest);
-                    return;
-                }
-                let mut assembler = assembler.lock().unwrap();
-                if !was_recording {
-                    assembler.reset();
-                    display_level = 0.0;
-                    level_monitor = InputLevelMonitor::default();
-                    was_recording = true;
-                }
-                converted.clear();
-                converted.extend(lead_in.drain(..).map(f32::from_sample));
-                converted.extend(data.iter().copied().map(f32::from_sample));
-                for frame in assembler.push(&converted) {
-                    let reading = smooth_recording_level(frame.input_rms, display_level);
-                    display_level = reading.level;
-                    if let Some(level) = &latest_waveform {
-                        let warning =
-                            level_monitor.update(frame.input_rms * assembler.gain, frame.clipped);
-                        level.store(
-                            reading.waveform | ((warning as u32) << WARNING_SHIFT),
-                            Ordering::Relaxed,
-                        );
-                    }
-                    if debug_levels {
-                        debug_frame_index = debug_frame_index.wrapping_add(1);
-                        if debug_frame_index.is_multiple_of(5) {
-                            eprintln!(
-                                "audio_level input_rms={:.6} dbfs={:.1} mapped={:.3} bars={}",
-                                reading.rms,
-                                reading.dbfs,
-                                reading.level,
-                                crate::capture::overlay::waveform_text(reading.waveform)
-                            );
-                        }
-                    }
-                    let _ = tx.try_send(frame.samples);
-                }
+                reader.push(data);
             },
-            move |error| report_input_stream_error(event_tx.as_ref(), generation, error),
+            move |error| {
+                report_input_stream_error(context.event_tx.as_ref(), context.generation, error)
+            },
             None,
         )?)
     }
@@ -813,18 +891,40 @@ mod device_notifications {
 pub use device_notifications::{watch_device_changes, DeviceNotificationGuard};
 
 #[cfg(target_os = "linux")]
+#[derive(Default)]
+struct DeviceWatch {
+    stopped: AtomicBool,
+    connection: std::sync::Mutex<Option<std::os::unix::net::UnixStream>>,
+}
+
+#[cfg(target_os = "linux")]
+impl DeviceWatch {
+    fn disconnect(&self) {
+        if let Some(socket) = self.connection.lock().unwrap().take() {
+            let _ = socket.shutdown(std::net::Shutdown::Both);
+        }
+    }
+
+    fn stopped(&self) -> bool {
+        self.stopped.load(std::sync::atomic::Ordering::Acquire)
+    }
+}
+
+#[cfg(target_os = "linux")]
 pub struct DeviceNotificationGuard {
-    stop: Option<std::sync::mpsc::Sender<()>>,
+    watch: Arc<DeviceWatch>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
 #[cfg(target_os = "linux")]
 impl Drop for DeviceNotificationGuard {
     fn drop(&mut self) {
-        if let Some(stop) = self.stop.take() {
-            let _ = stop.send(());
-        }
+        self.watch
+            .stopped
+            .store(true, std::sync::atomic::Ordering::Release);
+        self.watch.disconnect();
         if let Some(thread) = self.thread.take() {
+            thread.thread().unpark();
             let _ = thread.join();
         }
     }
@@ -832,27 +932,56 @@ impl Drop for DeviceNotificationGuard {
 
 #[cfg(target_os = "linux")]
 pub fn watch_device_changes(events: Sender<AudioEvent>) -> Result<DeviceNotificationGuard> {
-    let (stop_tx, stop_rx) = std::sync::mpsc::channel();
+    use std::time::Duration;
+    let watch = Arc::new(DeviceWatch::default());
+    let shared = Arc::clone(&watch);
     let thread = std::thread::Builder::new()
-        .name("linux-audio-device-notifications".to_owned())
+        .name("audio-devices".to_owned())
         .spawn(move || {
             let mut previous = linux_input_topology_signature();
-            loop {
-                match stop_rx.recv_timeout(std::time::Duration::from_millis(750)) {
-                    Ok(()) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
-                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
-                }
+            let mut compare = || {
                 let current = linux_input_topology_signature();
                 if current != previous {
                     previous = current;
                     let _ = events.send(AudioEvent::DeviceTopologyChanged);
                 }
+            };
+            let mut nodes = sound_nodes();
+            while !shared.stopped() {
+                let _ = crate::capture::pulse_input::wait_for_source_changes(
+                    |socket| {
+                        *shared.connection.lock().unwrap() = Some(socket);
+                        if shared.stopped() {
+                            shared.disconnect();
+                        }
+                    },
+                    &mut compare,
+                );
+                shared.connection.lock().unwrap().take();
+                // No sound server, or it restarted. Listing the kernel's sound devices is cheap.
+                std::thread::park_timeout(Duration::from_secs(1));
+                let current = sound_nodes();
+                if current != nodes {
+                    nodes = current;
+                    compare();
+                }
             }
         })?;
     Ok(DeviceNotificationGuard {
-        stop: Some(stop_tx),
+        watch,
         thread: Some(thread),
     })
+}
+
+#[cfg(target_os = "linux")]
+fn sound_nodes() -> Vec<std::ffi::OsString> {
+    let mut nodes = std::fs::read_dir("/dev/snd")
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| entry.ok().map(|entry| entry.file_name()))
+        .collect::<Vec<_>>();
+    nodes.sort();
+    nodes
 }
 
 #[cfg(target_os = "linux")]

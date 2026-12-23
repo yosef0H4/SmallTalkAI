@@ -7,13 +7,12 @@ use crate::config::UiTheme;
 use anyhow::{Context, Result};
 use smithay_client_toolkit::reexports::calloop::{
     channel::{self, Event},
-    timer::{TimeoutAction, Timer},
     EventLoop,
 };
 use smithay_client_toolkit::reexports::calloop_wayland_source::WaylandSource;
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState, Region},
-    delegate_compositor, delegate_layer, delegate_output, delegate_registry, delegate_shm,
+    delegate_dispatch2, delegate_registry,
     output::{OutputHandler, OutputState},
     registry::{ProvidesRegistryState, RegistryState},
     registry_handlers,
@@ -46,6 +45,7 @@ const MARGIN_TOP: i32 = 36;
 // compositor with no outputs is not asked for a new surface every frame.
 const CLOSED_RETRY_INITIAL: Duration = Duration::from_millis(250);
 const CLOSED_RETRY_MAX: Duration = Duration::from_secs(2);
+const FRAME: Duration = Duration::from_millis(16);
 
 #[derive(Debug, Clone)]
 pub struct OverlayHandle {
@@ -192,21 +192,11 @@ fn overlay_thread(rx: channel::Channel<OverlayCommand>, waveform: Arc<AtomicU32>
         })
         .map_err(|error| anyhow::anyhow!("registering overlay command channel: {error:?}"))?;
 
-    event_loop
-        .handle()
-        .insert_source(
-            Timer::from_duration(Duration::from_millis(16)),
-            |_, _, app| {
-                app.tick();
-                TimeoutAction::ToDuration(Duration::from_millis(16))
-            },
-        )
-        .map_err(|error| anyhow::anyhow!("registering overlay timer: {error:?}"))?;
-
     while !app.exit {
         event_loop
-            .dispatch(Duration::from_millis(50), &mut app)
+            .dispatch(app.next_tick(), &mut app)
             .context("dispatching overlay events")?;
+        app.tick();
     }
 
     Ok(())
@@ -249,6 +239,27 @@ impl LayerOverlay {
         self.content.apply(command, Instant::now());
         self.needs_redraw = true;
         self.draw_if_ready();
+    }
+
+    /// How long the overlay may sleep. Commands and compositor events wake it earlier, so a
+    /// hidden overlay and one that shows fixed text cost nothing.
+    fn next_tick(&self) -> Option<Duration> {
+        let now = Instant::now();
+        let until = |deadline: Instant| deadline.saturating_duration_since(now);
+        let redraw = if !self.needs_redraw || self.layer.is_some() && !self.configured {
+            // Nothing to draw, or the compositor has to answer first.
+            None
+        } else {
+            let backoff = self
+                .layer
+                .is_none()
+                .then_some(self.recreate_after)
+                .flatten();
+            Some(backoff.map_or(FRAME, until).max(FRAME))
+        };
+        let animation = (self.content.primary == OverlayPrimary::Recording).then_some(FRAME);
+        let notice = self.content.notice_expires_at().map(until);
+        [redraw, animation, notice].into_iter().flatten().min()
     }
 
     fn tick(&mut self) {
@@ -598,10 +609,7 @@ impl ShmHandler for LayerOverlay {
     }
 }
 
-delegate_compositor!(LayerOverlay);
-delegate_output!(LayerOverlay);
-delegate_shm!(LayerOverlay);
-delegate_layer!(LayerOverlay);
+delegate_dispatch2!(LayerOverlay);
 delegate_registry!(LayerOverlay);
 
 impl ProvidesRegistryState for LayerOverlay {

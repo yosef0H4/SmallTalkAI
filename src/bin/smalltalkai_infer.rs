@@ -1,7 +1,7 @@
 use anyhow::{Context, Result};
 use clap::Parser;
 use smalltalkai::config::{InferenceDevice, LogLevel};
-use smalltalkai::infer::chunks::{transcribe_pcm_chunks, SAMPLE_RATE};
+use smalltalkai::infer::chunks::{transcribe_pcm_chunks, warm_up, SAMPLE_RATE};
 use smalltalkai::infer::crispasr::CrispAsr;
 use smalltalkai::infer::parakeet_native::ParakeetNative;
 use smalltalkai::infer::protocol::{read_frame, write_frame, Frame, MessageType};
@@ -64,10 +64,28 @@ fn main() -> Result<()> {
                 ensure_engine(&mut engine, &args)?;
                 write_frame(&mut output, &Frame::empty(MessageType::ModelLoaded))?;
                 tracing::info!("model warm-up begin");
-                let silence = vec![0_i16; 1_600];
-                let _ = engine.as_ref().unwrap().transcribe_pcm16_16k(&silence)?;
+                let engine = engine.as_ref().unwrap();
+                let _more = warm_up(0, |silence| engine.transcribe_pcm16_16k(silence))?;
                 tracing::info!("model warm-up end");
                 write_frame(&mut output, &Frame::empty(MessageType::WarmUpAck))?;
+                // The rest gives way to the next request.
+                #[cfg(target_os = "linux")]
+                {
+                    use std::os::fd::AsFd;
+                    let mut more = _more;
+                    let mut round = 1;
+                    while more
+                        && input.buffer().is_empty()
+                        && !reader_core::wait::readable(
+                            &[stdin().as_fd()],
+                            Some(std::time::Duration::ZERO),
+                        )
+                    {
+                        more = warm_up(round, |silence| engine.transcribe_pcm16_16k(silence))
+                            .unwrap_or(false);
+                        round += 1;
+                    }
+                }
             }
             MessageType::Shutdown => {
                 tracing::info!("worker graceful shutdown requested");

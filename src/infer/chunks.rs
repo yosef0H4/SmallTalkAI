@@ -69,6 +69,23 @@ pub fn speech_has_ended(samples: &[i16]) -> bool {
     speech > 0.0 && levels[..QUIET_FRAMES].iter().all(|&level| level <= limit)
 }
 
+/// One round of silence after a model loads, so the first dictation does not pay for it.
+/// Returns whether the next round is worth running.
+///
+/// A GPU driver translates each program the first time it runs, and longer recordings use
+/// other programs. When the first round is slow, the driver had none of them saved, and each
+/// of the lengths here would otherwise hold up a dictation once. The text is not affected.
+pub fn warm_up(round: usize, transcribe: impl FnOnce(&[i16]) -> Result<String>) -> Result<bool> {
+    const MILLISECONDS: [usize; 4] = [100, 1_000, 4_000, 8_000];
+    let Some(milliseconds) = MILLISECONDS.get(round) else {
+        return Ok(false);
+    };
+    let started = std::time::Instant::now();
+    transcribe(&vec![0; milliseconds * SAMPLE_RATE as usize / 1000])?;
+    let slow = started.elapsed() > std::time::Duration::from_secs(1);
+    Ok((round > 0 || slow) && round + 1 < MILLISECONDS.len())
+}
+
 pub fn next_pcm_chunk_len(samples: &[i16], start: u64) -> usize {
     next_chunk_end(start, start + samples.len() as u64, |offset, count| {
         let offset = (offset - start) as usize;
@@ -140,6 +157,24 @@ pub fn transcribe_remaining(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quick_first_round_ends_the_warm_up() {
+        let mut heard = 0;
+        let mut round = |number| {
+            warm_up(number, |samples| {
+                heard = samples.len();
+                Ok(String::new())
+            })
+            .unwrap()
+        };
+        assert!(!round(0));
+        assert!(round(1));
+        assert!(!round(3));
+        assert!(!round(4));
+        assert_eq!(heard, 128_000);
+        assert!(warm_up(0, |_| anyhow::bail!("engine failed")).is_err());
+    }
 
     /// Alternating samples, so the level equals the amplitude.
     fn sound(amplitude: i16, milliseconds: usize) -> Vec<i16> {

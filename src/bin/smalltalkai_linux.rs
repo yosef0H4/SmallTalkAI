@@ -1,14 +1,22 @@
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
+#[cfg(target_os = "linux")]
+use reader_core::wait;
+use smalltalkai::common::shell_protocol::{
+    DeliveryPhase, NoticeLevel, ServiceEvent, ShellCommand, ShellResponse,
+};
 use smalltalkai::config::{
     replace_file_atomic, unique_atomic_temp_path, AppConfig, LinuxHotkeyBackend, TextDeliveryMode,
 };
 use smalltalkai::localization::tr;
 #[cfg(target_os = "linux")]
 use smalltalkai::localization::Locale;
+#[cfg(target_os = "linux")]
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::{Read, Seek, Write};
+use std::io::Write;
+#[cfg(target_os = "linux")]
+use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command as ProcessCommand, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -17,6 +25,8 @@ use std::time::Instant;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const APP: &str = "smalltalkai-linux";
+/// Commands the service answers at once.
+const QUICK: Duration = Duration::from_secs(5);
 static DICTATION_ACTION_LOCK: Mutex<()> = Mutex::new(());
 #[cfg(target_os = "linux")]
 const PORTAL_APP_ID: &str = smalltalkai::config::LINUX_DESKTOP_ID;
@@ -90,25 +100,6 @@ enum LinuxCommand {
     ToggleCleanup,
     PrintShortcutCommands,
     InstallUserService,
-}
-
-#[derive(Debug, Clone)]
-struct CtlResult {
-    ok: bool,
-    message: String,
-    values: BTreeMap<String, String>,
-    events: Vec<CtlEvent>,
-    raw: String,
-}
-
-#[derive(Debug, Clone)]
-struct CtlEvent {
-    values: std::collections::BTreeMap<String, String>,
-    seq: u64,
-    kind: String,
-    session_id: String,
-    level: String,
-    text: String,
 }
 
 #[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
@@ -245,12 +236,22 @@ struct OwnedChild(Child);
 
 impl OwnedChild {
     fn wait_for(&mut self, timeout: Duration) -> std::io::Result<Option<ExitStatus>> {
+        #[cfg(target_os = "linux")]
+        #[cfg(target_os = "linux")]
+        let exit = wait::exit_of(&self.0);
         let deadline = Instant::now() + timeout;
         loop {
             let status = self.0.try_wait()?;
-            if status.is_some() || Instant::now() >= deadline {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if status.is_some() || remaining.is_zero() {
                 return Ok(status);
             }
+            #[cfg(target_os = "linux")]
+            #[cfg(target_os = "linux")]
+            wait::wait_for_exit(exit.as_ref(), remaining);
+            #[cfg(not(target_os = "linux"))]
+            std::thread::sleep(Duration::from_millis(20));
+            #[cfg(not(target_os = "linux"))]
             std::thread::sleep(Duration::from_millis(20));
         }
     }
@@ -311,15 +312,26 @@ fn daemon(config: Option<PathBuf>) -> Result<()> {
 
     let stopping = Arc::new(AtomicBool::new(false));
     let signal = Arc::clone(&stopping);
-    ctrlc::set_handler(move || signal.store(true, Ordering::SeqCst))
-        .context("installing signal handler")?;
+    #[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
+    #[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
+    let (stop_requested, stop) = std::io::pipe().context("opening the signal pipe")?;
+    let stop = Mutex::new(Some(stop));
+    ctrlc::set_handler(move || {
+        signal.store(true, Ordering::SeqCst);
+        // Closing the pipe wakes the loop below.
+        stop.lock().unwrap().take();
+    })
+    .context("installing signal handler")?;
     #[cfg(target_os = "linux")]
     let cache_supervisor_stop =
         start_clipboard_cache_supervisor(config.unwrap_or_else(AppConfig::config_path));
 
+    #[cfg(target_os = "linux")]
+    #[cfg(target_os = "linux")]
+    let exit = wait::exit_of(&child.0);
     let status = loop {
         if stopping.load(Ordering::SeqCst) {
-            let _ = run_ctl(["shutdown"], Duration::from_secs(5), false);
+            let _ = service_request(ShellCommand::Shutdown, QUICK);
             let grace = AppConfig::load_from(&AppConfig::config_path())
                 .unwrap_or_default()
                 .speech
@@ -330,10 +342,18 @@ fn daemon(config: Option<PathBuf>) -> Result<()> {
             let _ = child.wait_for(budget + Duration::from_secs(1));
             break Ok(None);
         }
-        match child.wait_for(Duration::from_millis(100)) {
-            Ok(None) => continue,
+        match child.0.try_wait() {
+            Ok(None) => {}
             result => break result,
         }
+        #[cfg(target_os = "linux")]
+        #[cfg(target_os = "linux")]
+        match &exit {
+            Some(exit) => wait::readable(&[exit.as_fd(), stop_requested.as_fd()], None),
+            None => wait::readable(&[stop_requested.as_fd()], Some(Duration::from_millis(500))),
+        };
+        #[cfg(not(target_os = "linux"))]
+        std::thread::sleep(Duration::from_millis(100));
     };
     drop(child);
     #[cfg(target_os = "linux")]
@@ -353,34 +373,35 @@ fn daemon(config: Option<PathBuf>) -> Result<()> {
     Ok(())
 }
 
+/// Keeps the clipboard cache running while it is wanted. It only wakes for a changed setting,
+/// an exited cache, or a cache that has not answered yet.
 #[cfg(target_os = "linux")]
 fn start_clipboard_cache_supervisor(config_path: PathBuf) -> Arc<AtomicBool> {
-    start_clipboard_notice_observer(config_path.clone());
+    use smalltalkai::common::wayland_clipboard::{query_cache_status, set_cache_enabled};
+    const CHECK: Duration = Duration::from_millis(500);
     let stop = Arc::new(AtomicBool::new(false));
-    let child = Arc::new(Mutex::new(None::<std::process::Child>));
     let thread_stop = Arc::clone(&stop);
-    let thread_child = Arc::clone(&child);
     std::thread::spawn(move || {
+        let mut settings = wait::FileWatch::new(&[&config_path]);
+        let mut child = None::<(Child, Option<std::os::fd::OwnedFd>)>;
         let mut restart_delay = Duration::from_secs(1);
         let mut next_start = Instant::now();
         let mut healthy = false;
+        let mut observed = false;
         loop {
             if thread_stop.load(Ordering::SeqCst) {
-                let _ = smalltalkai::common::wayland_clipboard::set_cache_enabled(
-                    &clipboard_cache_socket(),
-                    false,
-                );
+                let _ = set_cache_enabled(&clipboard_cache_socket(), false);
                 break;
             }
-            let enabled = std::env::var_os("WAYLAND_DISPLAY").is_some()
+            let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some();
+            let enabled = wayland
                 && AppConfig::load_from(&config_path)
                     .is_ok_and(|config| config.output.preserve_clipboard);
-            let mut child_guard = thread_child.lock().unwrap();
-            if child_guard
+            if child
                 .as_mut()
-                .is_some_and(|process| process.try_wait().ok().flatten().is_some())
+                .is_some_and(|(process, _)| process.try_wait().ok().flatten().is_some())
             {
-                child_guard.take();
+                child = None;
                 if healthy {
                     restart_delay = Duration::from_secs(1);
                 }
@@ -389,7 +410,7 @@ fn start_clipboard_cache_supervisor(config_path: PathBuf) -> Arc<AtomicBool> {
                 restart_delay = grow_clipboard_cache_backoff(restart_delay);
             }
             if enabled {
-                if child_guard.is_none() && Instant::now() >= next_start {
+                if child.is_none() && Instant::now() >= next_start {
                     let spawn = std::env::current_exe().and_then(|exe| {
                         ProcessCommand::new(exe)
                             .arg("clipboard-cache-daemon")
@@ -399,22 +420,22 @@ fn start_clipboard_cache_supervisor(config_path: PathBuf) -> Arc<AtomicBool> {
                             .spawn()
                     });
                     match spawn {
-                        Ok(process) => *child_guard = Some(process),
+                        Ok(process) => {
+                            let exit = wait::exit_of(&process);
+                            child = Some((process, exit));
+                            if !observed {
+                                start_clipboard_notice_observer(config_path.clone());
+                                observed = true;
+                            }
+                        }
                         Err(_) => {
                             next_start = Instant::now() + restart_delay;
                             restart_delay = grow_clipboard_cache_backoff(restart_delay);
                         }
                     }
-                } else if child_guard.is_some() {
-                    let _ = smalltalkai::common::wayland_clipboard::set_cache_enabled(
-                        &clipboard_cache_socket(),
-                        true,
-                    );
-                    if smalltalkai::common::wayland_clipboard::query_cache_status(
-                        &clipboard_cache_socket(),
-                    )
-                    .is_ok()
-                    {
+                } else if child.is_some() {
+                    let _ = set_cache_enabled(&clipboard_cache_socket(), true);
+                    if query_cache_status(&clipboard_cache_socket()).is_ok() {
                         healthy = true;
                         restart_delay = Duration::from_secs(1);
                     }
@@ -423,15 +444,23 @@ fn start_clipboard_cache_supervisor(config_path: PathBuf) -> Arc<AtomicBool> {
                 healthy = false;
                 restart_delay = Duration::from_secs(1);
                 next_start = Instant::now();
-                if child_guard.is_some() {
-                    let _ = smalltalkai::common::wayland_clipboard::set_cache_enabled(
-                        &clipboard_cache_socket(),
-                        false,
-                    );
+                if child.is_some() {
+                    let _ = set_cache_enabled(&clipboard_cache_socket(), false);
                 }
             }
-            drop(child_guard);
-            std::thread::sleep(Duration::from_millis(500));
+            let timeout = match &child {
+                Some((_, Some(_))) if healthy => None,
+                Some(_) => Some(CHECK),
+                None if enabled => Some(next_start.saturating_duration_since(Instant::now())),
+                // The desktop may still be starting and has not told us which kind it is.
+                None if !wayland && std::env::var_os("DISPLAY").is_none() => {
+                    Some(Duration::from_secs(1))
+                }
+                None => None,
+            };
+            let exit = child.as_ref().and_then(|(_, exit)| exit.as_ref());
+            let exit = exit.map(|exit| exit.as_fd());
+            settings.wait(exit.as_slice(), timeout);
         }
     });
     stop
@@ -441,60 +470,69 @@ fn start_clipboard_cache_supervisor(config_path: PathBuf) -> Arc<AtomicBool> {
 // metadata crosses the socket; notices cannot delay or expose copied content.
 #[cfg(target_os = "linux")]
 fn start_clipboard_notice_observer(config_path: PathBuf) {
-    use smalltalkai::common::wayland_clipboard::{query_cache_status, CachePhase};
+    use smalltalkai::common::wayland_clipboard::{wait_cache_status, CachePhase, CacheStatus};
+    const SHOWN: Duration = Duration::from_millis(500);
     std::thread::spawn(move || {
-        let mut seen = 0;
-        let mut instance = 0;
-        let mut pending = None;
+        let mut settings = wait::FileWatch::new(&[&config_path]);
+        let mut known = CacheStatus::default();
+        // Notices that were just switched on start with the next copy.
+        let mut skip = false;
+        let mut pending = None::<(u64, Option<CachePhase>, Instant)>;
         loop {
-            if let Ok(status) = query_cache_status(&clipboard_cache_socket()) {
-                let latest = status.events.last().map_or(0, |event| event.sequence);
-                if status.instance != instance || latest < seen {
-                    instance = status.instance;
-                    seen = 0;
-                    pending = None;
-                }
-                let enabled = AppConfig::load_from(&config_path)
-                    .is_ok_and(|config| config.diagnostics.clipboard_buffer_notices);
-                if !enabled {
-                    seen = latest;
-                    pending = None;
-                } else {
-                    for event in status.events.iter().filter(|event| event.sequence > seen) {
-                        if event.generation != status.generation {
-                            continue;
-                        }
-                        if event.phase == CachePhase::Buffering {
-                            shell_notice("notice.clipboardBuffering", false);
-                            pending = Some((event.generation, None, Instant::now()));
-                        } else {
-                            let since = pending
-                                .as_ref()
-                                .map_or(Instant::now(), |(_, _, since)| *since);
-                            pending = Some((event.generation, Some(event.phase), since));
-                        }
-                    }
-                    seen = latest;
-                    if let Some((generation, Some(phase), since)) = pending {
-                        if generation != status.generation {
-                            pending = None;
-                        } else if since.elapsed() >= Duration::from_millis(500) {
-                            let (id, warning) = match phase {
-                                CachePhase::Ready => ("notice.clipboardReady", false),
-                                CachePhase::Cancelled => ("notice.clipboardCancelled", false),
-                                CachePhase::Failed => ("notice.clipboardFailed", true),
-                                CachePhase::Buffering => unreachable!(),
-                            };
-                            shell_notice(id, warning);
-                            pending = None;
-                        }
-                    }
-                }
-            } else {
-                seen = 0;
+            let wanted = AppConfig::load_from(&config_path).is_ok_and(|config| {
+                config.diagnostics.clipboard_buffer_notices && config.output.preserve_clipboard
+            });
+            if !wanted {
+                skip = true;
+                known = CacheStatus::default();
                 pending = None;
+                settings.wait(&[], None);
+                continue;
             }
-            std::thread::sleep(Duration::from_millis(200));
+            let timeout = match pending {
+                Some((_, Some(_), since)) => SHOWN.saturating_sub(since.elapsed()),
+                _ => Duration::from_secs(3600),
+            };
+            let Ok(status) = wait_cache_status(&clipboard_cache_socket(), &known, timeout) else {
+                known = CacheStatus::default();
+                pending = None;
+                settings.wait(&[], Some(Duration::from_secs(1)));
+                continue;
+            };
+            let skip = std::mem::take(&mut skip);
+            let seen = if status.instance == known.instance {
+                known.latest_event()
+            } else {
+                pending = None;
+                0
+            };
+            let events = status.events.iter().filter(|event| {
+                !skip && event.sequence > seen && event.generation == status.generation
+            });
+            for event in events {
+                if event.phase == CachePhase::Buffering {
+                    shell_notice("notice.clipboardBuffering", false);
+                    pending = Some((event.generation, None, Instant::now()));
+                } else {
+                    let since = pending.map_or(Instant::now(), |(_, _, since)| since);
+                    pending = Some((event.generation, Some(event.phase), since));
+                }
+            }
+            if let Some((generation, Some(phase), since)) = pending {
+                if generation != status.generation {
+                    pending = None;
+                } else if since.elapsed() >= SHOWN {
+                    let (id, warning) = match phase {
+                        CachePhase::Ready => ("notice.clipboardReady", false),
+                        CachePhase::Cancelled => ("notice.clipboardCancelled", false),
+                        CachePhase::Failed => ("notice.clipboardFailed", true),
+                        CachePhase::Buffering => unreachable!(),
+                    };
+                    shell_notice(id, warning);
+                    pending = None;
+                }
+            }
+            known = status;
         }
     });
 }
@@ -560,7 +598,11 @@ fn hotkey_supervisor(requested: LinuxHotkeyBackend) {
             LinuxHotkeyBackend::Auto => unreachable!(),
         };
         let error = match result {
-            Ok(()) => "shortcut listener exited unexpectedly".to_owned(),
+            // The shortcuts changed. Listen for the new ones right away.
+            Ok(()) => {
+                retry = Duration::from_secs(1);
+                continue;
+            }
             Err(error) => format!("{error:#}"),
         };
         eprintln!(
@@ -815,9 +857,10 @@ fn start_linux_tray() -> Option<ksni::blocking::Handle<LinuxTray>> {
         Ok(handle) => {
             let watcher = handle.clone();
             std::thread::spawn(move || {
+                let mut files = wait::FileWatch::new(&[&AppConfig::config_path(), &session_file()]);
                 let mut previous = (locale, false);
                 loop {
-                    std::thread::sleep(Duration::from_millis(500));
+                    files.wait(&[], None);
                     let next = (
                         saved_ui_locale(),
                         read_session().is_ok_and(|state| state.recording),
@@ -879,10 +922,13 @@ fn toggle_recording(source: RecordingSource, timeout_s: f64, shift_insert: bool)
             // Publish the new generation before IPC so an older helper that is
             // waiting to deliver text cannot race the replacement recording.
             write_session(&next_state)?;
-            let result = match run_ctl(
-                ["start-recording", "--session-id", &session_id.to_string()],
+            let result = match service_request(
+                ShellCommand::StartRecording {
+                    session_id,
+                    target_window: None,
+                    preview_language: None,
+                },
                 Duration::from_secs(35),
-                true,
             ) {
                 Ok(result) => result,
                 Err(error) => {
@@ -946,10 +992,9 @@ enum TranscriptOutcome {
 
 fn request_stop_recording(session_id: u64) -> Result<PendingTranscript> {
     let after = read_seq()?;
-    let result = run_ctl(
-        ["stop-recording", "--session-id", &session_id.to_string()],
+    let result = service_request(
+        ShellCommand::StopRecording { session_id },
         Duration::from_secs(35),
-        true,
     )?;
     write_session(&SessionState {
         recording: false,
@@ -1013,82 +1058,25 @@ fn delivery_session_is_current(state: &SessionState, session_id: u64) -> bool {
 }
 
 fn signal_delivery_complete(session_id: u64) -> Result<()> {
-    run_ctl(
-        ["delivery-complete", "--session-id", &session_id.to_string()],
-        Duration::from_secs(5),
-        true,
-    )?;
+    service_request(ShellCommand::DeliveryComplete { session_id }, QUICK)?;
     Ok(())
 }
 
-fn memory_delivery_command(
-    command: smalltalkai::common::shell_protocol::ShellCommand,
-) -> Result<smalltalkai::common::shell_protocol::ShellResponse> {
-    memory_delivery_command_with_timeout(command, Duration::from_secs(5))
-}
-
-fn memory_delivery_command_with_timeout(
-    command: smalltalkai::common::shell_protocol::ShellCommand,
-    timeout: Duration,
-) -> Result<smalltalkai::common::shell_protocol::ShellResponse> {
-    use smalltalkai::common::shell_protocol::{
-        ClientMessage, ServerMessage, SHELL_PROTOCOL_VERSION,
-    };
-    use std::io::{BufRead, BufReader};
-    let service = smalltalkai::capture::state::ServiceState::load(&state_file())?;
-    let mut stream = std::net::TcpStream::connect(service.loopback_address()?)?;
-    stream.set_read_timeout(Some(timeout))?;
-    stream.set_write_timeout(Some(timeout))?;
-    let mut reader = BufReader::new(stream.try_clone()?);
-    let mut read = || -> Result<ServerMessage> {
-        let mut line = String::new();
-        reader.read_line(&mut line)?;
-        Ok(serde_json::from_str(&line)?)
-    };
-    serde_json::to_writer(
-        &mut stream,
-        &ClientMessage::Hello {
-            protocol: SHELL_PROTOCOL_VERSION,
-            token: token()?,
-        },
-    )?;
-    stream.write_all(b"\n")?;
-    anyhow::ensure!(
-        matches!(
-            read()?,
-            ServerMessage::HelloAck {
-                protocol: SHELL_PROTOCOL_VERSION,
-                ..
-            }
-        ),
-        "retry cache handshake failed"
-    );
-    serde_json::to_writer(
-        &mut stream,
-        &ClientMessage::Command {
-            request_id: 1,
-            command,
-        },
-    )?;
-    stream.write_all(b"\n")?;
-    let ServerMessage::Response {
-        response,
-        request_id: 1,
-    } = read()?
-    else {
-        bail!("retry cache response failed")
-    };
+/// Asks the capture service directly. Refusals are returned as errors.
+fn service_request(command: ShellCommand, timeout: Duration) -> Result<ShellResponse> {
+    let response = smalltalkai::common::service_client::request(&state_file(), command, timeout)?;
     anyhow::ensure!(response.ok, "{}", response.message);
     Ok(response)
 }
 
 fn remember_delivery(session_id: u64, text: &str) -> Result<()> {
     if !text.is_empty() && text.len() <= 1024 * 1024 {
-        memory_delivery_command(
-            smalltalkai::common::shell_protocol::ShellCommand::RememberDelivery {
+        service_request(
+            ShellCommand::RememberDelivery {
                 session_id,
                 text: text.to_owned(),
             },
+            QUICK,
         )?;
     }
     Ok(())
@@ -1107,19 +1095,21 @@ fn retry_delivery_with_release(released: Option<std::sync::mpsc::Receiver<()>>) 
 }
 
 fn shell_notice(id: &str, warning: bool) {
-    use smalltalkai::common::shell_protocol::{NoticeLevel, ShellCommand};
     #[cfg(target_os = "linux")]
     let text = smalltalkai::localization::translate(saved_ui_locale(), id, &[]);
     #[cfg(not(target_os = "linux"))]
     let text = tr(id);
-    let _ = memory_delivery_command(ShellCommand::ShowNotice {
-        level: if warning {
-            NoticeLevel::Warning
-        } else {
-            NoticeLevel::Info
+    let _ = service_request(
+        ShellCommand::ShowNotice {
+            level: if warning {
+                NoticeLevel::Warning
+            } else {
+                NoticeLevel::Info
+            },
+            text,
         },
-        text,
-    });
+        QUICK,
+    );
 }
 
 fn retry_delivery_inner(released: Option<std::sync::mpsc::Receiver<()>>) -> Result<()> {
@@ -1130,9 +1120,7 @@ fn retry_delivery_inner(released: Option<std::sync::mpsc::Receiver<()>>) -> Resu
         shell_notice("notice.retryDisabled", true);
         return Ok(());
     }
-    let response =
-        memory_delivery_command(smalltalkai::common::shell_protocol::ShellCommand::LastDelivery)
-            .ok();
+    let response = service_request(ShellCommand::LastDelivery, QUICK).ok();
     let dictation_at = response
         .as_ref()
         .and_then(|response| response.values.get("remembered_at_ms"))
@@ -1151,12 +1139,9 @@ fn retry_delivery_inner(released: Option<std::sync::mpsc::Receiver<()>>) -> Resu
         return Ok(());
     };
     invalidate_delivery_session()?;
-    let cancelled = run_ctl(["cancel"], Duration::from_secs(5), true)?;
-    anyhow::ensure!(cancelled.ok, "{}", cancelled.message);
+    service_request(ShellCommand::Cancel, QUICK)?;
     let session_id = read_session()?.session_id;
-    memory_delivery_command(
-        smalltalkai::common::shell_protocol::ShellCommand::BeginDelivery { session_id },
-    )?;
+    service_request(ShellCommand::BeginDelivery { session_id }, QUICK)?;
     drop(action);
     let result = (|| {
         if let Some(released) = released {
@@ -1179,9 +1164,7 @@ fn retry_delivery_inner(released: Option<std::sync::mpsc::Receiver<()>>) -> Resu
         deliver_text(text, false, session_id)
     })();
     // Complete on failure too; a failed retry must not leave a permanent overlay.
-    let _ = memory_delivery_command(
-        smalltalkai::common::shell_protocol::ShellCommand::DeliveryComplete { session_id },
-    );
+    let _ = service_request(ShellCommand::DeliveryComplete { session_id }, QUICK);
     let outcome = result?;
     shell_notice(retry_outcome_notice(outcome), outcome == "copied");
     println!("[{APP}] retry: {outcome}");
@@ -1249,33 +1232,17 @@ fn cancel_dictation() -> Result<()> {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     ensure_service()?;
     invalidate_delivery_session()?;
-    match run_ctl(["cancel"], Duration::from_secs(5), false) {
-        Ok(result) if result.ok => {}
-        Ok(result) => {
-            anyhow::bail!("{}", result.message);
-        }
-        Err(error) => {
-            return Err(error);
-        }
-    }
+    service_request(ShellCommand::Cancel, QUICK)?;
     // A portal shortcut can run in the long-lived daemon after Settings saves
     // another locale. Resolve this notice from disk rather than startup state.
-    #[cfg(target_os = "linux")]
-    let text = smalltalkai::localization::translate(saved_ui_locale(), "notice.cancelled", &[]);
-    #[cfg(not(target_os = "linux"))]
-    let text = tr("notice.cancelled");
-    let _ = run_ctl(
-        ["notice", "--level", "warning", "--text", &text],
-        Duration::from_secs(3),
-        false,
-    );
+    shell_notice("notice.cancelled", true);
     println!("[{APP}] cancelled");
     Ok(())
 }
 
 fn unload_model() -> Result<()> {
     ensure_service()?;
-    let _ = run_ctl(["unload-model"], Duration::from_secs(5), false)?;
+    service_request(ShellCommand::UnloadModel, QUICK)?;
     println!("[{APP}] unload requested");
     Ok(())
 }
@@ -1310,20 +1277,25 @@ fn shutdown() -> Result<()> {
         return Ok(());
     }
     invalidate_delivery_session()?;
-    let result = run_ctl(["shutdown"], Duration::from_secs(5), false)?;
-    if result.ok {
-        println!("[{APP}] shutdown requested");
-        Ok(())
-    } else if !capture_state.try_exists()? {
-        Ok(())
-    } else {
-        bail!("{}", result.message)
+    match service_request(ShellCommand::Shutdown, QUICK) {
+        Ok(_) => println!("[{APP}] shutdown requested"),
+        Err(_) if !capture_state.try_exists()? => {}
+        Err(error) => return Err(error),
     }
+    Ok(())
 }
 
 fn status() -> Result<()> {
-    let result = run_ctl(["ping"], Duration::from_secs(3), false)?;
-    print!("{}", result.raw);
+    let result = smalltalkai::common::service_client::request(
+        &state_file(),
+        ShellCommand::Ping,
+        Duration::from_secs(3),
+    )
+    .unwrap_or_else(|error| ShellResponse::error(format!("{error:#}")));
+    print!(
+        "{}",
+        smalltalkai::common::service_command::render_response(result.clone())
+    );
     println!("token_file\t{}", token_file().display());
     println!("state_file\t{}", state_file().display());
     println!("session_file\t{}", session_file().display());
@@ -1380,10 +1352,10 @@ fn launch() -> Result<()> {
         anyhow::ensure!(status.success(), "systemd could not start SmallTalkAI");
         let deadline = Instant::now() + Duration::from_secs(10);
         while Instant::now() < deadline {
-            if run_ctl(["ping"], Duration::from_secs(1), false).is_ok() {
+            if service_request(ShellCommand::Ping, Duration::from_secs(1)).is_ok() {
                 return settings(false);
             }
-            std::thread::sleep(Duration::from_millis(150));
+            std::thread::sleep(Duration::from_millis(25));
         }
         bail!("SmallTalkAI started, but capture did not become ready within 10 seconds")
     }
@@ -1394,8 +1366,7 @@ fn launch() -> Result<()> {
 }
 
 fn show_shortcuts() -> Result<()> {
-    let response = run_ctl(["show-shortcuts"], Duration::from_secs(5), false)?;
-    anyhow::ensure!(response.ok, "{}", response.message);
+    service_request(ShellCommand::ShowShortcuts, QUICK)?;
     Ok(())
 }
 
@@ -1465,7 +1436,7 @@ enum PortalEvent {
     Deactivated(String),
     Changed(Vec<(String, String)>),
     Closed,
-    Tick,
+    Request,
 }
 
 #[cfg(target_os = "linux")]
@@ -1509,6 +1480,9 @@ async fn portal_shortcuts_loop() -> Result<()> {
     let mut deactivated = portal.receive_deactivated().await?;
     let mut changed = portal.receive_shortcuts_changed().await?;
     let mut closed = session.receive_closed().await?;
+    let mut requests = wait::FileWatch::new(&[&shortcut_request_file()]);
+    // One request may already wait from before the portal was ready.
+    let mut check_requests = shortcut_request_file().exists();
     loop {
         let activation = FuturesUtilFutureExt::map(activated.next(), |value| {
             value
@@ -1538,15 +1512,23 @@ async fn portal_shortcuts_loop() -> Result<()> {
                 .unwrap_or(PortalEvent::Closed)
         });
         let session_closed = FuturesUtilFutureExt::map(closed.next(), |_| PortalEvent::Closed);
-        let tick =
-            FuturesUtilFutureExt::map(async_io::Timer::after(Duration::from_millis(250)), |_| {
-                PortalEvent::Tick
-            });
+        let request = async {
+            if !std::mem::take(&mut check_requests) {
+                match requests
+                    .descriptor()
+                    .and_then(|descriptor| async_io::Async::new_nonblocking(descriptor).ok())
+                {
+                    Some(descriptor) => drop(descriptor.readable().await),
+                    None => drop(async_io::Timer::after(Duration::from_millis(250)).await),
+                }
+            }
+            PortalEvent::Request
+        };
         let event = activation
             .or(deactivation)
             .or(shortcut_change)
             .or(session_closed)
-            .or(tick)
+            .or(request)
             .await;
         match event {
             PortalEvent::Activated(id) => {
@@ -1571,7 +1553,8 @@ async fn portal_shortcuts_loop() -> Result<()> {
                 let _ = write_shortcut_state(Vec::new());
                 bail!("GlobalShortcuts portal session closed");
             }
-            PortalEvent::Tick => {
+            PortalEvent::Request => {
+                requests.changed();
                 if shortcut_request_file().exists() {
                     let _ = fs::remove_file(shortcut_request_file());
                     let result = if portal.version() >= 2 {
@@ -1639,13 +1622,17 @@ fn enable_x11_detectable_autorepeat(connection: &impl x11rb::connection::Connect
 #[cfg(target_os = "linux")]
 fn x11_shortcuts_loop() -> Result<()> {
     use x11rb::connection::Connection;
-    use x11rb::protocol::xproto::{ConnectionExt, EventMask, GrabMode, ModMask};
+    use x11rb::protocol::xproto::{ConnectionExt, EventMask, Grab, GrabMode, ModMask};
     use x11rb::protocol::Event;
 
     let (connection, screen_index) =
         x11rb::connect(None).context("connecting to the X11 server")?;
     let root = connection.setup().roots[screen_index].root;
     enable_x11_detectable_autorepeat(&connection)?;
+    let mut settings = wait::FileWatch::new(&[
+        &AppConfig::config_path(),
+        &reader_core::config::config_path(),
+    ]);
     let config = AppConfig::load()?;
     let reader = smalltalkai::reader::load().unwrap_or_else(|_| smalltalkai::reader::defaults());
     let shortcuts = smalltalkai::shortcuts::configured(&config, Some(&reader.shortcuts))
@@ -1700,21 +1687,24 @@ fn x11_shortcuts_loop() -> Result<()> {
     )?;
 
     let mut pressed = BTreeMap::new();
-    let mut last_config_check = Instant::now();
     loop {
-        if last_config_check.elapsed() >= Duration::from_secs(1) {
-            if AppConfig::load()?.general != config.general
-                || smalltalkai::reader::load()
-                    .unwrap_or_else(|_| smalltalkai::reader::defaults())
-                    .shortcuts
-                    != reader.shortcuts
+        let Some(event) = connection.poll_for_event()? else {
+            if settings.wait(&[connection.stream().as_fd()], None)
+                // A half-written file says nothing yet. The next write wakes this again.
+                && AppConfig::load().is_ok_and(|next| {
+                    next.general != config.general
+                        || smalltalkai::reader::load()
+                            .unwrap_or_else(|_| smalltalkai::reader::defaults())
+                            .shortcuts
+                            != reader.shortcuts
+                })
             {
+                // Release the old keys before the next connection asks for its own.
+                connection
+                    .ungrab_key(Grab::ANY, root, ModMask::ANY)?
+                    .check()?;
                 return Ok(());
             }
-            last_config_check = Instant::now();
-        }
-        let Some(event) = connection.poll_for_event()? else {
-            std::thread::sleep(Duration::from_millis(20));
             continue;
         };
         match event {
@@ -2070,7 +2060,7 @@ fn toggle_linux_delivery_mode() -> Result<()> {
     config.output.delivery_mode = mode;
     config.save()?;
     drop(config_guard);
-    let _ = run_ctl(["reload-config"], Duration::from_secs(5), false);
+    let _ = service_request(ShellCommand::ReloadConfig, QUICK);
     smalltalkai::localization::set_language(config.general.ui_language);
     let mode_id = match mode {
         TextDeliveryMode::SmartPaste => "delivery.smart_paste",
@@ -2081,10 +2071,12 @@ fn toggle_linux_delivery_mode() -> Result<()> {
         TextDeliveryMode::PasteCtrlShiftV => "delivery.paste_ctrl_shift_v",
     };
     let text = tr(mode_id);
-    let _ = run_ctl(
-        ["notice", "--level", "info", "--text", &text],
+    let _ = service_request(
+        ShellCommand::ShowNotice {
+            level: NoticeLevel::Info,
+            text: text.clone(),
+        },
         Duration::from_secs(3),
-        false,
     );
     println!("[{APP}] {text}");
     Ok(())
@@ -2101,8 +2093,7 @@ fn toggle_linux_cleanup() -> Result<()> {
     }
     config.save()?;
     drop(config_guard);
-    let result = run_ctl(["reload-config"], Duration::from_secs(5), false)?;
-    anyhow::ensure!(result.ok, "{}", result.message);
+    service_request(ShellCommand::ReloadConfig, QUICK)?;
     println!(
         "[{APP}] AI cleanup {}",
         if enabled { "enabled" } else { "disabled" }
@@ -2139,12 +2130,7 @@ fn write_shortcut_state(shortcuts: Vec<(String, String)>) -> Result<()> {
     // the latest snapshot, so an older retry can never restore stale bindings.
     std::thread::spawn(|| {
         for _ in 0..20 {
-            if memory_delivery_command_with_timeout(
-                smalltalkai::common::shell_protocol::ShellCommand::RefreshShortcuts,
-                Duration::from_millis(150),
-            )
-            .is_ok()
-            {
+            if service_request(ShellCommand::RefreshShortcuts, Duration::from_millis(150)).is_ok() {
                 return;
             }
             std::thread::sleep(Duration::from_millis(250));
@@ -2205,13 +2191,9 @@ fn install_desktop_entries(exe: &Path) -> Result<()> {
 }
 
 fn ensure_service() -> Result<()> {
-    let result = run_ctl(["ping"], Duration::from_secs(3), false)
+    service_request(ShellCommand::Ping, Duration::from_secs(3))
         .context("capture service is not reachable. Start it with `smalltalkai-linux daemon`")?;
-    if result.ok {
-        Ok(())
-    } else {
-        bail!("{}", result.message)
-    }
+    Ok(())
 }
 
 fn wait_for_transcript(session_id: u64, after: u64, timeout_s: f64) -> Result<TranscriptOutcome> {
@@ -2222,16 +2204,12 @@ fn wait_for_transcript(session_id: u64, after: u64, timeout_s: f64) -> Result<Tr
             .saturating_duration_since(std::time::Instant::now())
             .as_millis()
             .clamp(50, 5_000) as u64;
-        let result = run_ctl(
-            [
-                "poll-events",
-                "--after-seq",
-                &seq.to_string(),
-                "--wait-ms",
-                &remaining.to_string(),
-            ],
+        let result = service_request(
+            ShellCommand::PollEvents {
+                after_seq: seq,
+                wait_ms: remaining,
+            },
             Duration::from_secs(7),
-            false,
         )?;
         if let Some(latest_seq) = result
             .values
@@ -2255,17 +2233,21 @@ fn wait_for_transcript(session_id: u64, after: u64, timeout_s: f64) -> Result<Tr
     Ok(TranscriptOutcome::Terminal)
 }
 
-fn transcript_outcome(events: &[CtlEvent], session_id: u64) -> TranscriptOutcome {
-    let expected = session_id.to_string();
+fn transcript_outcome(events: &[ServiceEvent], session_id: u64) -> TranscriptOutcome {
     for event in events {
-        if event.session_id != expected {
+        if event.session_id != Some(session_id) {
             continue;
         }
         if event.kind == "transcript" {
             return TranscriptOutcome::Transcript(event.text.clone());
         }
         if event.kind == "notice" {
-            eprintln!("[{APP}] {}: {}", event.level, event.text);
+            let level = match event.level {
+                NoticeLevel::Info => "info",
+                NoticeLevel::Warning => "warning",
+                NoticeLevel::Error => "error",
+            };
+            eprintln!("[{APP}] {level}: {}", event.text);
             if event
                 .values
                 .get("terminal")
@@ -2302,9 +2284,9 @@ fn transform_text(text: &str) -> Result<String> {
     Ok(text)
 }
 
-fn delivery_progress(session_id: u64, phase: smalltalkai::common::shell_protocol::DeliveryPhase) {
-    let _ = memory_delivery_command_with_timeout(
-        smalltalkai::common::shell_protocol::ShellCommand::DeliveryProgress { session_id, phase },
+fn delivery_progress(session_id: u64, phase: DeliveryPhase) {
+    let _ = service_request(
+        ShellCommand::DeliveryProgress { session_id, phase },
         Duration::from_millis(150),
     );
 }
@@ -2314,13 +2296,15 @@ fn deliver_text(text: &str, force_shift_insert: bool, session_id: u64) -> Result
         return Ok("empty transcript skipped");
     }
     let started = Instant::now();
-    use smalltalkai::common::shell_protocol::DeliveryPhase;
     delivery_progress(session_id, DeliveryPhase::WaitingForKeys);
     let config = AppConfig::load()?;
+    // Held keys would mix with typed text or a paste shortcut. Copying sends no keys.
     #[cfg(target_os = "linux")]
-    wait_record_release(&|| {
-        read_session().is_ok_and(|state| delivery_session_is_current(&state, session_id))
-    })?;
+    if config.output.delivery_mode != TextDeliveryMode::Clipboard {
+        wait_record_release(&|| {
+            read_session().is_ok_and(|state| delivery_session_is_current(&state, session_id))
+        })?;
+    }
     let identity = if config.output.delivery_mode == TextDeliveryMode::SmartPaste
         && !config.output.smart_paste_rules.is_empty()
     {
@@ -2468,6 +2452,13 @@ impl ClipboardTransaction {
         let ready = match transaction.replies.recv_timeout(startup_limit) {
             Ok(reply) => reply,
             Err(error) => {
+                // The output can close just before the process counts as exited.
+                #[cfg(target_os = "linux")]
+                if let Some(child) = &transaction.child {
+                    if let Some(exit) = wait::exit_of(child) {
+                        wait::wait_for_exit(Some(&exit), Duration::from_millis(100));
+                    }
+                }
                 let status = transaction
                     .child
                     .as_mut()
@@ -2529,10 +2520,7 @@ fn preserving_wayland_paste(
     session_id: u64,
 ) -> Result<&'static str> {
     let preparation = Instant::now();
-    delivery_progress(
-        session_id,
-        smalltalkai::common::shell_protocol::DeliveryPhase::PreparingClipboard,
-    );
+    delivery_progress(session_id, DeliveryPhase::PreparingClipboard);
     eprintln!("[{APP}] paste stage=clipboard-preparation");
     let mut transactions = vec![ClipboardTransaction::start(text, false)?];
     eprintln!(
@@ -2548,10 +2536,7 @@ fn preserving_wayland_paste(
     for transaction in &mut transactions {
         transaction.arm()?;
     }
-    delivery_progress(
-        session_id,
-        smalltalkai::common::shell_protocol::DeliveryPhase::Pasting,
-    );
+    delivery_progress(session_id, DeliveryPhase::Pasting);
     eprintln!("[{APP}] paste stage=shortcut-send key={key:?}");
     if !is_current() {
         bail!(
@@ -2562,10 +2547,7 @@ fn preserving_wayland_paste(
     for transaction in &mut transactions {
         writeln!(transaction.input, "sent")?;
     }
-    delivery_progress(
-        session_id,
-        smalltalkai::common::shell_protocol::DeliveryPhase::WaitingForPaste,
-    );
+    delivery_progress(session_id, DeliveryPhase::WaitingForPaste);
     eprintln!("[{APP}] paste stage=waiting-for-read");
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
@@ -2785,112 +2767,7 @@ fn find_native_paste_helper() -> Result<PathBuf> {
     bail!("native paste helper not found")
 }
 
-fn run_ctl<const N: usize>(args: [&str; N], timeout: Duration, check: bool) -> Result<CtlResult> {
-    let ctl = find_exe("smalltalkai-ctl")?;
-    // Separate temporary handles drain both streams without waiting for pipe readers.
-    let mut stdout = tempfile::tempfile()?;
-    let mut stderr = tempfile::tempfile()?;
-    let mut child = OwnedChild(
-        ProcessCommand::new(ctl)
-            .arg("--state-file")
-            .arg(state_file())
-            .args(args)
-            .stdin(Stdio::null())
-            .stdout(stdout.try_clone()?)
-            .stderr(stderr.try_clone()?)
-            .spawn()
-            .with_context(|| format!("running control command: {}", args.join(" ")))?,
-    );
-    let status = child
-        .wait_for(timeout)?
-        .with_context(|| format!("control command timed out: {}", args.join(" ")))?;
-    stdout.rewind()?;
-    let mut bytes = Vec::new();
-    stdout.read_to_end(&mut bytes)?;
-    let raw = String::from_utf8_lossy(&bytes);
-    if !status.success() && check {
-        stderr.rewind()?;
-        let mut error_output = Vec::new();
-        stderr.read_to_end(&mut error_output)?;
-        bail!(
-            "smalltalkai-ctl failed ({status}):\n{}\n{}",
-            String::from_utf8_lossy(&error_output),
-            raw
-        );
-    }
-    let result = parse_ctl(&raw);
-    if check && !result.ok {
-        bail!("{}", result.message);
-    }
-    Ok(result)
-}
-
-fn parse_ctl(raw: &str) -> CtlResult {
-    let mut ok = false;
-    let mut message = String::new();
-    let mut values = BTreeMap::new();
-    let mut events = Vec::new();
-    for line in raw.lines() {
-        let parts: Vec<_> = line.split('\t').collect();
-        if parts.is_empty() {
-            continue;
-        }
-        match parts[0] {
-            "status" if parts.len() > 1 => ok = parts[1] == "ok",
-            "message" if parts.len() > 1 => message = unescape(parts[1]),
-            "value" if parts.len() > 2 => {
-                values.insert(unescape(parts[1]), unescape(parts[2]));
-            }
-            "event" if parts.len() >= 6 => {
-                events.push(CtlEvent {
-                    values: Default::default(),
-                    seq: parts[1].parse().unwrap_or(0),
-                    kind: unescape(parts[2]),
-                    session_id: parts[3].to_owned(),
-                    level: parts[4].to_owned(),
-                    text: unescape(parts[5]),
-                });
-            }
-            "event_value" if parts.len() >= 4 => {
-                if let Ok(seq) = parts[1].parse::<u64>() {
-                    if let Some(event) = events.iter_mut().find(|event| event.seq == seq) {
-                        event.values.insert(unescape(parts[2]), unescape(parts[3]));
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    CtlResult {
-        ok,
-        message,
-        values,
-        events,
-        raw: raw.to_owned(),
-    }
-}
-
-fn unescape(value: &str) -> String {
-    let mut out = String::with_capacity(value.len());
-    let mut chars = value.chars();
-    while let Some(ch) = chars.next() {
-        if ch == '\\' {
-            match chars.next() {
-                Some('n') => out.push('\n'),
-                Some('t') => out.push('\t'),
-                Some('r') => out.push('\r'),
-                Some('\\') => out.push('\\'),
-                Some(other) => out.push(other),
-                None => out.push('\\'),
-            }
-        } else {
-            out.push(ch);
-        }
-    }
-    out
-}
-
-fn max_event_seq(events: &[CtlEvent]) -> u64 {
+fn max_event_seq(events: &[ServiceEvent]) -> u64 {
     events.iter().map(|event| event.seq).max().unwrap_or(0)
 }
 
@@ -2901,10 +2778,6 @@ fn ensure_dirs() -> Result<()> {
     let config_dir = config_path.parent().context("config path has no parent")?;
     fs::create_dir_all(config_dir)?;
     Ok(())
-}
-
-fn token() -> Result<String> {
-    Ok(fs::read_to_string(token_file())?.trim().to_owned())
 }
 
 fn write_capture_token() -> Result<()> {
@@ -2963,8 +2836,9 @@ fn write_runtime_state(path: &Path, body: &str) -> Result<()> {
     let temp = unique_atomic_temp_path(path);
     let mut file = fs::File::create(&temp)?;
     file.write_all(body.as_bytes())?;
-    file.flush()?;
-    file.sync_all()?;
+    // Readers need a whole file, which the rename gives them. This state means nothing after a
+    // power cut, so it does not wait for the disk.
+    drop(file);
     replace_file_atomic(&temp, path)
 }
 
@@ -3285,27 +3159,18 @@ root.after(150,ready);root.mainloop()
     }
 
     #[test]
-    fn ctl_protocol_unescapes_fields() {
-        let parsed = parse_ctl(
-            "status\tok\nmessage\thello\\nworld\nevent\t7\ttranscript\t42\tinfo\tمرحبا\\tworld\n",
-        );
-        assert!(parsed.ok);
-        assert_eq!(parsed.message, "hello\nworld");
-        assert_eq!(parsed.events[0].text, "مرحبا\tworld");
-    }
-
-    #[test]
-    fn arabic_terminal_notice_survives_helper_transport() {
-        let parsed = parse_ctl("status\tok\nevent\t7\tnotice\t42\twarning\tلم يُرصد كلام\nevent_value\t7\tterminal\ttrue\nevent_value\t7\tmessage_id\tnotice.noSpeech\n");
+    fn translated_terminal_notice_ends_the_wait() {
+        let mut event = ServiceEvent::simple("notice");
+        event.session_id = Some(42);
+        event.level = NoticeLevel::Warning;
+        event.text = "لم يُرصد كلام".into();
         assert_eq!(
-            parsed.events[0]
-                .values
-                .get("message_id")
-                .map(String::as_str),
-            Some("notice.noSpeech")
+            transcript_outcome(std::slice::from_ref(&event), 42),
+            TranscriptOutcome::Pending
         );
+        event.values.insert("terminal".into(), "true".into());
         assert_eq!(
-            transcript_outcome(&parsed.events, 42),
+            transcript_outcome(&[event], 42),
             TranscriptOutcome::Terminal
         );
     }
@@ -3372,36 +3237,36 @@ root.after(150,ready);root.mainloop()
 
     #[test]
     fn terminal_transcription_events_end_wait_immediately() {
-        let no_speech = CtlEvent {
+        let no_speech = ServiceEvent {
             values: Default::default(),
             seq: 1,
             kind: "notice".to_owned(),
-            session_id: "42".to_owned(),
-            level: "warning".to_owned(),
+            session_id: Some(42),
+            level: NoticeLevel::Warning,
             text: "No speech detected".to_owned(),
         };
         assert_eq!(
             transcript_outcome(&[no_speech], 42),
             TranscriptOutcome::Terminal
         );
-        let transcript = CtlEvent {
+        let transcript = ServiceEvent {
             values: Default::default(),
             seq: 2,
             kind: "transcript".to_owned(),
-            session_id: "42".to_owned(),
-            level: "info".to_owned(),
+            session_id: Some(42),
+            level: NoticeLevel::Info,
             text: "hello".to_owned(),
         };
         assert_eq!(
             transcript_outcome(&[transcript], 42),
             TranscriptOutcome::Transcript("hello".to_owned())
         );
-        let superseded = CtlEvent {
+        let superseded = ServiceEvent {
             values: Default::default(),
             seq: 3,
             kind: "notice".to_owned(),
-            session_id: "42".to_owned(),
-            level: "info".to_owned(),
+            session_id: Some(42),
+            level: NoticeLevel::Info,
             text: "Superseded by newer recording".to_owned(),
         };
         assert_eq!(

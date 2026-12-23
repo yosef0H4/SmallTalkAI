@@ -24,11 +24,15 @@ object Native {
 
     /** Samples in the next slice of a running recording, or 0. [start] is what earlier slices took. */
     external fun nextChunk(pcm: ShortArray, start: Long): Int
+    external fun speechHasEnded(pcm: ShortArray): Boolean
     external fun joinChunks(transcript: String, text: String): String
     external fun excerpt(text: String): String
 
     /** Appends everything the native engine prints to [path], including its last words before a crash. */
     external fun logTo(path: String)
+
+    /** Prepares the loaded model for its first dictation. Returns whether the next [round] helps too. */
+    external fun warmUp(round: Int): Boolean
 
     external fun unload()
 

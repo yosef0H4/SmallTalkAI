@@ -4,6 +4,8 @@ pub mod input_language;
 pub mod ipc_server;
 pub mod overlay;
 pub mod process;
+#[cfg(target_os = "linux")]
+pub mod pulse_input;
 pub mod recording_chunks;
 pub mod screen_context;
 #[cfg(windows)]

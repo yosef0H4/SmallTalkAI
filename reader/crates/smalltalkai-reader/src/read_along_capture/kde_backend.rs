@@ -24,11 +24,7 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use zbus::{
-    proxy,
-    zvariant::{Fd, OwnedValue, Value},
-    Connection,
-};
+use zbus::{proxy, Connection, Fd, OwnedVariant, Variant};
 
 const SCREENSHOT_TIMEOUT: Duration = Duration::from_secs(8);
 
@@ -58,9 +54,9 @@ trait ScreenShot2 {
     fn capture_window(
         &self,
         handle: &str,
-        options: HashMap<&str, Value<'_>>,
+        options: HashMap<&str, Variant<'_>>,
         pipe: Fd<'_>,
-    ) -> zbus::Result<HashMap<String, OwnedValue>>;
+    ) -> zbus::Result<HashMap<String, OwnedVariant>>;
 }
 
 #[proxy(
@@ -303,7 +299,7 @@ callDBus({bus}, {path}, "org.smalltalkai.ReadAlong", "report", state);
         ensure!(id >= 0, "KWin refused to load the window query script");
         let object_path = format!("/Scripting/Script{id}");
         let script = KWinScriptProxy::builder(&self.connection)
-            .path(object_path)?
+            .path(object_path)
             .build()
             .await?;
         script
@@ -395,9 +391,9 @@ callDBus({bus}, {path}, "org.smalltalkai.ReadAlong", "report", state);
             Ok(bytes)
         };
         let options = HashMap::from([
-            ("native-resolution", Value::from(true)),
-            ("include-decoration", Value::from(true)),
-            ("include-shadow", Value::from(false)),
+            ("native-resolution", Variant::from(true)),
+            ("include-decoration", Variant::from(true)),
+            ("include-shadow", Variant::from(false)),
         ]);
         let capture_metadata = async move {
             let proxy = ScreenShot2Proxy::new(&self.connection).await?;
@@ -619,7 +615,7 @@ impl WindowBackend for KdeBackend {
     }
 }
 
-fn metadata_u32(metadata: &HashMap<String, OwnedValue>, key: &str) -> Result<u32> {
+fn metadata_u32(metadata: &HashMap<String, OwnedVariant>, key: &str) -> Result<u32> {
     metadata
         .get(key)
         .cloned()

@@ -189,6 +189,10 @@ struct GenerationConfig {
 /// for little extra processor time. Past six there is nothing left to gain.
 fn default_threads() -> i32 {
     let cores = reader_core::processor::fast_cores();
+    #[cfg(target_os = "linux")]
+    if let Some(cores) = reader_core::processor::physical_cores() {
+        return cores.clamp(2, 6) as i32;
+    }
     let threads = if cfg!(target_os = "android") {
         cores.clamp(2, 4)
     } else {
@@ -240,8 +244,18 @@ impl Drop for NativeTts {
     }
 }
 
+/// Kokoro's recurrent layers. They run one small step after another, so on the GPU they spend
+/// more time waiting for each other than on work. The adapter reads one name per line.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+const KOKORO_CPU_NODES: &str = "/text_encoder/lstms.0/LSTM\n/text_encoder/lstms.2/LSTM\n\
+    /text_encoder/lstms.4/LSTM\n/lstm/LSTM\n/shared/LSTM\n/text_encoder/lstm/LSTM";
+
 impl NativeTts {
     fn load(args: &Args, provider: &str) -> Result<Self> {
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        if provider == "webgpu" && args.provider == "local_kokoro" {
+            std::env::set_var("SMALLTALKAI_SHERPA_WEBGPU_CPU_NODES", KOKORO_CPU_NODES);
+        }
         let library_path = if let Some(path) = &args.library {
             path.clone()
         } else if args.webgpu && !cfg!(target_os = "android") {

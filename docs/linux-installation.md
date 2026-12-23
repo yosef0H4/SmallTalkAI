@@ -8,7 +8,7 @@ The Linux release builds produce two x86_64 packages:
 These packages include the app, Settings, reading/OCR workers, paste helper and Arabic fonts.
 Native runtimes and models are optional downloads in Settings → Models.
 Choose Parakeet CUDA or Vulkan for dictation and assign a runtime, model and device
-for each keyboard language. Reading offers Kokoro for English and Supertonic 3
+for each keyboard language. Reading offers Kokoro for English, Spanish, French, Italian, Portuguese, Hindi and Chinese, and Supertonic 3
 for 31 languages, including Arabic. Automatic text-language routing has a general
 fallback and optional language overrides. Local OCR uses the bilingual Arabic/
 English PaddleOCR model with a CPU or CUDA ONNX runtime. These inference runtimes and models are optional downloads; the package includes the compressed fastText language-identification model (CC BY-SA 3.0) for automatic text routing. No Python interpreter is needed.

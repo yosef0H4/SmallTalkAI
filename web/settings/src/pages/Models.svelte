@@ -324,7 +324,7 @@
       <article class="model-result" data-model-id={row.id}>
         <div class="model-copy">
           <strong dir="auto">{title}</strong>
-          {#if row.recommended}<span class="recommendation" title={recommendationLabel(row.recommendation)}><Icon name="check" size={14} />{t('ui.recommended.9ef937')}</span>{/if}
+          {#if row.recommended}<span class="recommendation" title={recommendationLabel(row.recommendation)}><Icon name="check" size={14} />{row.kind === 'model' ? recommendationLabel(row.recommendation) : t('ui.recommended.9ef937')}</span>{/if}
           {#if row.kind === 'model' && row.installed && !installedRuntimes.some(runtime => runtime.engine === row.engine)}<span>{t('module.runtime_missing')}</span>{/if}
           {#if row.languages.length || (row.kind === 'runtime' && bytes)}
             <span>{languageSummary(row.languages)}{#if row.languages.length > 3}{' '}<span class="language-overflow"><bdi dir="ltr">+{row.languages.length - 3}</bdi><Help text={row.languages.map(languageName).join(', ')} /></span>{/if}{#if row.kind === 'runtime' && bytes}<bdi dir="ltr">{Math.ceil(bytes / 1024 / 1024)} MB</bdi>{/if}</span>

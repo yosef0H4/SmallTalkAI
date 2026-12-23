@@ -114,7 +114,7 @@ def main():
         models = [model for model in api('/api/modules')['models'] if model['feature'] == 'ocr']
         models.sort(key=lambda model: (model['id'] != 'paddle-ar-en', model['id']))
         assert len(models) == 34
-        assert [model['id'] for model in models if model.get('recommended')] == ['paddle-ar-en', 'paddle-pp-ocrv6-small-rec']
+        assert [model['id'] for model in models if model.get('recommended')] == ['paddle-ar-en', 'paddle-pp-ocrv6-small-rec', 'paddle-pp-ocrv6-tiny-rec']
         report['catalog_models'] = len(models)
         if args.model:
             assert set(args.model) <= {model['id'] for model in models}

@@ -2628,15 +2628,10 @@ fn fingerprint(config: &AppConfig) -> String {
         String::new()
     };
     format!(
-        "{}|{}|{}|{}|{:?}|{}|{:?}",
+        "{}|{}|{}|{:?}|{}|{:?}",
         config.speech.model_dir.display(),
         config.speech.runtime_dir.display(),
         reader_core::launch::speech_device(config.speech.device),
-        if matches!(config.speech.provider, SpeechProvider::LocalSupertonic) {
-            "multilingual"
-        } else {
-            &config.speech.language
-        },
         config.speech.provider,
         credentials,
         config.speech.selection.single.webgpu_adapter_index()
@@ -3715,20 +3710,21 @@ impl App {
             self.inner.generation.accepts(generation),
             "reading request was superseded"
         );
-        let first_route =
-            if config.speech.selection.mode == reader_core::routing::SelectionMode::AutoDetect {
-                units
-                    .first()
-                    .and_then(|unit| reader_core::language::detect(&unit.text))
-                    .and_then(|language| {
-                        config
-                            .routed(reader_core::routing::Feature::Tts, Some(&language))
-                            .ok()
-                    })
-                    .unwrap_or_else(|| config.clone())
-            } else {
-                config.clone()
-            };
+        let first_route = if config.speech.selection.mode
+            != reader_core::routing::SelectionMode::FollowKeyboard
+        {
+            units
+                .first()
+                .and_then(|unit| reader_core::language::detect(&unit.text))
+                .and_then(|language| {
+                    config
+                        .routed(reader_core::routing::Feature::Tts, Some(&language))
+                        .ok()
+                })
+                .unwrap_or_else(|| config.clone())
+        } else {
+            config.clone()
+        };
         self.inner.speculative_epoch.fetch_add(1, Ordering::AcqRel);
         self.inner
             .tts
@@ -7053,19 +7049,22 @@ fn server_tts_models() -> Vec<serde_json::Value> {
     }
     models
 }
-// The selected model fixes a monolingual route. Re-detecting tiny client chunks
-// otherwise changes an English request into an unsupported language mid-page.
-fn server_speech_language(languages: &[String], input: &serde_json::Value, text: &str) -> String {
-    input["language"]
-        .as_str()
-        .map(str::to_owned)
-        .unwrap_or_else(|| {
-            if languages.len() == 1 {
-                languages[0].clone()
-            } else {
-                reader_core::language::resolve(text)
-            }
-        })
+fn server_voices() -> Vec<serde_json::Value> {
+    reader_core::kokoro::voices()
+        .iter()
+        .map(|voice| serde_json::json!({"id":voice.id,"model":"kokoro-v1","language":voice.language}))
+        .chain((0..10).map(|id| serde_json::json!({"id":format!("sid:{id}"),"model":"supertonic3"})))
+        .collect()
+}
+/// What the client asked for: a language, or a voice that speaks only one. Guessing again
+/// for every tiny chunk could change the language in the middle of a page.
+fn server_speech_language(input: &serde_json::Value) -> Option<String> {
+    input["language"].as_str().map(str::to_owned).or_else(|| {
+        input["voice"]
+            .as_str()
+            .and_then(reader_core::kokoro::find)
+            .map(|voice| voice.language.to_owned())
+    })
 }
 fn server_tts_route(
     config: &AppConfig,
@@ -7127,7 +7126,9 @@ fn server_tts_route(
     };
     selected.speech.selection.mode = reader_core::routing::SelectionMode::SingleModel;
     selected.speech.selection.single = binding;
-    selected.speech.language = server_speech_language(&entry.languages, input, text);
+    if let Some(language) = server_speech_language(input) {
+        selected.speech.selection.single.language = Some(language);
+    }
     selected.routed_text(text, None)
 }
 
@@ -7674,20 +7675,7 @@ fn handle_server_request(app: &App, token: &str, mut request: tiny_http::Request
     let result: Result<tiny_http::Response<std::io::Cursor<Vec<u8>>>> = (|| match path.as_str() {
         "/v1/audio/voices" if *request.method() == tiny_http::Method::Get => Ok(server_json(
             200,
-            &serde_json::json!({"object":"list","data":[
-                {"id":"af_heart","model":"kokoro-v1"},
-                {"id":"af_bella","model":"kokoro-v1"},
-                {"id":"af_nicole","model":"kokoro-v1"},
-                {"id":"af_sarah","model":"kokoro-v1"},
-                {"id":"am_adam","model":"kokoro-v1"},
-                {"id":"am_michael","model":"kokoro-v1"},
-                {"id":"bf_emma","model":"kokoro-v1"},
-                {"id":"sid:0","model":"supertonic3"}, {"id":"sid:1","model":"supertonic3"},
-                {"id":"sid:2","model":"supertonic3"}, {"id":"sid:3","model":"supertonic3"},
-                {"id":"sid:4","model":"supertonic3"}, {"id":"sid:5","model":"supertonic3"},
-                {"id":"sid:6","model":"supertonic3"}, {"id":"sid:7","model":"supertonic3"},
-                {"id":"sid:8","model":"supertonic3"}, {"id":"sid:9","model":"supertonic3"}
-            ]}),
+            &serde_json::json!({"object":"list","data":server_voices()}),
         )),
         "/v1/models" => Ok(server_json(200, &{
             let mut models = server_tts_models();
@@ -7697,7 +7685,7 @@ fn handle_server_request(app: &App, token: &str, mut request: tiny_http::Request
         })),
         "/app/v1/capabilities" => Ok(server_json(
             200,
-            &serde_json::json!({"protocol_version":1,"server_id":format!("smalltalkai-reader-{}",std::process::id()),"warmup_leases":true,"jobs":true,"job_events":true,"cancel_jobs":true,"tts":[{"id":"kokoro-v1","voices":["af_heart","af_bella","af_nicole","af_sarah","am_adam","am_michael","bf_emma"],"languages":["en-us","en-gb"],"formats":["pcm","wav"],"pcm":{"encoding":"s16le","sample_rate_hz":24000,"channels":1},"timing":"sentence"}],"ocr":[{"id":"paddle-ar-en","languages":["eng"],"word_boxes":false}]}),
+            &serde_json::json!({"protocol_version":1,"server_id":format!("smalltalkai-reader-{}",std::process::id()),"warmup_leases":true,"jobs":true,"job_events":true,"cancel_jobs":true,"tts":[{"id":"kokoro-v1","voices":reader_core::kokoro::voices().iter().map(|voice| voice.id.as_str()).collect::<Vec<_>>(),"languages":["en-us","en-gb","es","fr","it","pt-br","hi","zh"],"formats":["pcm","wav"],"pcm":{"encoding":"s16le","sample_rate_hz":24000,"channels":1},"timing":"sentence"}],"ocr":[{"id":"paddle-ar-en","languages":["eng"],"word_boxes":false}]}),
         )),
         "/app/v1/warmups" if *request.method() == tiny_http::Method::Post => {
             anyhow::ensure!(
@@ -11907,22 +11895,17 @@ mod server_model_tests {
     }
 
     #[test]
-    fn selected_monolingual_model_does_not_redetect_each_remote_chunk() {
-        let languages = vec!["en".to_string()];
-        let text = "Questa è una frase italiana molto chiara.";
-        assert_eq!(reader_core::language::resolve(text), "it");
+    fn a_client_voice_or_language_fixes_every_chunk() {
+        let language = |input| super::server_speech_language(&input);
         assert_eq!(
-            super::server_speech_language(
-                &languages,
-                &serde_json::json!({"model":"kokoro-v1"}),
-                text
-            ),
-            "en"
+            language(serde_json::json!({"voice":"af_heart"})).as_deref(),
+            Some("en")
         );
         assert_eq!(
-            super::server_speech_language(&languages, &serde_json::json!({"language":"ar"}), text),
-            "ar"
+            language(serde_json::json!({"voice":"sid:0","language":"ar"})).as_deref(),
+            Some("ar")
         );
+        assert_eq!(language(serde_json::json!({"model":"kokoro-v1"})), None);
     }
     #[test]
     fn model_validation_defaults_and_rejects_unknown_ids() {

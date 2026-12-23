@@ -18,6 +18,8 @@ ARCHIVE_HASH = "b5e568e990dd07f9f8a48277baeded007db338156d0f2c6fc1e75de4340b0a68
 ARCHIVE_URL = f"https://github.com/microsoft/onnxruntime/archive/{REVISION}.tar.gz"
 ADAPTER_QUERY = "SmallTalkAIWebGpuVisitAdaptersV1"
 PATCH = Path(__file__).resolve().with_name("onnxruntime-webgpu-adapters.patch")
+# Works around driver faults on phones, so the desktop runtime does not need it.
+ANDROID_PATCH = PATCH.with_name("onnxruntime-webgpu-android.patch")
 
 
 def digest(path):
@@ -25,7 +27,7 @@ def digest(path):
         return hashlib.file_digest(source, "sha256").hexdigest()
 
 
-def prepare_source(work, patch_id):
+def prepare_source(work, patch_id, patches=(PATCH,)):
     source = work / f"src-{patch_id}"
     if source.is_dir():
         return source
@@ -50,7 +52,7 @@ def prepare_source(work, patch_id):
                     # Drop the archive's top folder to keep Windows paths short.
                     contents.extract(member.replace(name=name), staging, filter="data")
         # Inside another Git work tree, git apply skips every file and still succeeds.
-        subprocess.run(["git", "apply", str(PATCH)], cwd=staging, check=True,
+        subprocess.run(["git", "apply", *map(str, patches)], cwd=staging, check=True,
                        env={**os.environ, "GIT_CEILING_DIRECTORIES": str(staging.resolve().parent)})
         if ADAPTER_QUERY not in (staging / "onnxruntime/core/providers/webgpu/symbols.txt").read_text(encoding="utf-8"):
             raise RuntimeError("The WebGPU adapter patch was not applied")
@@ -152,7 +154,7 @@ def build_runtime(work, jobs, rebuild=False):
     # (MSBuild/Ninja only recompile what that run left unfinished).
     stamp = work / f"{build.name}.stamp.json"
     inputs = {"revision": REVISION, "patch": patch_id, "generator": generator,
-              "instance": instance, "defines": cmake_defines}
+              "instance": instance, "defines": cmake_defines, "telemetry": False}
     if not rebuild and library.is_file() and stamp.is_file():
         try:
             if json.loads(stamp.read_text(encoding="utf-8")) == {**inputs, "library": file_signature(library)}:
@@ -165,12 +167,49 @@ def build_runtime(work, jobs, rebuild=False):
         sys.executable, str(source / "tools/ci_build/build.py"),
         "--build_dir", str(build), "--config", "Release", "--cmake_generator", generator,
         "--parallel", str(jobs), "--target", "onnxruntime", "--build_shared_lib",
-        "--use_webgpu", "--skip_tests", "--skip_submodule_sync",
+        "--use_webgpu", "--no_telemetry", "--skip_tests", "--skip_submodule_sync",
         "--cmake_extra_defines", *cmake_defines,
     ], cwd=source, env=environment, check=True)
     if not library.is_file():
         raise RuntimeError(f"The ONNX Runtime build finished without producing {library}")
     stamp.write_text(json.dumps({**inputs, "library": file_signature(library)}), encoding="utf-8")
+    return library
+
+
+def android_ndk():
+    """Return (SDK, newest installed NDK)."""
+    sdk = Path(os.environ.get("ANDROID_HOME") or Path(os.environ.get("LOCALAPPDATA", Path.home())) / "Android/Sdk")
+    versions = sorted((sdk / "ndk").iterdir(), key=lambda path: [int(part) for part in path.name.split(".") if part.isdigit()])
+    return sdk, versions[-1]
+
+
+def build_android_runtime(work, jobs):
+    """The same source and patch as on the desktop, for 64-bit ARM phones. Dawn uses Vulkan there."""
+    patch_id = f"android-{digest(PATCH)[:8]}{digest(ANDROID_PATCH)[:8]}"
+    source = prepare_source(work, patch_id, (PATCH, ANDROID_PATCH))
+    build = work / f"build-{patch_id}"
+    sdk, ndk = android_ndk()
+    environment = dict(os.environ)
+    defines = ["onnxruntime_BUILD_UNIT_TESTS=OFF", "onnxruntime_ENABLE_DAWN_BACKEND_VULKAN=ON"]
+    if os.name == "nt":
+        # Git skips long paths silently, and only Git's own patch.exe applies ORT's patches.
+        count = int(environment.get("GIT_CONFIG_COUNT", "0"))
+        environment.update({"GIT_CONFIG_COUNT": str(count + 1), f"GIT_CONFIG_KEY_{count}": "core.longpaths",
+                            f"GIT_CONFIG_VALUE_{count}": "true"})
+        git_core = Path(subprocess.check_output(["git", "--exec-path"], text=True).strip())
+        defines.append(f"Patch_EXECUTABLE:FILEPATH={(git_core.parents[2] / 'usr/bin/patch.exe').as_posix()}")
+    subprocess.run([
+        sys.executable, str(source / "tools/ci_build/build.py"),
+        "--build_dir", str(build), "--config", "Release", "--cmake_generator", "Ninja",
+        "--android", "--android_sdk_path", str(sdk), "--android_ndk_path", str(ndk),
+        "--android_abi", "arm64-v8a", "--android_api", "29",
+        "--parallel", str(jobs), "--target", "onnxruntime", "--build_shared_lib",
+        "--use_webgpu", "--no_telemetry", "--skip_tests", "--skip_submodule_sync",
+        "--cmake_extra_defines", *defines,
+    ], cwd=source, env=environment, check=True)
+    library = build / "Release/libonnxruntime.so"
+    if not library.is_file():
+        raise RuntimeError(f"The ONNX Runtime build finished without producing {library}")
     return library
 
 
@@ -202,15 +241,22 @@ def stage_runtime(bundle, library):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--work", type=Path, required=True)
-    parser.add_argument("--bundle", type=Path, required=True)
+    parser.add_argument("--bundle", type=Path)
+    parser.add_argument("--android", action="store_true",
+                        help="Build libonnxruntime.so for Android phones and print its path; no bundle is staged")
     parser.add_argument("--library", type=Path, help="Reuse an already built, patched library")
     parser.add_argument("--jobs", type=int, default=default_jobs(),
                         help="Parallel compiles (default: sized from CPU cores and RAM)")
     parser.add_argument("--rebuild", action="store_true",
                         help="Run the build even if the inputs are unchanged (e.g. after a compiler update)")
     args = parser.parse_args()
+    if not args.android and not args.bundle:
+        parser.error("--bundle is required")
     work = args.work.resolve()
     work.mkdir(parents=True, exist_ok=True)
+    if args.android:
+        print(build_android_runtime(work, args.jobs))
+        return
     library = args.library.resolve() if args.library else build_runtime(work, args.jobs, args.rebuild)
     stage_runtime(args.bundle.resolve(), library)
 

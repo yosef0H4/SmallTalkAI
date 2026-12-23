@@ -1,0 +1,47 @@
+diff --git a/onnxruntime/core/providers/webgpu/tensor/transpose.cc b/onnxruntime/core/providers/webgpu/tensor/transpose.cc
+--- a/onnxruntime/core/providers/webgpu/tensor/transpose.cc
++++ b/onnxruntime/core/providers/webgpu/tensor/transpose.cc
+@@ -199,7 +199,12 @@
+   SqueezeShape(input_shape.GetDims(), permutations, new_shape, new_perm);
+   const bool channels_last = new_perm == TensorShapeVector({2, 3, 1});
+   const bool channels_first = new_perm == TensorShapeVector({3, 1, 2});
++#if defined(__ANDROID__)
++  // Adreno drivers miscompile the shader with the workgroup tile (seen on Adreno 730, onnxsim #1993).
++  const bool use_shared = false;
++#else
+   const bool use_shared = (new_shape.size() == 2 && new_perm[0] > new_perm[1]) || channels_last || channels_first;
++#endif
+   auto new_input_shape = input_shape;
+ 
+   if (use_shared) {
+diff --git a/onnxruntime/core/providers/webgpu/webgpu_context.cc b/onnxruntime/core/providers/webgpu/webgpu_context.cc
+--- a/onnxruntime/core/providers/webgpu/webgpu_context.cc
++++ b/onnxruntime/core/providers/webgpu/webgpu_context.cc
+@@ -1113,6 +1113,10 @@
+ std::vector<const char*> WebGpuContext::GetDisabledDeviceToggles() const {
+   constexpr const char* toggles[] = {
+       "timestamp_quantization",
++#if defined(__ANDROID__)
++      // Mali drivers hang on shaders that use it (onnxruntime #34104).
++      "use_spirv_reconvergence_mode",
++#endif
+   };
+   return std::vector<const char*>(std::begin(toggles), std::end(toggles));
+ }
+@@ -1161,11 +1165,15 @@
+       wgpu::FeatureName::ChromiumExperimentalTimestampQueryInsidePasses,
+       wgpu::FeatureName::ImplicitDeviceSynchronization,
+ #endif
+-      wgpu::FeatureName::ChromiumExperimentalSubgroupMatrix,
+       wgpu::FeatureName::TimestampQuery,
+       wgpu::FeatureName::ShaderF16,
++#if !defined(__ANDROID__)
++      // The Adreno 750 shader compiler crashes on subgroup shuffles. Without the feature the
++      // provider uses its ordinary shaders.
++      wgpu::FeatureName::ChromiumExperimentalSubgroupMatrix,
+       wgpu::FeatureName::Subgroups,
+       wgpu::FeatureName::SubgroupSizeControl,
++#endif
+ #if !defined(__wasm__)
+       wgpu::FeatureName::BufferMapExtendedUsages,
+ #endif

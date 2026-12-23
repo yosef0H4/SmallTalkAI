@@ -103,7 +103,7 @@
   },
   {
     "id": "kokoro",
-    "label": "Kokoro · English",
+    "label": "Kokoro",
     "kind": "voice",
     "platform": "all",
     "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-multi-lang-v1_0.tar.bz2",

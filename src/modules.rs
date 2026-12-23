@@ -485,26 +485,10 @@ fn runtime_recommendation(id: &str, nvidia_cuda12: bool) -> Option<&'static str>
     }
 }
 
-fn model_recommendation(id: &str, usable_nvidia_voice: bool) -> Option<&'static str> {
-    match id {
-        "kokoro" if usable_nvidia_voice => Some("nvidia_voice"),
-        "supertonic3" if usable_nvidia_voice => Some("multilingual_voice"),
-        "supertonic3" => Some("cpu_voice"),
-        "paddle-ar-en" => Some("available_ocr"),
-        "paddle-pp-ocrv6-small-rec" => Some("english_ocr"),
-        _ => None,
-    }
-}
-
 pub fn inventory(config: &AppConfig) -> Value {
     let registry = routing::registry();
     let reader = crate::reader::load().ok();
     let nvidia_cuda12 = nvidia_cuda12_available();
-    let usable_nvidia_voice = nvidia_cuda12
-        && registry.runtimes.iter().any(|runtime| {
-            runtime.id == "sherpa-cuda"
-                && routing::runtime_installed(runtime, &crate::assets::root())
-        });
     let runtimes=registry.runtimes.iter().map(|runtime| {
         let directory=runtime.asset.as_ref().map(|id|crate::assets::directory(id));
         let installed=reader_core::routing::runtime_installed(runtime,&crate::assets::root());
@@ -523,7 +507,7 @@ pub fn inventory(config: &AppConfig) -> Value {
         .models
         .iter()
         .map(|model| {
-            let recommendation = model_recommendation(&model.id, usable_nvidia_voice);
+            let recommendation = crate::models::recommendation(&model.id);
             json!({
                 "id": model.id,
                 "feature": model.feature,
@@ -576,7 +560,7 @@ pub fn inventory(config: &AppConfig) -> Value {
                     "languages": languages,
                     "installed": model.installed,
                     "recommended": model.recommended,
-                    "recommendation": model.recommended.then_some("speech_model"),
+                    "recommendation": crate::models::recommendation(&model.file),
                     "asset": null,
                     "size_mb": model.size_mb,
                     "benchmark_wer": benchmark.map(|(_, wer)| wer),
@@ -1021,16 +1005,15 @@ fn fill_reader_binding(
                 })
         })
         .collect();
-    let nvidia_installed = inventory.nvidia_cuda12
-        && inventory
-            .registry
-            .runtimes
-            .iter()
-            .any(|r| r.id == "sherpa-cuda" && inventory.has_runtime(r));
     models.sort_by_key(|model| {
         (
             model.asset != completed,
-            model_recommendation(&model.id, nvidia_installed).is_none(),
+            // With several installed, take the better one over the small one.
+            match crate::models::recommendation(&model.id) {
+                Some("small") => 1,
+                Some(_) => 0,
+                None => 2,
+            },
         )
     });
     for runtime in runtimes {
@@ -1424,28 +1407,30 @@ mod recommendation_tests {
         ));
     }
     #[test]
-    fn voice_recommendations_depend_on_installed_nvidia_runtime() {
-        assert_eq!(
-            model_recommendation("supertonic3", false),
-            Some("cpu_voice")
-        );
-        assert_eq!(model_recommendation("kokoro", false), None);
-        assert_eq!(model_recommendation("kokoro", true), Some("nvidia_voice"));
-        assert_eq!(
-            model_recommendation("supertonic3", true),
-            Some("multilingual_voice")
-        );
-        assert_eq!(model_recommendation("unknown", true), None);
-    }
-    #[test]
-    fn ocr_recommends_v6_small_for_english_and_arabic_bundle_for_both() {
-        assert_eq!(
-            model_recommendation("paddle-pp-ocrv6-small-rec", false),
-            Some("english_ocr")
-        );
-        assert_eq!(
-            model_recommendation("paddle-ar-en", false),
-            Some("available_ocr")
-        );
+    fn models_have_the_same_recommendations_on_every_device() {
+        use crate::models::recommendation;
+        for (id, reason) in [
+            ("supertonic3", Some("small")),
+            ("kokoro", Some("best")),
+            ("paddle-pp-ocrv6-tiny-rec", Some("small")),
+            ("paddle-pp-ocrv6-small-rec", Some("best")),
+            ("paddle-ar-en", Some("arabic")),
+            ("unknown", None),
+        ] {
+            assert_eq!(recommendation(id), reason);
+        }
+        // Every entry must exist, or a typo would silently drop a recommendation.
+        let registry = routing::registry();
+        let speech = crate::models::catalog();
+        let entries: Vec<Value> =
+            serde_json::from_str(include_str!("../assets/catalog/recommended.json")).unwrap();
+        for entry in entries {
+            let id = entry["id"].as_str().unwrap();
+            assert!(
+                registry.models.iter().any(|model| model.id == id)
+                    || speech.iter().any(|model| model.file == id),
+                "unknown model {id}"
+            );
+        }
     }
 }

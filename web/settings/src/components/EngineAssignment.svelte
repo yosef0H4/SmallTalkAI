@@ -1,6 +1,6 @@
 <script lang="ts">
  import Combo from './Combo.svelte';
- import {localVoiceOptions,matchesSupertonicVoice} from '../lib/voices';
+ import {localVoice,localVoiceOptions,matchesSupertonicVoice} from '../lib/voices';
  import ModelTest from './ModelTest.svelte';
  import ModelPicker from './ModelPicker.svelte';
  import {cardName,currentDevice,deviceLabel,deviceOptions,matchDevice,processorLabel} from '../lib/devices';
@@ -47,7 +47,7 @@
    const same = value === binding.model;
    onchange({
      ...binding, ...target?.binding, model: value || null,
-     voice: same ? binding.voice : null, steps: same ? binding.steps : null, lowercase: same ? binding.lowercase : false,
+     voice: same ? binding.voice : null, language: model?.languages.includes(binding.language ?? '') ? binding.language : undefined, steps: same ? binding.steps : null, lowercase: same ? binding.lowercase : false,
    });
  }
  const spokenLanguages = $derived.by(() => {
@@ -55,7 +55,11 @@
    if (feature !== 'stt' || language || model?.engine !== 'crispasr') return [];
    return spokenLanguageOptions(model.languages, true);
  });
- const voices=$derived(localVoiceOptions(binding.model));
+ // A route for one language already knows it; "one model" can be told instead of guessing.
+ const readingLanguages = $derived(feature === 'tts' && !language && selectedModel && selectedModel.languages.length > 1
+   ? spokenLanguageOptions(selectedModel.languages, true) : []);
+ const readingLanguage = $derived(language || (binding.language === 'auto' ? '' : binding.language ?? ''));
+ const voices=$derived(localVoiceOptions(binding.model, readingLanguage));
 </script>
 <div class="engine-assignment" data-module={feature} data-language={language||'single'}>
  <Combo label="module.device" path={`${path}.device`} value={selectedDevice?.value ?? device} selectedLabel={deviceName}
@@ -74,8 +78,13 @@
      items={spokenLanguages} help="module.spoken_language.help"
      onselect={(code) => onchange({...binding, transcription_language: code})} />
  {/if}
+ {#if readingLanguages.length}
+   <Combo label="module.reading_language" path={`${path}.language`} value={binding.language ?? 'auto'}
+     items={readingLanguages} help="module.reading_language.help"
+     onselect={(code) => onchange({...binding, language: code})} />
+ {/if}
  {#if feature==='tts' && (binding.model==='kokoro'||binding.model==='supertonic3')}
- <Combo label="reading.voice" path={`${path}.voice`} value={binding.voice||(binding.model==='kokoro'?'af_heart':'sid:0')} items={voices} searchMatcher={binding.model==='supertonic3'?matchesSupertonicVoice:undefined} onselect={(value)=>onchange({...binding,voice:value})}/>
+ <Combo label="reading.voice" path={`${path}.voice`} value={localVoice(binding.model,binding.voice,readingLanguage)} items={voices} searchMatcher={binding.model==='supertonic3'?matchesSupertonicVoice:undefined} onselect={(value)=>onchange({...binding,voice:value})}/>
  {#if binding.model==='kokoro'}
  <div class="field"><div class="field-copy"><label for={`${path}.lowercase`}>{t('module.lowercase')}</label><Help text="module.lowercase_help"/></div><div class="control"><input id={`${path}.lowercase`} type="checkbox" disabled={!(binding.clean_text??true)} checked={binding.lowercase??false} onchange={(e)=>onchange({...binding,lowercase:e.currentTarget.checked})}/></div></div>
  {/if}

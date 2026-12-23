@@ -4,6 +4,7 @@
 pub mod config;
 pub mod cuda;
 pub mod generation;
+pub mod kokoro;
 pub mod language;
 pub mod launch;
 pub mod local_ipc;

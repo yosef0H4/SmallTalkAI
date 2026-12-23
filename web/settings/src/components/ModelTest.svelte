@@ -5,6 +5,7 @@
   import { modules, type Binding } from "../lib/modules.svelte";
   import { reading } from "../lib/reading-state.svelte";
   import { notice, save, ui } from "../lib/state.svelte";
+  import { localVoice, voiceLanguage as languageOf, voiceSamples } from "../lib/voices";
 
   let { feature, binding, language }: {
     feature: "stt" | "tts" | "ocr";
@@ -25,9 +26,10 @@
     ? row.id === binding.runtime
     : row.feature === feature && row.default));
   const model = $derived(modules.models.find(row => row.id === binding.model));
-  const voice = $derived(binding.voice ?? (binding.model === "supertonic3" ? "sid:0" : "af_heart"));
-  const voiceLanguage = $derived(language || model?.languages[0] || "en");
-  const voiceText = $derived(sampleText ?? t(voiceLanguage.startsWith("ar") ? "setup.sample.ar" : "setup.sample.en"));
+  const chosenLanguage = $derived(language || (binding.language === "auto" ? "" : binding.language ?? ""));
+  const voice = $derived(localVoice(binding.model, binding.voice, chosenLanguage));
+  const voiceLanguage = $derived(chosenLanguage || languageOf(voice) || "en");
+  const voiceText = $derived(sampleText ?? voiceSamples[voiceLanguage] ?? t(voiceLanguage.startsWith("ar") ? "setup.sample.ar" : "setup.sample.en"));
   const ocrChanged = $derived(feature === "ocr" && reading.config && reading.baseline
     && JSON.stringify(reading.config.ocr) !== JSON.stringify(JSON.parse(reading.baseline).ocr));
   const newSession = () => crypto.getRandomValues(new Uint32Array(1))[0] + 2 ** 52;
@@ -46,7 +48,7 @@
       else {
         voiceSession = newSession();
         await api("/api/preview-voice", {
-          binding: { ...binding, voice }, language: voiceLanguage,
+          binding: { ...binding, voice, language: voiceLanguage }, language: voiceLanguage,
           text: voiceText, session_id: voiceSession,
         });
       }

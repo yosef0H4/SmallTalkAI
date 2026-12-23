@@ -25,8 +25,6 @@ struct Args {
     device: String,
     #[arg(long, default_value_t = 2)]
     threads: i32,
-    #[arg(long, default_value = "en-us")]
-    language: String,
     #[arg(long)]
     library: Option<PathBuf>,
     #[arg(long)]
@@ -204,6 +202,7 @@ struct NativeTts {
     destroy: unsafe extern "C" fn(*const std::ffi::c_void),
     sample_rate: u32,
     supertonic: bool,
+    chinese: bool,
 }
 impl Drop for NativeTts {
     fn drop(&mut self) {
@@ -215,7 +214,7 @@ impl NativeTts {
     fn load(args: &Args, provider: &str) -> Result<Self> {
         let library_path = if let Some(path) = &args.library {
             path.clone()
-        } else if args.webgpu {
+        } else if args.webgpu && !cfg!(target_os = "android") {
             let adapter = match std::env::consts::OS {
                 "windows" => "sherpa-onnx-c-api.dll",
                 "linux" => "libsherpa-onnx-c-api.so",
@@ -236,6 +235,7 @@ impl NativeTts {
                 .find(|path| path.is_file())
                 .unwrap_or_else(|| args.runtime_dir.join("bin/sherpa-onnx-c-api.dll"))
             } else if cfg!(target_os = "android") {
+                // One runtime serves both the processor and Dawn.
                 args.runtime_dir.join("libsherpa-onnx-c-api.so")
             } else {
                 args.runtime_dir.join("lib/libsherpa-onnx-c-api.so")
@@ -357,22 +357,20 @@ impl NativeTts {
             .map(|name| find_file(&model, &[*name]).and_then(|path| cstr_path(&path)))
             .collect::<Result<_>>()?
         } else {
-            [
-                "model.onnx",
-                "voices.bin",
-                "tokens.txt",
-                "espeak-ng-data",
-                if args.language.starts_with("en-gb") {
-                    "lexicon-gb-en.txt"
-                } else {
-                    "lexicon-us-en.txt"
-                },
-            ]
-            .iter()
-            .map(|name| cstr_path(&model.join(name)))
-            .collect::<Result<_>>()?
+            ["model.onnx", "voices.bin", "tokens.txt", "espeak-ng-data"]
+                .iter()
+                .map(|name| cstr_path(&model.join(name)))
+                .collect::<Result<_>>()?
         };
-        let lang = CString::new(args.language.as_str())?;
+        let lang = c"en-US";
+        // Every other language is pronounced by rules, not by a word list. Phones that
+        // installed Kokoro before it read Chinese do not have this file.
+        let chinese = model.join(CHINESE_WORDS);
+        let lexicon = if chinese.is_file() {
+            cstr_path(&chinese)?
+        } else {
+            CString::default()
+        };
         if supertonic {
             config.model.supertonic = Supertonic {
                 duration_predictor: paths[0].as_ptr(),
@@ -395,7 +393,7 @@ impl NativeTts {
                 data_dir: paths[3].as_ptr(),
                 length_scale: 1.0,
                 dict_dir: ptr::null(),
-                lexicon: paths[4].as_ptr(),
+                lexicon: lexicon.as_ptr(),
                 lang: lang.as_ptr(),
             };
         }
@@ -422,6 +420,7 @@ impl NativeTts {
             destroy,
             sample_rate: sample_rate as u32,
             supertonic,
+            chinese: chinese.is_file(),
         })
     }
 
@@ -434,8 +433,8 @@ impl NativeTts {
         steps: Option<u32>,
         cancelled: &AtomicBool,
     ) -> Result<Option<Vec<i16>>> {
-        let sid = if self.supertonic {
-            voice
+        let (sid, lang) = if self.supertonic {
+            let sid = voice
                 .strip_prefix("sid:")
                 .unwrap_or(voice)
                 .parse::<i32>()
@@ -445,11 +444,7 @@ impl NativeTts {
                     format!(
                         "unsupported Supertonic speaker '{voice}'; expected sid:0 through sid:9"
                     )
-                })?
-        } else {
-            voice_id(voice).with_context(|| format!("unsupported Kokoro voice '{voice}'"))?
-        };
-        let extra = if self.supertonic {
+                })?;
             let code = language
                 .split(['-', '_'])
                 .next()
@@ -464,17 +459,24 @@ impl NativeTts {
                 .contains(&code.as_str()),
                 "unsupported Supertonic language '{language}'"
             );
-            Some(CString::new(serde_json::json!({"lang": code}).to_string())?)
+            (sid, code)
         } else {
-            None
+            let voice = reader_core::kokoro::find(voice)
+                .with_context(|| format!("unsupported Kokoro voice '{voice}'"))?;
+            anyhow::ensure!(
+                self.chinese || voice.language != "zh",
+                "This copy of Kokoro has no Chinese word list. Remove Kokoro and download it again to read Chinese."
+            );
+            (voice.speaker, voice.accent.to_owned())
         };
+        let extra = CString::new(serde_json::json!({"lang": lang}).to_string())?;
         let text = CString::new(text).context("speech input contains a null character")?;
         let config = GenerationConfig {
             speed,
             sid,
             silence_scale: 0.15,
             num_steps: generation_steps(steps),
-            extra: extra.as_ref().map_or(ptr::null(), |value| value.as_ptr()),
+            extra: extra.as_ptr(),
             ..GenerationConfig::default()
         };
         let generated = unsafe {
@@ -532,6 +534,8 @@ fn find_file(dir: &Path, names: &[&str]) -> Result<PathBuf> {
     }
     bail!("model pack is missing one of {}", names.join(", "))
 }
+/// The one word list Kokoro still needs.
+const CHINESE_WORDS: &str = "lexicon-zh.txt";
 fn cstr_path(path: &Path) -> Result<CString> {
     let text = path.to_string_lossy();
     #[cfg(windows)]
@@ -541,18 +545,6 @@ fn cstr_path(path: &Path) -> Result<CString> {
         text.strip_prefix(r"\\?\").unwrap_or(&text).to_owned()
     };
     CString::new(text.as_bytes()).context("model path contains a null byte")
-}
-fn voice_id(value: &str) -> Option<i32> {
-    Some(match value {
-        "af_heart" => 3,
-        "af_bella" => 2,
-        "af_nicole" => 6,
-        "af_sarah" => 9,
-        "am_adam" => 11,
-        "am_michael" => 16,
-        "bf_emma" => 21,
-        _ => return None,
-    })
 }
 fn generation_steps(steps: Option<u32>) -> i32 {
     steps
@@ -1523,6 +1515,8 @@ fn system_roots(builder: reqwest::blocking::ClientBuilder) -> reqwest::blocking:
 }
 
 fn main() -> Result<()> {
+    // ONNX Runtime reports usage to Microsoft unless told not to before it loads.
+    std::env::set_var("ORT_DISABLE_TELEMETRY", "1");
     tracing_subscriber::fmt()
         .with_env_filter(EnvFilter::from_default_env())
         .with_writer(std::io::stderr)
@@ -1627,7 +1621,6 @@ mod tests {
             runtime_dir: PathBuf::new(),
             device: "cpu".into(),
             threads: 2,
-            language: "en-us".into(),
             library: None,
             webgpu: false,
             provider: "openai_compatible".into(),
@@ -1752,7 +1745,6 @@ mod tests {
             runtime_dir: PathBuf::new(),
             device: "cpu".into(),
             threads: 2,
-            language: "en-us".into(),
             library: None,
             webgpu: false,
             provider: "openai_compatible".into(),

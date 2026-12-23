@@ -1,10 +1,8 @@
 //! How a speech or OCR worker is started for one resolved route, and a complete
 //! reading plan for hosts that run the workers without the desktop controller.
 use crate::{
-    config::OcrApi,
-    language,
-    routing::{Feature, SelectionMode},
-    text, text_prep, AppConfig, DevicePreference, OcrProvider, SpeechProvider,
+    config::OcrApi, language, routing::Feature, text, text_prep, AppConfig, DevicePreference,
+    OcrProvider, SpeechProvider,
 };
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
@@ -67,8 +65,6 @@ pub fn speech_args(config: &AppConfig) -> Vec<OsString> {
         speech.runtime_dir.clone().into(),
         "--device".into(),
         speech_device(speech.device).into(),
-        "--language".into(),
-        speech.language.clone().into(),
     ]);
     match &speech.provider {
         SpeechProvider::LocalKokoro => {}
@@ -213,9 +209,34 @@ fn strings(args: Vec<OsString>) -> Vec<String> {
         .collect()
 }
 
+/// The worker opens Dawn only when told to.
+fn with_webgpu(
+    mut args: Vec<OsString>,
+    local: bool,
+    binding: &crate::routing::Binding,
+) -> Vec<String> {
+    if local
+        && binding.device == crate::routing::Device::Gpu
+        && matches!(
+            binding.runtime.as_deref(),
+            Some("sherpa-webgpu" | "paddle-webgpu")
+        )
+    {
+        args.push("--webgpu".into());
+    }
+    strings(args)
+}
+
 fn speech_route(config: &AppConfig) -> Route {
     let mut route = Route {
-        args: strings(speech_args(config)),
+        args: with_webgpu(
+            speech_args(config),
+            matches!(
+                config.speech.provider,
+                SpeechProvider::LocalKokoro | SpeechProvider::LocalSupertonic
+            ),
+            &config.speech.selection.single,
+        ),
         key_slot: None,
         base_url: String::new(),
         prompt: String::new(),
@@ -249,7 +270,11 @@ pub fn plan(request: PlanRequest) -> Result<Plan> {
     let Some(text) = request.text else {
         let config = config.routed(Feature::Ocr, request.language.as_deref())?;
         let mut route = Route {
-            args: strings(ocr_args(&config, config.server.max_image_pixels)),
+            args: with_webgpu(
+                ocr_args(&config, config.server.max_image_pixels),
+                matches!(config.ocr.provider, OcrProvider::LocalPaddle),
+                &config.ocr.selection.single,
+            ),
             key_slot: None,
             base_url: String::new(),
             prompt: String::new(),
@@ -266,9 +291,9 @@ pub fn plan(request: PlanRequest) -> Result<Plan> {
         plan.routes.push(route);
         return Ok(plan);
     };
-    let single = config.speech.selection.mode == SelectionMode::SingleModel;
     let main = request.language.unwrap_or_else(|| language::resolve(&text));
-    let mut current = config.routed(Feature::Tts, Some(&main))?;
+    let mut current = config.routed_guess(&text, &main)?;
+    let main = current.speech.language.clone();
     let mut current_language = main.clone();
     for unit in text::plan_speech(&text, config.speech.processing_mode)? {
         // A short sentence that cannot be identified keeps the language of the text.
@@ -292,12 +317,7 @@ pub fn plan(request: PlanRequest) -> Result<Plan> {
         if spoken.trim().is_empty() {
             continue;
         }
-        let mut route_config = current.clone();
-        // Language is sent with every sentence. Only Kokoro also loads files by it.
-        if single && !matches!(current.speech.provider, SpeechProvider::LocalKokoro) {
-            route_config.speech.language.clone_from(&main);
-        }
-        let route = speech_route(&route_config);
+        let route = speech_route(&current);
         let index = plan
             .routes
             .iter()
@@ -366,6 +386,22 @@ mod tests {
             .args
             .windows(2)
             .any(|pair| pair == ["--remote-voice", "alloy"]));
+    }
+
+    #[test]
+    fn only_a_local_gpu_choice_opens_dawn() {
+        let gpu = crate::routing::Binding {
+            device: crate::routing::Device::Gpu,
+            runtime: Some("sherpa-webgpu".into()),
+            ..Default::default()
+        };
+        let cpu = crate::routing::Binding {
+            device: crate::routing::Device::Cpu,
+            ..gpu.clone()
+        };
+        assert_eq!(with_webgpu(Vec::new(), true, &gpu), ["--webgpu"]);
+        assert!(with_webgpu(Vec::new(), false, &gpu).is_empty());
+        assert!(with_webgpu(Vec::new(), true, &cpu).is_empty());
     }
 
     #[test]

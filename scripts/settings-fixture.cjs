@@ -273,7 +273,7 @@ const runtimes = [
   {id:"paddle-cuda",feature:"ocr",engine:"paddleocr",backend:"cuda",label:"Sherpa ONNX · CUDA",asset:"sherpa-cuda",directory:"/assets/sherpa-cuda"},
 ];
 const moduleModels = [
-  {id:"kokoro",feature:"tts",engine:"sherpa",label:"Kokoro · English",languages:["en"],asset:"kokoro",recommended:true,benchmark_score:benchmarkScores.get('kokoro')},
+  {id:"kokoro",feature:"tts",engine:"sherpa",label:"Kokoro · English",languages:["en","es","fr","it","pt","hi","zh"],asset:"kokoro",recommended:true,benchmark_score:benchmarkScores.get('kokoro')},
   {id:"supertonic3",feature:"tts",engine:"sherpa",label:"Supertonic 3",languages:["ar","en"],asset:"supertonic3",benchmark_score:benchmarkScores.get('supertonic3')},
   {id:"paddle-ar-en",feature:"ocr",engine:"paddleocr",label:"PaddleOCR Arabic + English",languages:["ar","en"],asset:"paddle-ar-en"},
 ];

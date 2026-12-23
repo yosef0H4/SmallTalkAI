@@ -602,6 +602,8 @@ fn system_roots(builder: reqwest::blocking::ClientBuilder) -> reqwest::blocking:
 }
 
 fn main() -> Result<()> {
+    // ONNX Runtime reports usage to Microsoft unless told not to before it loads.
+    std::env::set_var("ORT_DISABLE_TELEMETRY", "1");
     tracing_subscriber::fmt()
         .with_env_filter(EnvFilter::from_default_env())
         .with_writer(std::io::stderr)

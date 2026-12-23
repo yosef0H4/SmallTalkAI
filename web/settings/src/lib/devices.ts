@@ -1,5 +1,6 @@
 import { t } from './i18n';
 import { backendName } from './module-labels';
+import { ui } from './state.svelte';
 import { dawnAdapters, modules, type Binding, type Feature, type Runtime } from './modules.svelte';
 
 /** A processor or graphics card, with the runtime the app uses on it. */
@@ -71,7 +72,8 @@ export function deviceOptions(feature: Feature, engine?: string): DeviceOption[]
     });
   }
   for (const option of options) option.label = deviceLabel(option.name, option.runtime);
-  if (cpu) options.push({
+  // Phones run these models faster on the processor, so it comes first there.
+  if (cpu) options.splice(ui.state?.platform === 'android' ? 0 : options.length, 0, {
     value: 'cpu', name: 'CPU', label: processorLabel(), meta: '', search: t('module.processor'), runtime: cpu,
     binding: { runtime: cpu.id, device: 'cpu', webgpu_adapter: undefined },
   });

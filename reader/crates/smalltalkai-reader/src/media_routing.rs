@@ -9,12 +9,13 @@ pub const OUTPUT_RATE: u32 = 24_000;
 pub const MAX_SAMPLES: usize = OUTPUT_RATE as usize * 300;
 
 pub fn unit_route(current: &AppConfig, text: &str) -> Result<AppConfig> {
-    if current.speech.selection.mode == SelectionMode::AutoDetect {
-        if let Some(language) = reader_core::language::detect(text) {
-            return current.routed(Feature::Tts, Some(&language));
-        }
+    if current.speech.selection.mode == SelectionMode::FollowKeyboard {
+        return Ok(current.clone());
     }
-    Ok(current.clone())
+    let route = reader_core::language::detect(text)
+        .and_then(|language| current.routed(Feature::Tts, Some(&language)).ok());
+    // One foreign quote must not end the reading: the text's own voice reads it.
+    Ok(route.unwrap_or_else(|| current.clone()))
 }
 
 pub fn append_pcm(output: &mut Vec<i16>, input: &[i16], rate: u32, limit: usize) -> Result<()> {

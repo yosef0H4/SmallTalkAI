@@ -1,0 +1,9 @@
+[
+  { "id": "cohere-transcribe-2-nano-q4_k.gguf", "reason": "small" },
+  { "id": "cohere-transcribe-2-nano-q8_0.gguf", "reason": "best" },
+  { "id": "supertonic3", "reason": "small" },
+  { "id": "kokoro", "reason": "best" },
+  { "id": "paddle-pp-ocrv6-tiny-rec", "reason": "small" },
+  { "id": "paddle-pp-ocrv6-small-rec", "reason": "best" },
+  { "id": "paddle-ar-en", "reason": "arabic" }
+]

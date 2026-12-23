@@ -60,7 +60,30 @@ pub fn detect(text: &str) -> Option<String> {
     let results = candidates(text);
     let (language, confidence) = results.first()?;
     let runner_up = results.get(1).map_or(0.0, |(_, score)| *score);
-    (*confidence >= 0.8 && *confidence - runner_up >= 0.2).then(|| language.clone())
+    (*confidence >= 0.8 && *confidence - runner_up >= 0.2 && !unlikely(text, language))
+        .then(|| language.clone())
+}
+
+/// A few plain letters can look certain and still be wrong: "Almost homee" scores 0.99 Estonian.
+/// Such a text is believed only for widely used languages; accents or more words lift the limit.
+fn unlikely(text: &str, language: &str) -> bool {
+    !matches!(language, "en" | "es" | "fr" | "de" | "it" | "pt" | "nl")
+        && latin(text)
+        && text.chars().all(|c| c.is_ascii() || !c.is_alphabetic())
+        && text.chars().filter(|c| c.is_alphabetic()).count() < 20
+}
+
+/// Mostly written in the Latin alphabet, so an English voice can read it.
+pub fn latin(text: &str) -> bool {
+    let (mut latin, mut other) = (0, 0);
+    for c in text.chars().filter(|c| c.is_alphabetic()) {
+        if matches!(c as u32, 0..=0x024f | 0x1e00..=0x1eff) {
+            latin += 1;
+        } else {
+            other += 1;
+        }
+    }
+    latin > other
 }
 
 /// Use script hints for short text after statistical detection declines. This
@@ -85,6 +108,17 @@ mod tests {
     #[test]
     fn noise_has_no_language() {
         assert_eq!(detect("123 🙂 https://example.com/path"), None);
+    }
+
+    #[test]
+    fn a_few_plain_words_are_not_taken_for_a_rare_language() {
+        assert_eq!(resolve("Almost homee"), "en");
+        assert_eq!(detect("Merci beaucoup").as_deref(), Some("fr"));
+        assert_eq!(
+            detect("See on eestikeelne lause keele tuvastamiseks.").as_deref(),
+            Some("et")
+        );
+        assert!(latin("Olá, tudo bem?") && !latin("مرحبا OK") && !latin("123"));
     }
 
     #[test]

@@ -117,6 +117,9 @@ pub struct Binding {
     pub runtime: Option<String>,
     pub model: Option<String>,
     pub voice: Option<String>,
+    /// The language "one model" reads in; `None` or `auto` detects it from the text.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
     pub steps: Option<u32>,
     pub speed_percent: Option<u16>,
     pub lowercase: bool,
@@ -132,6 +135,7 @@ impl Default for Binding {
             runtime: None,
             model: None,
             voice: None,
+            language: None,
             steps: None,
             speed_percent: None,
             lowercase: false,
@@ -167,6 +171,13 @@ impl Selection {
                 .cloned()
                 .unwrap_or_default(),
         }
+    }
+    /// The language chosen for "one model", which ends all guessing.
+    pub fn fixed_language(&self) -> Option<&str> {
+        self.single
+            .language
+            .as_deref()
+            .filter(|language| self.mode == SelectionMode::SingleModel && *language != "auto")
     }
     pub fn validate(&self, feature: Feature) -> Result<()> {
         anyhow::ensure!(
@@ -204,16 +215,7 @@ impl Selection {
                         );
                         if let Some(voice) = binding.voice.as_deref() {
                             anyhow::ensure!(
-                                [
-                                    "af_heart",
-                                    "af_bella",
-                                    "af_nicole",
-                                    "af_sarah",
-                                    "am_adam",
-                                    "am_michael",
-                                    "bf_emma"
-                                ]
-                                .contains(&voice),
+                                crate::kokoro::find(voice).is_some(),
                                 "Unsupported Kokoro voice"
                             );
                         }
@@ -509,12 +511,22 @@ impl crate::AppConfig {
         self.routed(feature, Some(language))
     }
     pub fn routed_text(&self, text: &str, keyboard: Option<&str>) -> Result<Self> {
-        let language = if self.speech.selection.mode == SelectionMode::AutoDetect {
-            crate::language::resolve(text)
-        } else {
+        let language = if self.speech.selection.mode == SelectionMode::FollowKeyboard {
             keyboard.unwrap_or(&self.speech.language).to_owned()
+        } else {
+            crate::language::resolve(text)
         };
-        self.routed(Feature::Tts, Some(&language))
+        self.routed_guess(text, &language)
+    }
+    /// Routes text whose language is a guess. A voice that lacks that language still
+    /// reads the text when it knows the letters.
+    pub fn routed_guess(&self, text: &str, language: &str) -> Result<Self> {
+        self.routed(Feature::Tts, Some(language)).or_else(|error| {
+            crate::language::latin(text)
+                .then(|| self.routed(Feature::Tts, Some("en")).ok())
+                .flatten()
+                .ok_or(error)
+        })
     }
     pub fn routed(&self, feature: Feature, language: Option<&str>) -> Result<Self> {
         let mut config = self.clone();
@@ -532,6 +544,10 @@ impl crate::AppConfig {
         config.speech.fallback_to_local = defaults.fallback_to_local;
         config.speech.route_defaults = Some(defaults);
         let binding = self.speech.selection.binding(language);
+        let fixed = (feature == Feature::Tts)
+            .then(|| self.speech.selection.fixed_language())
+            .flatten();
+        let language = fixed.or(language);
         let mut explicit_remote = false;
         if feature == Feature::Tts {
             if let Some(remote) = &binding.remote {
@@ -627,8 +643,11 @@ impl crate::AppConfig {
                     config.speech.voice = binding.voice.clone().unwrap_or_else(|| "sid:0".into());
                 } else {
                     config.speech.provider = crate::SpeechProvider::LocalKokoro;
-                    config.speech.voice =
-                        binding.voice.clone().unwrap_or_else(|| "af_heart".into());
+                    config.speech.voice = crate::kokoro::voice_for(
+                        binding.voice.as_deref(),
+                        &primary(&config.speech.language),
+                    )
+                    .into();
                 }
                 anyhow::ensure!(
                     model.languages.is_empty()
@@ -875,6 +894,29 @@ mod tests {
             ..Default::default()
         };
         assert!(s.validate(Feature::Tts).is_err());
+    }
+
+    #[test]
+    fn a_chosen_language_ends_guessing_only_for_one_model() {
+        let mut selection = Selection::default();
+        selection.single.language = Some("auto".into());
+        assert_eq!(selection.fixed_language(), None);
+        selection.single.language = Some("es".into());
+        assert_eq!(selection.fixed_language(), Some("es"));
+        let mut config = crate::AppConfig::default();
+        config.speech.provider = crate::SpeechProvider::OpenAiCompatible {
+            base_url: "http://server.example/v1".into(),
+            model: "tts-1".into(),
+            voice: "alloy".into(),
+            format: "wav".into(),
+            instructions: String::new(),
+        };
+        config.speech.fallback_to_local = false;
+        config.speech.selection = selection.clone();
+        let route = config.routed_text("Almost homee", Some("ar")).unwrap();
+        assert_eq!(route.speech.language, "es");
+        selection.mode = SelectionMode::AutoDetect;
+        assert_eq!(selection.fixed_language(), None);
     }
 
     #[test]

@@ -9,6 +9,27 @@ use std::sync::LazyLock;
 
 const ENGLISH_Q8_SHA256: &str = "614feee3a990cf0e672b0314f4da0c80ae8da9094507f5ccb7c42e43b5fc5a12";
 const ARABIC_Q8_SHA256: &str = "b0aa3f0f316551a45bbd76d1ac7674102a3b221d5fd8c4cd6cac1c2bc4ccce86";
+/// The models recommended on every platform: a small one and a better one for each task.
+/// The phone's Settings page reads the same file.
+static RECOMMENDED: std::sync::LazyLock<Vec<Recommendation>> = std::sync::LazyLock::new(|| {
+    serde_json::from_str(include_str!("../assets/catalog/recommended.json"))
+        .expect("valid recommendations")
+});
+
+#[derive(serde::Deserialize)]
+struct Recommendation {
+    id: String,
+    reason: String,
+}
+
+/// Why a model is recommended, if it is.
+pub fn recommendation(id: &str) -> Option<&'static str> {
+    RECOMMENDED
+        .iter()
+        .find(|entry| entry.id == id)
+        .map(|entry| entry.reason.as_str())
+}
+
 pub const DEFAULT_RECOMMENDED_MODEL: &str = "cohere-transcribe-2-nano-q8_0.gguf";
 const ENGLISH_PARAKEET_MODEL: &str = "tdt_ctc-110m-q8_0.gguf";
 #[derive(serde::Deserialize)]
@@ -334,8 +355,7 @@ pub fn catalog_for_config(config: &AppConfig) -> Vec<ModelSpec> {
     models
         .into_values()
         .map(|mut model| {
-            // Cohere covers Arabic as well, so it is the single recommendation.
-            model.recommended = model.file == DEFAULT_RECOMMENDED_MODEL;
+            model.recommended = recommendation(&model.file).is_some();
             model
         })
         .collect()
@@ -1142,7 +1162,7 @@ mod tests {
     }
 
     #[test]
-    fn recommends_only_cohere_nano_on_all_devices() {
+    fn recommends_a_small_and_a_better_model_on_all_devices() {
         use crate::config::InferenceDevice;
 
         let temp = tempfile::tempdir().unwrap();
@@ -1161,7 +1181,10 @@ mod tests {
                     .filter(|model| model.recommended)
                     .map(|model| model.file.as_str())
                     .collect::<Vec<_>>(),
-                [DEFAULT_RECOMMENDED_MODEL]
+                [
+                    DEFAULT_RECOMMENDED_MODEL,
+                    "cohere-transcribe-2-nano-q4_k.gguf"
+                ]
             );
             let cohere_models = models
                 .iter()

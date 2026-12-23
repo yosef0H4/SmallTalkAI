@@ -8,7 +8,7 @@ const f = require('./settings-fixture.cjs');
 (async () => {
   let browser;
   try {
-    f.options.recommendations = {'parakeet-cuda':'nvidia_driver_detected','sherpa-cuda':'nvidia_driver_detected','sherpa-cpu':null,'paddle-cpu':'small_capture_cpu','kokoro':null,'supertonic3':'cpu_voice','paddle-ar-en':'available_ocr'};
+    f.options.recommendations = {'parakeet-cuda':'nvidia_driver_detected','sherpa-cuda':'nvidia_driver_detected','sherpa-cpu':null,'paddle-cpu':'small_capture_cpu','kokoro':'best','supertonic3':'small','paddle-ar-en':'available_ocr'};
     const nvidia = f.assets.find(asset => asset.id === 'nvidia-runtime');
     nvidia.bytes = nvidia.dependencies.reduce((total, id) => total + f.assets.find(asset => asset.id === id).bytes, 0);
     await new Promise(resolve => f.server.listen(0, '127.0.0.1', resolve));
@@ -41,7 +41,7 @@ const f = require('./settings-fixture.cjs');
       }
       await section.waitFor();
     };
-    const refresh = async () => {await page.locator('#model-section .catalog-toolbar button').click();await page.waitForFunction(()=>document.querySelector('#model-section .catalog-toolbar button')?.getAttribute('aria-busy')==='false');};
+    const refresh = async () => {await page.locator('#model-section .catalog-toolbar button[aria-busy]').click();await page.waitForFunction(()=>document.querySelector('#model-section .catalog-toolbar button[aria-busy]')?.getAttribute('aria-busy')==='false');};
     const row = id => page.locator(`[data-model-id="${id}"]`);
     for (const feature of ['stt','tts','ocr']) {
       await choose(feature,'model');
@@ -112,7 +112,7 @@ const f = require('./settings-fixture.cjs');
     f.installFixture('sherpa-cpu'); await refresh();
     await choose('tts','model');
     await row('supertonic3').waitFor();
-    await search.fill('recommended'); assert.equal(await row('supertonic3').count(),1); assert.equal(await row('kokoro').count(),0,'CPU recommendation comes from server policy');
+    await search.fill('recommended'); assert.equal(await row('supertonic3').count(),1); assert.equal(await row('kokoro').count(),1,'both voices are recommended without NVIDIA');
     await search.fill('kokoro');
     await row('kokoro').getByRole('button',{name:'Download',exact:true}).click();
     await choose('ocr','model');
@@ -156,7 +156,6 @@ const f = require('./settings-fixture.cjs');
     await section.getByRole('checkbox',{name:'Installed',exact:true}).check();
     await choose('stt','model'); assert.equal(await section.getByRole('checkbox',{name:'Installed',exact:true}).isChecked(),false,'installed filter is scoped');
     // Visual batch: both languages/themes, all six views and supported widths.
-    f.options.recommendations.kokoro='nvidia_voice'; f.options.recommendations.supertonic3='multilingual_voice';
     f.installFixture('sherpa-cuda'); f.installFixture('english-q8.gguf');
     const output=path.resolve('artifacts/catalog-ui');if(process.env.SETTINGS_VISUAL_REVIEW==='1')fs.mkdirSync(output,{recursive:true});
     for(const locale of ['en','ar']) {

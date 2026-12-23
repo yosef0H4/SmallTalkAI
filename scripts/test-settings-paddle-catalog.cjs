@@ -17,7 +17,7 @@ const downloads = require('../assets/catalog/downloads.json');
         f.assets.push({ ...asset, installed: false, available: true, directory: `/assets/${asset.id}` });
       }
     }
-    const recommendations = { 'paddle-ar-en': 'available_ocr', 'paddle-pp-ocrv6-small-rec': 'english_ocr' };
+    const recommendations = Object.fromEntries(require('../assets/catalog/recommended.json').map(entry => [entry.id, entry.reason]));
     f.options.recommendations = recommendations;
     await new Promise(resolve => f.server.listen(0, '127.0.0.1', resolve));
     browser = await chromium.launch({ headless: true });
@@ -65,7 +65,7 @@ const downloads = require('../assets/catalog/downloads.json');
     await row('paddle-ar-en').waitFor();
     const recommendedFirst = section.getByRole('checkbox', { name: 'Recommended first' });
     assert(await recommendedFirst.isChecked(), 'Image text opens with recommended models first');
-    assert.deepEqual(await section.locator('.model-result').evaluateAll(nodes => nodes.slice(0, 2).map(node => node.dataset.modelId)), ['paddle-pp-ocrv6-small-rec', 'paddle-ar-en']);
+    assert.deepEqual(await section.locator('.model-result').evaluateAll(nodes => nodes.slice(0, 3).map(node => node.dataset.modelId)), ['paddle-pp-ocrv6-tiny-rec', 'paddle-pp-ocrv6-small-rec', 'paddle-ar-en']);
     assert.equal(await row('paddle-ar-en').locator('.model-metric').last().textContent(), 'Unknown');
     assert(await section.locator('.model-result').evaluateAll(rows => rows.every(row => getComputedStyle(row).contentVisibility !== 'auto')),
       'bounded catalog rows are rendered before they scroll into view');
@@ -108,7 +108,7 @@ const downloads = require('../assets/catalog/downloads.json');
     assert.deepEqual(results.slice(0, 5).map(row => row.score), [83.2, 81.3, 78.1, 73.7, 73.5]);
     assert(results.slice(5).every(row => !Number.isFinite(row.score)), 'unknown scores follow known scores');
     assert.deepEqual(new Set(await section.locator('.model-result').evaluateAll(nodes => nodes.map(node => node.dataset.modelId))), new Set(ocr.map(model => model.id)));
-    assert.deepEqual(await section.locator('.model-result:has(.recommendation)').evaluateAll(nodes => nodes.map(node => node.dataset.modelId)), ['paddle-pp-ocrv6-small-rec', 'paddle-ar-en']);
+    assert.deepEqual(await section.locator('.model-result:has(.recommendation)').evaluateAll(nodes => nodes.map(node => node.dataset.modelId)), ['paddle-pp-ocrv6-small-rec', 'paddle-pp-ocrv6-tiny-rec', 'paddle-ar-en']);
     for (const [query, expected] of [
       ['paddle', 'paddle-ar-en'],
       ['latin', idFor('latin_pp-ocrv5_mobile_rec.onnx')],

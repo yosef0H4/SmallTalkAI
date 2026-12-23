@@ -7,7 +7,7 @@ export interface ModuleModel {id:string;feature:Feature;engine:string;label:stri
 export interface VulkanAdapter {id:string;name:string;vendor_id:number;kind:number}
 export interface Connection {base_url:string;model:string;voice:string;format:string;prompt?:string;key_slot:string|null;timeout_ms:number}
 export interface RemoteRoute {enabled:boolean;primary:Connection;fallback_to_local:boolean}
-export interface Binding {remote?:RemoteRoute|null;runtime:string|null;model:string|null;device:'auto'|'cpu'|'gpu';vulkan_adapter?:string;transcription_language?:string;webgpu_adapter?:number;voice?:string|null;steps?:number|null;speed_percent?:number|null;lowercase?:boolean;currency_words?:boolean;clean_text?:boolean}
+export interface Binding {remote?:RemoteRoute|null;runtime:string|null;model:string|null;device:'auto'|'cpu'|'gpu';vulkan_adapter?:string;transcription_language?:string;webgpu_adapter?:number;voice?:string|null;language?:string;steps?:number|null;speed_percent?:number|null;lowercase?:boolean;currency_words?:boolean;clean_text?:boolean}
 export interface Selection {mode:'single_model'|'follow_keyboard'|'auto_detect';single:Binding;languages:Record<string,Binding>}
 /** Replaces the detected keyboard languages with a list the user searches and edits. */
 export interface LanguageTools {addable:string[];removable:string[];add:(code:string)=>void;remove:(code:string)=>void}

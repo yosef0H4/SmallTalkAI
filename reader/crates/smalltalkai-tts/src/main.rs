@@ -23,7 +23,8 @@ struct Args {
     runtime_dir: PathBuf,
     #[arg(long, default_value = "auto")]
     device: String,
-    #[arg(long, default_value_t = 2)]
+    /// Defaults to a share of the processor that leaves other programs responsive.
+    #[arg(long, default_value_t = default_threads())]
     threads: i32,
     #[arg(long)]
     library: Option<PathBuf>,
@@ -184,6 +185,35 @@ struct GenerationConfig {
     extra: *const std::ffi::c_char,
 }
 
+/// With sleeping threads (see `SessionConfig`), more of them finish the same work sooner
+/// for little extra processor time. Past six there is nothing left to gain.
+fn default_threads() -> i32 {
+    let cores = reader_core::processor::fast_cores();
+    let threads = if cfg!(target_os = "android") {
+        cores.clamp(2, 4)
+    } else {
+        (cores * 3 / 8).clamp(2, 6)
+    };
+    threads as i32
+}
+
+/// Sherpa reads ONNX Runtime options from a file named in its provider setting.
+struct SessionConfig(PathBuf);
+impl SessionConfig {
+    fn write() -> Result<Self> {
+        let path =
+            std::env::temp_dir().join(format!("smalltalkai-tts-{}.config", std::process::id()));
+        // ONNX Runtime keeps waiting threads busy by default, which only wastes power.
+        std::fs::write(&path, "SessionConfig.session.intra_op.allow_spinning=0\n")?;
+        Ok(Self(path))
+    }
+}
+impl Drop for SessionConfig {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
 struct NativeTts {
     _lib: Library,
     #[cfg(any(windows, target_os = "android"))]
@@ -338,7 +368,17 @@ impl NativeTts {
             .canonicalize()
             .context("Kokoro model directory is unavailable")?;
         let supertonic = args.provider == "local_supertonic";
-        let provider = CString::new(provider)?;
+        let session = (provider == "cpu")
+            .then(SessionConfig::write)
+            .and_then(|written| {
+                written
+                    .inspect_err(|error| tracing::warn!(%error, "using default session options"))
+                    .ok()
+            });
+        let provider = CString::new(match &session {
+            Some(session) => format!("{provider}:{}", session.0.display()),
+            None => provider.to_owned(),
+        })?;
         let mut config = TtsConfig::default();
         config.model.num_threads = args.threads.clamp(1, 8);
         config.model.provider = provider.as_ptr();

@@ -35,7 +35,7 @@ class SmallTalkAIShell {
         this.pendingStarts := Map()
         this.pendingStops := Map()
         this.supervisor := ProcessSupervisor(this.captureExe, this.ctlExe, this.config, this.logger, ObjBindMethod(this, "OnServiceRestart"))
-        this.ipc := IpcClient(this.ctlExe, this.supervisor.stateFile, this.supervisor.token, ObjBindMethod(this, "HandleServiceEvent"), this.logger, true)
+        this.ipc := IpcClient(this.ctlExe, this.supervisor.stateFile, this.supervisor.token, ObjBindMethod(this, "HandleServiceEvent"), this.logger)
         this.supervisor.AttachIpc(this.ipc)
         this.typist := Typist(this.logger, ObjBindMethod(this, "Notice"), ObjBindMethod(this, "DeliveryFinished"), ObjBindMethod(this, "DeliveryProgress"))
         this.capsController := CapsLockTapController(this.logger)
@@ -53,6 +53,7 @@ class SmallTalkAIShell {
         this.lastDeliveryAt := 0
         this.tray := TrayController(this)
         this.ApplyHotkeyConfig()
+        this.hookGuard := KeyboardHookGuard()
         this.ApplyStartupRegistration()
         this.supervisor.Start()
     }
@@ -87,6 +88,10 @@ class SmallTalkAIShell {
     }
 
     ReaderAction(action, *) {
+        ; Lets the region picker come to the front.
+        DllCall("AllowSetForegroundWindow", "UInt", 0xFFFFFFFF)
+        if this.ipc.SendLinked("reader-action " . action)
+            return
         try Run(SmallTalkAIQuote(this.ctlExe) . " reader-action " . action, A_ScriptDir, "Hide")
         catch Error as err
             this.logger.Write("error", "reading action failed: " . err.Message)

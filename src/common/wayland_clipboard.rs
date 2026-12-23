@@ -573,6 +573,7 @@ fn daemon_transaction(
         "text/plain;charset=utf-8",
         "text/plain",
         "x-kde-passwordManagerHint",
+        "x-smalltalkai-paste",
     ] {
         transcript_payloads.insert(
             mime.to_owned(),
@@ -590,6 +591,7 @@ fn daemon_transaction(
             "text/plain;charset=utf-8",
             "text/plain",
             "x-kde-passwordManagerHint",
+            "x-smalltalkai-paste",
         ] {
             temporary.offer(mime.to_owned());
         }
@@ -1114,6 +1116,7 @@ pub fn serve(primary: bool) -> Result<()> {
         "text/plain;charset=utf-8",
         "text/plain",
         "x-kde-passwordManagerHint",
+        "x-smalltalkai-paste",
     ] {
         temporary.offer(mime.to_owned());
         transcript_payloads.insert(

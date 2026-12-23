@@ -14,7 +14,7 @@ SmallTalkAI.exe
     └── exact-PID supervision of smalltalkai-capture.exe
 
 smalltalkai-ctl.exe
-    disposable one-shot control helper
+    disposable one-shot control helper for scripts, and the shell's fallback without a link
     ├── reads discovery state file
     ├── performs protocol/token handshake
     ├── sends one command to capture service over loopback
@@ -92,7 +92,7 @@ mutex, so queued obsolete requests cannot start inference later.
 AHK hotkey down
   capture foreground HWND
   assign session id
-  asynchronously launch: smalltalkai-ctl start-recording
+  send start-recording over the window link
 
 capture service
   resolve fixed speech language or the foreground window's keyboard layout
@@ -102,9 +102,10 @@ capture service
   append future 16 kHz PCM frames to active session buffer
 
 AHK hotkey up
-  asynchronously launch: smalltalkai-ctl stop-recording
+  send stop-recording over the window link
 
 capture service
+  a finish delay of 500 ms or less ends as soon as the speaker has clearly stopped
   stop buffer
   reject clips shorter than 100 ms
   set Transcribing overlay state
@@ -122,9 +123,8 @@ capture service
   queue cleaned transcript event, or original transcript on any cleanup failure
   keep the Transcribing overlay visible while awaiting desktop delivery acknowledgement
 
-AHK poll timer
-  launch smalltalkai-ctl poll-events
-  receive transcript event
+AHK shell
+  receive the transcript event over the window link
   deliver the newest transcript by typing, paste, or clipboard
   verify same HWND before every chunk
   acknowledge completion so capture can hide the overlay
@@ -214,6 +214,14 @@ own waveform update cadence.
 ## Install-relative runtime paths
 
 Relative runtime and model directories resolve against the runtime root. Checkout builds under `target\debug` or `target\release` walk back to the repository root. Packaged shortcuts target `SmallTalkAI.exe`, which launches `runtime\AutoHotkey64.exe` with `runtime\smalltalkai.ahk`. The shell resolves relative paths against the installed runtime directory. The bundled smoke fixture is `fixtures\parakeet-smoke.wav`.
+
+## Window link
+
+The shell passes its window to `smalltalkai-capture` with `--shell-window`. Capture answers with a message-only window, and both sides exchange `WM_COPYDATA` messages that carry the service token (`src/capture/shell_link.rs`, `ahk/lib/IpcClient.ahk`). Commands, answers, events, delivery phases and reading shortcuts travel this way, so a shortcut starts no process and nothing polls while the app is idle. Reading actions go from capture straight to a running Reader; `smalltalkai-readerctl` only starts one. When the link is missing, the shell launches `smalltalkai-ctl` as described below.
+
+## Keyboard hook
+
+Programs that register for raw keyboard input, including many Tauri windows, make Windows stop calling every keyboard hook while they have the focus. `KeyboardHookGuard` installs AutoHotkey's hook again after each window switch, once no key is down. The Settings window filters device events so that it never causes this.
 
 ## Helper subprocess completion
 

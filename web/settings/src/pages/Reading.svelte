@@ -55,7 +55,7 @@
     if (ui.state?.platform === "android") return void loadReading();
     void refreshDevices();
     void refresh().catch(error=>notice(t("reading.failed"),"error",String(error)));
-    const timer=setInterval(()=>{void api<{status: Record<string,unknown>|null}>("/api/reader-status").then(value=>status=value.status).catch(()=>{});},1500);
+    const timer=setInterval(()=>{if(!document.hidden)void api<{status: Record<string,unknown>|null}>("/api/reader-status").then(value=>status=value.status).catch(()=>{});},1500);
     return ()=>clearInterval(timer);
   });
 </script>

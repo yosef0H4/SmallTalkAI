@@ -38,6 +38,37 @@ pub fn pcm_energy(samples: impl Iterator<Item = i16>) -> u64 {
     samples.map(|sample| u64::from(sample.unsigned_abs())).sum()
 }
 
+/// Whether the speaker has clearly finished: the last quarter second is as quiet as the
+/// pauses in this recording and far below the speech in it. Steady sound, such as music or
+/// a recording without a pause, never counts as finished.
+pub fn speech_has_ended(samples: &[i16]) -> bool {
+    const FRAME: usize = SAMPLE_RATE as usize / 50;
+    const QUIET_FRAMES: usize = 12;
+    const RECENT_FRAMES: usize = 500;
+    let recent = &samples[samples.len().saturating_sub(FRAME * RECENT_FRAMES)..];
+    let levels: Vec<f64> = recent
+        .rchunks_exact(FRAME)
+        .map(|frame| {
+            let mean = frame.iter().map(|&s| f64::from(s)).sum::<f64>() / FRAME as f64;
+            let power = frame
+                .iter()
+                .map(|&s| (f64::from(s) - mean).powi(2))
+                .sum::<f64>();
+            (power / FRAME as f64).sqrt()
+        })
+        .collect();
+    if levels.len() < QUIET_FRAMES * 2 {
+        return false;
+    }
+    let mut sorted = levels.clone();
+    sorted.sort_by(f64::total_cmp);
+    let pause = sorted[levels.len() / 10];
+    let speech = sorted[levels.len() * 19 / 20];
+    // Newest first. The floor allows for microphones that send digital silence.
+    let limit = (pause * 1.8).max(12.0).min(speech * 0.1);
+    speech > 0.0 && levels[..QUIET_FRAMES].iter().all(|&level| level <= limit)
+}
+
 pub fn next_pcm_chunk_len(samples: &[i16], start: u64) -> usize {
     next_chunk_end(start, start + samples.len() as u64, |offset, count| {
         let offset = (offset - start) as usize;
@@ -109,6 +140,35 @@ pub fn transcribe_remaining(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Alternating samples, so the level equals the amplitude.
+    fn sound(amplitude: i16, milliseconds: usize) -> Vec<i16> {
+        (0..milliseconds * 16)
+            .map(|index| {
+                if index % 2 == 0 {
+                    amplitude
+                } else {
+                    -amplitude
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn speech_ends_only_after_a_real_pause() {
+        let recording = |tail: Vec<i16>| [sound(30, 300), sound(3000, 1500), tail].concat();
+        assert!(speech_has_ended(&recording(sound(30, 260))));
+        assert!(speech_has_ended(&recording(vec![0; 260 * 16])));
+        // The gap before a final consonant, a quiet ending, and a voice still speaking.
+        assert!(!speech_has_ended(&recording(sound(30, 120))));
+        assert!(!speech_has_ended(&recording(sound(400, 260))));
+        assert!(!speech_has_ended(&recording(Vec::new())));
+        // Steady sound, nothing but silence, and too little to judge.
+        assert!(!speech_has_ended(&sound(3000, 3000)));
+        assert!(!speech_has_ended(&vec![0; 48_000]));
+        assert!(!speech_has_ended(&sound(30, 300)));
+        assert!(!speech_has_ended(&[]));
+    }
 
     #[test]
     fn short_recording_is_forwarded_unchanged() {

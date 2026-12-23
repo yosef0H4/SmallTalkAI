@@ -269,6 +269,8 @@ struct AppInner {
     clipboard_owner: Mutex<Option<(ChildKill, Child)>>,
     clipboard_listening: AtomicBool,
     clipboard_listener_epoch: AtomicU64,
+    #[cfg(windows)]
+    clipboard_listener_thread: Mutex<u32>,
     clipboard_baseline: Mutex<Option<u64>>,
     clipboard_change_gate: Mutex<()>,
     clipboard_change_running: AtomicBool,
@@ -418,6 +420,14 @@ struct ClipboardSnapshot {
     payload: Option<ClipboardPayload>,
 }
 const MAX_CLIPBOARD_IMAGE_BYTES: usize = 12 * 1024 * 1024;
+/// A Windows bitmap is not compressed: 20 megapixels of 4 bytes, and its header.
+#[cfg(windows)]
+const MAX_CLIPBOARD_BITMAP_BYTES: usize = 80_000_000 + 4096;
+/// Marks a transcript that Paste mode holds on the clipboard for a moment. It is never read aloud.
+#[cfg(windows)]
+const OWN_PASTE_FORMAT: &str = "SmallTalkAI Paste";
+#[cfg(target_os = "linux")]
+const OWN_PASTE_FORMAT: &str = "x-smalltalkai-paste";
 #[cfg(target_os = "linux")]
 const CLIPBOARD_READ_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -439,6 +449,14 @@ fn clipboard_fingerprint(kind: &[u8], bytes: &[u8]) -> u64 {
 fn empty_clipboard_snapshot() -> ClipboardSnapshot {
     ClipboardSnapshot {
         fingerprint: clipboard_fingerprint(b"empty", b""),
+        payload: None,
+    }
+}
+
+/// A transcript Paste mode holds on the clipboard for a moment.
+fn own_paste_snapshot() -> ClipboardSnapshot {
+    ClipboardSnapshot {
+        fingerprint: clipboard_fingerprint(b"own paste", b""),
         payload: None,
     }
 }
@@ -523,7 +541,7 @@ fn clipboard_command_bytes(mut command: Command, limit: usize) -> Result<Vec<u8>
 }
 
 #[cfg(target_os = "linux")]
-fn read_clipboard_snapshot() -> Result<ClipboardSnapshot> {
+fn read_clipboard_snapshot(private: bool) -> Result<ClipboardSnapshot> {
     let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some();
     let types = if wayland {
         let mut command = Command::new("wl-paste");
@@ -535,7 +553,10 @@ fn read_clipboard_snapshot() -> Result<ClipboardSnapshot> {
         clipboard_command_bytes(command, 16 * 1024).unwrap_or_default()
     };
     let listed_types = String::from_utf8_lossy(&types);
-    if clipboard_has_format(&listed_types, "x-kde-passwordManagerHint") {
+    if clipboard_has_format(&listed_types, OWN_PASTE_FORMAT) {
+        return Ok(own_paste_snapshot());
+    }
+    if !private && clipboard_has_format(&listed_types, "x-kde-passwordManagerHint") {
         let hint_type = listed_types
             .lines()
             .map(str::trim)
@@ -599,12 +620,15 @@ fn read_clipboard_snapshot() -> Result<ClipboardSnapshot> {
 }
 
 #[cfg(windows)]
-fn read_clipboard_snapshot() -> Result<ClipboardSnapshot> {
-    read_windows_clipboard(None)
+fn read_clipboard_snapshot(private: bool) -> Result<ClipboardSnapshot> {
+    read_windows_clipboard(None, private)
 }
 
 #[cfg(windows)]
-fn read_windows_clipboard(expected_sequence: Option<u32>) -> Result<ClipboardSnapshot> {
+fn read_windows_clipboard(
+    expected_sequence: Option<u32>,
+    private: bool,
+) -> Result<ClipboardSnapshot> {
     use windows_sys::Win32::System::DataExchange::{
         CloseClipboard, GetClipboardData, GetClipboardSequenceNumber, IsClipboardFormatAvailable,
         OpenClipboard, RegisterClipboardFormatW,
@@ -613,10 +637,13 @@ fn read_windows_clipboard(expected_sequence: Option<u32>) -> Result<ClipboardSna
     const CF_DIB: u32 = 8;
     const CF_DIBV5: u32 = 17;
     const CF_UNICODETEXT: u32 = 13;
-    anyhow::ensure!(
-        unsafe { OpenClipboard(std::ptr::null_mut()) } != 0,
-        "clipboard is busy"
-    );
+    // Every clipboard program looks at a new copy at the same moment.
+    let mut attempts = 0;
+    while unsafe { OpenClipboard(std::ptr::null_mut()) } == 0 {
+        attempts += 1;
+        anyhow::ensure!(attempts < 50, "clipboard is busy");
+        std::thread::sleep(Duration::from_millis(5));
+    }
     let result = (|| {
         anyhow::ensure!(
             expected_sequence
@@ -625,15 +652,22 @@ fn read_windows_clipboard(expected_sequence: Option<u32>) -> Result<ClipboardSna
         );
         // Check explicit privacy formats before requesting the text or image.
         for (name, presence_only) in [
+            (OWN_PASTE_FORMAT, true),
             ("Clipboard Viewer Ignore", true),
             ("ExcludeClipboardContentFromMonitorProcessing", true),
             ("CanIncludeInClipboardHistory", false),
             ("CanUploadToCloudClipboard", false),
         ] {
+            if private && name != OWN_PASTE_FORMAT {
+                continue;
+            }
             let wide: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
             let format = unsafe { RegisterClipboardFormatW(wide.as_ptr()) };
             if format == 0 || unsafe { IsClipboardFormatAvailable(format) } == 0 {
                 continue;
+            }
+            if name == OWN_PASTE_FORMAT {
+                return Ok(own_paste_snapshot());
             }
             if presence_only {
                 return Ok(empty_clipboard_snapshot());
@@ -669,7 +703,7 @@ fn read_windows_clipboard(expected_sequence: Option<u32>) -> Result<ClipboardSna
             }
             let size = unsafe { GlobalSize(handle) };
             anyhow::ensure!(
-                size > 0 && size <= MAX_CLIPBOARD_IMAGE_BYTES,
+                size > 0 && size <= MAX_CLIPBOARD_BITMAP_BYTES,
                 "clipboard image exceeds its size limit"
             );
             let ptr = unsafe { GlobalLock(handle) }.cast::<u8>();
@@ -742,7 +776,7 @@ fn read_windows_clipboard(expected_sequence: Option<u32>) -> Result<ClipboardSna
 }
 
 #[cfg(not(any(target_os = "linux", windows)))]
-fn read_clipboard_snapshot() -> Result<ClipboardSnapshot> {
+fn read_clipboard_snapshot(_private: bool) -> Result<ClipboardSnapshot> {
     bail!("clipboard listening is not available on this platform")
 }
 
@@ -872,23 +906,67 @@ fn x11_clipboard_listener_loop(app: &App, epoch: u64) -> Result<()> {
     Ok(())
 }
 
+/// Windows announces each copy, so nothing runs between two of them.
 #[cfg(windows)]
 fn start_clipboard_listener(app: App, epoch: u64) -> Result<()> {
-    std::thread::spawn(move || {
-        use windows_sys::Win32::System::DataExchange::GetClipboardSequenceNumber;
-        let mut sequence = unsafe { GetClipboardSequenceNumber() };
-        while app.inner.clipboard_listening.load(Ordering::Acquire)
-            && app.inner.clipboard_listener_epoch.load(Ordering::Acquire) == epoch
-        {
-            std::thread::sleep(Duration::from_millis(150));
-            let next = unsafe { GetClipboardSequenceNumber() };
-            if next != sequence {
-                sequence = next;
+    use windows_sys::Win32::System::DataExchange::{
+        AddClipboardFormatListener, RemoveClipboardFormatListener,
+    };
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, DispatchMessageW, GetMessageW, HWND_MESSAGE, MSG,
+        WM_CLIPBOARDUPDATE,
+    };
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || unsafe {
+        let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
+        let window = CreateWindowExW(
+            0,
+            class.as_ptr(),
+            std::ptr::null(),
+            0,
+            0,
+            0,
+            0,
+            0,
+            HWND_MESSAGE,
+            std::ptr::null_mut(),
+            GetModuleHandleW(std::ptr::null()),
+            std::ptr::null(),
+        );
+        if window.is_null() || AddClipboardFormatListener(window) == 0 {
+            let error = std::io::Error::last_os_error();
+            if !window.is_null() {
+                DestroyWindow(window);
+            }
+            let _ = ready_tx.send(Err(error));
+            return;
+        }
+        *app.inner
+            .clipboard_listener_thread
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            windows_sys::Win32::System::Threading::GetCurrentThreadId();
+        let _ = ready_tx.send(Ok(()));
+        let current = || {
+            app.inner.clipboard_listening.load(Ordering::Acquire)
+                && app.inner.clipboard_listener_epoch.load(Ordering::Acquire) == epoch
+        };
+        let mut message: MSG = std::mem::zeroed();
+        // Stopping posts WM_QUIT, which ends GetMessageW.
+        while current() && GetMessageW(&mut message, std::ptr::null_mut(), 0, 0) > 0 {
+            if message.message == WM_CLIPBOARDUPDATE && current() {
                 app.request_clipboard_scan();
             }
+            DispatchMessageW(&message);
         }
+        RemoveClipboardFormatListener(window);
+        DestroyWindow(window);
     });
-    Ok(())
+    ready_rx
+        .recv()
+        .context("clipboard listener stopped")?
+        .context("listening for copies")
 }
 
 #[cfg(not(any(target_os = "linux", windows)))]
@@ -3337,6 +3415,8 @@ impl App {
                 clipboard_owner: Mutex::new(None),
                 clipboard_listening: AtomicBool::new(false),
                 clipboard_listener_epoch: AtomicU64::new(0),
+                #[cfg(windows)]
+                clipboard_listener_thread: Mutex::new(0),
                 clipboard_baseline: Mutex::new(None),
                 clipboard_change_gate: Mutex::new(()),
                 clipboard_change_running: AtomicBool::new(false),
@@ -4172,6 +4252,13 @@ impl App {
             "Clipboard listening disabled".into()
         })
     }
+    /// Password managers and private browser windows mark their copies the same way.
+    fn reads_private_copies(&self) -> bool {
+        self.inner
+            .store
+            .load()
+            .is_ok_and(|config| config.privacy.read_private_copies)
+    }
     fn set_clipboard_listening(&self, enabled: bool) -> Result<()> {
         let gate = self
             .inner
@@ -4192,9 +4279,10 @@ impl App {
                 .inner
                 .clipboard_baseline
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = read_clipboard_snapshot()
-                .ok()
-                .map(|snapshot| snapshot.fingerprint);
+                .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                read_clipboard_snapshot(self.reads_private_copies())
+                    .ok()
+                    .map(|snapshot| snapshot.fingerprint);
             self.inner
                 .clipboard_listening
                 .store(true, Ordering::Release);
@@ -4240,6 +4328,20 @@ impl App {
         Ok(())
     }
     fn stop_clipboard_listener(&self) {
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::UI::WindowsAndMessaging::{PostThreadMessageW, WM_QUIT};
+            let thread = std::mem::take(
+                &mut *self
+                    .inner
+                    .clipboard_listener_thread
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner),
+            );
+            if thread != 0 {
+                unsafe { PostThreadMessageW(thread, WM_QUIT, 0, 0) };
+            }
+        }
         #[cfg(target_os = "linux")]
         if let Some(identity) = self
             .inner
@@ -4309,7 +4411,7 @@ impl App {
             .clipboard_change_gate
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Ok(snapshot) = read_clipboard_snapshot() {
+        if let Ok(snapshot) = read_clipboard_snapshot(self.reads_private_copies()) {
             *self
                 .inner
                 .clipboard_baseline
@@ -4338,13 +4440,17 @@ impl App {
             return Ok(());
         }
         let observed_generation = self.inner.generation.current();
-        let snapshot = match read_clipboard_snapshot() {
+        let snapshot = match read_clipboard_snapshot(self.reads_private_copies()) {
             Ok(snapshot) => snapshot,
             Err(error) => {
                 tracing::debug!(%error, "clipboard change has no supported content");
                 return Ok(());
             }
         };
+        // The copy that a paste puts back afterwards must still count as already seen.
+        if snapshot.fingerprint == own_paste_snapshot().fingerprint {
+            return Ok(());
+        }
         let previous = self
             .inner
             .clipboard_baseline
@@ -4373,6 +4479,8 @@ impl App {
                 self.start_text_at("clipboard".into(), text, generation)
             }
             ClipboardPayload::Image { bytes, extension } => {
+                // The voice loads while the picture is recognized.
+                let _ = start_region_prewarm(self, generation);
                 let image = match store_clipboard_image(&bytes, extension) {
                     Ok(image) => image,
                     Err(error) => {
@@ -10485,7 +10593,7 @@ if ($copiedAt -eq $before) { throw 'The selected app did not update the clipboar
             unsafe { GetForegroundWindow() } == window,
             "the selected window lost focus"
         );
-        let snapshot = read_windows_clipboard(Some(sequence))?;
+        let snapshot = read_windows_clipboard(Some(sequence), app.reads_private_copies())?;
         match snapshot.payload {
             Some(ClipboardPayload::Text(text)) => text,
             _ => bail!("the clipboard has no readable selected text"),

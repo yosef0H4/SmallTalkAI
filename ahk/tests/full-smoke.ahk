@@ -71,16 +71,22 @@ WaitForState(timeoutMs := 5000) {
 }
 
 StartCapture() {
-    global SmokeCapture, SmokeConfig, SmokeState, SmokeToken, SmokePid, SmokeLatestSeq
+    global SmokeCapture, SmokeConfig, SmokeState, SmokeToken, SmokePid, SmokeLatestSeq, SmokeCtl, PasteFeedback
     try FileDelete(SmokeState)
     SmokeToken := SmallTalkAIRandomToken()
-    command := SmallTalkAIQuote(SmokeCapture) . " --token " . SmallTalkAIQuote(SmokeToken) . " --state-file " . SmallTalkAIQuote(SmokeState) . " --config " . SmallTalkAIQuote(SmokeConfig)
+    ; Listening before the service starts, as the app does.
+    if IsObject(PasteFeedback)
+        PasteFeedback.ResetServiceSession(SmokeToken)
+    else
+        PasteFeedback := IpcClient(SmokeCtl, SmokeState, SmokeToken, NoopNotice, ShellLog(A_Temp . "\smalltalkai-full-smoke-link.log"))
+    command := SmallTalkAIQuote(SmokeCapture) . " --token " . SmallTalkAIQuote(SmokeToken) . " --state-file " . SmallTalkAIQuote(SmokeState) . " --config " . SmallTalkAIQuote(SmokeConfig) . " --shell-window " . (A_ScriptHwnd + 0)
     Run(command, A_ScriptDir, "Hide", &pid)
     SmokePid := pid
     SmokeLatestSeq := 0
     Assert(WaitForState(), "capture state file was not published")
     response := CallCtl("ping")
     Assert(response["ok"] && response["message"] = "pong", "capture ping failed: " . response["message"])
+    LinkSmoke()
     Assert(CallCtl("show-shortcuts")["ok"], "on-demand shortcut tooltip command failed")
     Assert(CallCtl("refresh-shortcuts")["ok"], "shortcut reminder refresh failed")
     Assert(CallCtl("begin-delivery --session-id 42")["ok"], "retry delivery registration failed")
@@ -88,6 +94,21 @@ StartCapture() {
     Assert(CallCtl("delivery-progress --session-id 42 --phase typing")["ok"], "typing progress failed")
     Assert(CallCtl("delivery-complete --session-id 42")["ok"], "retry completion failed")
     return response
+}
+
+LinkSmoke() {
+    global PasteFeedback
+    deadline := A_TickCount + 3000
+    while !PasteFeedback.link && A_TickCount < deadline
+        Sleep(10)
+    Assert(PasteFeedback.link, "the service did not open its window link")
+    answers := Array()
+    startedAt := A_TickCount
+    Assert(PasteFeedback.SendLinked("ping", (response) => answers.Push(response)), "the window link refused a command")
+    while !answers.Length && A_TickCount - startedAt < 3000
+        Sleep(10)
+    Assert(answers.Length && answers[1]["message"] = "pong", "the window link did not answer")
+    Info("window link answered ms=" . (A_TickCount - startedAt))
 }
 
 StopCapture() {
@@ -377,9 +398,6 @@ PasteSmoke() {
     global PastePhases := Array()
     global SmokeCtl, SmokeState, SmokeToken, PasteFeedback
     logger := ShellLog(A_Temp . "\\smalltalkai-full-smoke-paste.log")
-    PasteFeedback := IpcClient(SmokeCtl, SmokeState, SmokeToken, NoopNotice, logger, true)
-    relayPid := PasteFeedback.statusPid
-    Assert(relayPid && ProcessExist(relayPid), "persistent desktop feedback relay did not start")
     for item in [["smart_paste", 9100], ["paste_ctrl_v", 9101], ["paste_ctrl_shift_v", 9102], ["paste_shift_insert", 9103]] {
         format := SetClipboardMarker()
         window := Gui("+AlwaysOnTop", "SmallTalkAI Full Smoke Paste")
@@ -406,7 +424,7 @@ PasteSmoke() {
         Info(item[1] . " delivery_ms=" . elapsedMs)
         Assert(elapsedMs < 1000, item[1] . " responsive target paste exceeded 1 second")
         Assert(PastePhases.Length = 3 && PastePhases[1] = "preparing-clipboard" && PastePhases[2] = "pasting" && PastePhases[3] = "waiting-for-paste", item[1] . " omitted detailed paste phases")
-        Assert(PasteFeedback.statusPid = relayPid && ProcessExist(relayPid), "delivery feedback restarted its helper")
+        Assert(PasteFeedback.link && !PasteFeedback.jobs.Count, "delivery feedback started a helper process")
         Assert(DllCall("user32\IsClipboardFormatAvailable", "UInt", format, "Int"), item[1] . " did not restore non-text clipboard format")
         window.Destroy()
         CallbackFree(pasteChord)
@@ -417,10 +435,6 @@ PasteSmoke() {
     DelayedPasteSmoke(logger, false, true, "界")
     DelayedPasteSmoke(logger, true)
     PasteFeedback.Stop()
-    deadline := A_TickCount + 3000
-    while ProcessExist(relayPid) && A_TickCount < deadline
-        Sleep(10)
-    Assert(!ProcessExist(relayPid), "feedback relay did not exit after shell cleanup")
     window := Gui("+AlwaysOnTop", "SmallTalkAI Unknown Paste Target")
     button := window.AddButton("w180 h40", "No Edit Control")
     window.Show("w220 h80")

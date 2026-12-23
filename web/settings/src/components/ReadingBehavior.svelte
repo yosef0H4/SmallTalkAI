@@ -23,5 +23,6 @@ const choices=[{value:"on",label:"settings.on"},{value:"off",label:"settings.off
  <Combo {label} disabled={key==="currency_words"&&value("clean_text")==="off"} path={`reading.${key}`} value={value(key as "clean_text"|"currency_words")} items={value(key as "clean_text"|"currency_words")==="mixed"?[{value:"mixed",label:"settings.mixed"},...choices]:choices} help={key==="clean_text"?"module.clean_text_help":"module.currency_words_help"} onselect={selected=>{if(selected!=="mixed")update(key as "clean_text"|"currency_words",selected);}}/>
  {/each}
  <div class="field"><div class="field-copy"><label for="tts-excluded-words">{t('reading.excluded_words')}</label><Help text="reading.excluded_words_help"/></div><div class="control"><textarea id="tts-excluded-words" rows="4" value={(reading.config.speech.excluded_words??[]).join('\n')} oninput={event=>{if(reading.config)reading.config.speech.excluded_words=event.currentTarget.value.split('\n');}}></textarea></div></div>
+ <div class="field" data-setting-path="privacy.read_private_copies"><div class="field-copy"><label for="read-private-copies">{t('reading.private_copies')}</label><Help text="reading.private_copies_help"/></div><div class="control"><input id="read-private-copies" type="checkbox" role="switch" bind:checked={reading.config.privacy.read_private_copies}/></div></div>
 </Group>
 {/if}

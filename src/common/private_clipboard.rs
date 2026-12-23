@@ -58,12 +58,15 @@ pub fn serve_x11(primary: bool) -> Result<()> {
     let targets = atom("TARGETS")?;
     let incr = atom("INCR")?;
     let hint = atom("x-kde-passwordManagerHint")?;
+    let own = atom("x-smalltalkai-paste")?;
     let utf8 = atom("UTF8_STRING")?;
     let text_atom = atom("TEXT")?;
     let string = u32::from(AtomEnum::STRING);
     let plain = atom("text/plain")?;
     let plain_utf8 = atom("text/plain;charset=utf-8")?;
-    let supported = [targets, utf8, text_atom, string, plain, plain_utf8, hint];
+    let supported = [
+        targets, utf8, text_atom, string, plain, plain_utf8, hint, own,
+    ];
     connection
         .set_selection_owner(window, selection, x11rb::CURRENT_TIME)?
         .check()?;
@@ -98,7 +101,7 @@ pub fn serve_x11(primary: bool) -> Result<()> {
                         )?
                         .check()?;
                 } else if supported.contains(&request.target) {
-                    let bytes = if request.target == hint {
+                    let bytes = if request.target == hint || request.target == own {
                         b"secret".to_vec()
                     } else if request.target == string {
                         text.chars()

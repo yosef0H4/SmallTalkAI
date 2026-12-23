@@ -1,0 +1,43 @@
+//! How many threads a model gets on the processor.
+
+/// The cores worth giving a model an even share of its work: a slow core holds up the rest.
+/// A core is fast with at least half the strongest core's rating by the kernel, which rates
+/// them on phones. Unrated cores all count.
+pub fn fast_cores() -> usize {
+    let all = std::thread::available_parallelism().map_or(4, |count| count.get());
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        let ratings: Option<Vec<u32>> = (0..all)
+            .map(|core| {
+                let path = format!("/sys/devices/system/cpu/cpu{core}/cpu_capacity");
+                std::fs::read_to_string(path).ok()?.trim().parse().ok()
+            })
+            .collect();
+        if let Some(ratings) = ratings {
+            return count_fast(&ratings);
+        }
+    }
+    all
+}
+
+#[cfg(any(target_os = "linux", target_os = "android", test))]
+fn count_fast(ratings: &[u32]) -> usize {
+    let strongest = ratings.iter().copied().max().unwrap_or(0);
+    let fast = ratings.iter().filter(|&&rating| rating * 2 >= strongest);
+    fast.count().max(1)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn slow_cores_do_not_count() {
+        // Two strong and six efficient cores, then a processor with only strong ones.
+        assert_eq!(
+            super::count_fast(&[325, 325, 325, 325, 325, 325, 1024, 1024]),
+            2
+        );
+        assert_eq!(super::count_fast(&[800, 800, 800, 1024]), 4);
+        assert_eq!(super::count_fast(&[0, 0]), 2);
+        assert!(super::fast_cores() >= 1);
+    }
+}

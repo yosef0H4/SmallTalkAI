@@ -11,7 +11,7 @@ export interface ReaderConfig {
   shortcuts: {read_selection: string; read_region: string; read_along: string; copy_region: string; listen_clipboard: string};
   selection_copy: {backend: string; shortcut: string; allow_clipboard_copy: boolean; show_clipboard_notice: boolean};
   selection_copy_overrides: {app_id: string; shortcut: string; backend: string | null}[];
-  privacy: {hide_text_in_notifications: boolean};
+  privacy: {hide_text_in_notifications: boolean; read_private_copies: boolean};
   server: {enabled: boolean; listen: string; allow_remote: boolean; max_clients: number; max_text_bytes: number; max_image_pixels: number};
 }
 export interface Asset {id: string; label: string; kind: string; bytes: number; installed: boolean; available: boolean; directory: string; dependencies: string[]}

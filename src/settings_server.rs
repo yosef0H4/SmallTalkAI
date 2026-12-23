@@ -265,6 +265,7 @@ impl DesktopSettings {
 pub fn run(args: Args, window: Option<fn(DesktopSettings) -> Result<()>>) -> Result<()> {
     let desktop = window.is_some();
     anyhow::ensure!(desktop == args.desktop(), "invalid Settings launch mode");
+    reader_core::native_paths::skip_overlay_layers_here();
     let web_token = random_token();
     let instance_id = if desktop { "desktop" } else { "headless" };
     let mut instance = match settings_launch(instance_id)? {
@@ -278,6 +279,8 @@ pub fn run(args: Args, window: Option<fn(DesktopSettings) -> Result<()>>) -> Res
             return Ok(());
         }
     };
+    // The first page needs the graphics cards, and the driver takes a while to list them.
+    std::thread::spawn(crate::infer::parakeet_native::vulkan_adapters);
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let origin = format!("http://{}", listener.local_addr()?);
     let server = Server::from_listener(listener, None)

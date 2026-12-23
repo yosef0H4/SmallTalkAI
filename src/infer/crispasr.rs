@@ -55,6 +55,20 @@ fn gpu_backend(runtime: &Path) -> Result<Option<(&'static CStr, &'static CStr)>>
     Ok(None)
 }
 
+/// Sets a variable that the native library reads. A value from outside wins.
+fn set_native_env(key: &str, value: &str) -> Result<()> {
+    if std::env::var_os(key).is_some() {
+        return Ok(());
+    }
+    #[cfg(windows)]
+    unsafe {
+        super::parakeet_native::set_windows_native_env(key, value)?;
+    }
+    #[cfg(not(windows))]
+    std::env::set_var(key, value);
+    Ok(())
+}
+
 // ABI from CrispASR v0.8.61. Version 1 uses the runtime's defaults for
 // flash attention and layer offload.
 #[repr(C)]
@@ -91,7 +105,8 @@ impl CrispAsr {
         let model = CString::new(model.to_string_lossy().as_bytes())?;
         let language = CString::new(language)?;
         let backend = if use_gpu { gpu_backend(runtime)? } else { None };
-        let threads = std::thread::available_parallelism().map_or(1, |count| count.get().min(8));
+        let most = if cfg!(target_os = "android") { 4 } else { 8 };
+        let threads = super::processor::fast_cores().min(most);
         let params = OpenParams {
             abi_version: 1,
             threads: threads as c_int,
@@ -160,8 +175,19 @@ impl CrispAsr {
                 tracing::info!(backend = %backend.to_string_lossy(), gpu = %name, "CrispASR GPU");
                 set_backend(backend.as_ptr());
             }
+            if backend.is_some() {
+                // Reuses the decoder graph between words: about a fifth less time on Vulkan
+                // with the same text. On the CPU the text can change, so it stays off there.
+                set_native_env("CRISPASR_COHERE_V2_GRAPH_CACHE", "1")?;
+            }
             let session = NonNull::new(open(model.as_ptr(), std::ptr::null(), &params))
                 .context("CrispASR could not open the model")?;
+            // Only the text is used, and some models work out word times separately.
+            if let Ok(word_times) = library.get::<unsafe extern "C" fn(Handle, c_int) -> c_int>(
+                b"crispasr_session_set_word_timestamps",
+            ) {
+                word_times(session.as_ptr(), 0);
+            }
             Ok(Self {
                 session,
                 language,

@@ -1,3 +1,43 @@
+; Some programs, among them many built with Tauri, register for raw keyboard input. While one
+; has the focus, Windows stops calling every keyboard hook until a hook is installed again.
+; Installing ours again after each window switch keeps the shortcuts working there, and costs
+; nothing between switches.
+class KeyboardHookGuard {
+    __New() {
+        this.waits := 0
+        this.renewTimer := ObjBindMethod(this, "Renew")
+        this.lateTimer := ObjBindMethod(this, "Renew")
+        this.callback := CallbackCreate(ObjBindMethod(this, "ForegroundChanged"), , 7)
+        ; EVENT_SYSTEM_FOREGROUND, delivered to this thread's message loop.
+        this.watch := DllCall("user32\SetWinEventHook", "UInt", 3, "UInt", 3, "Ptr", 0, "Ptr", this.callback, "UInt", 0, "UInt", 0, "UInt", 0, "Ptr")
+    }
+
+    ForegroundChanged(*) {
+        SetTimer(this.renewTimer, -30)
+        ; A program can show its window first and register for input afterwards.
+        SetTimer(this.lateTimer, -1500)
+    }
+
+    Renew() {
+        ; A key that is down belongs to the current hook, which has to see it come up.
+        if this.waits < 50 && this.AnyKeyDown() {
+            this.waits += 1
+            SetTimer(this.renewTimer, -200)
+            return
+        }
+        this.waits := 0
+        InstallKeybdHook(true, true)
+    }
+
+    AnyKeyDown() {
+        Loop 247 { ; Every key code after the mouse buttons.
+            if DllCall("user32\GetAsyncKeyState", "Int", A_Index + 7, "Short") & 0x8000
+                return true
+        }
+        return false
+    }
+}
+
 class HotkeySpec {
     static IsNone(label) {
         value := StrLower(Trim(label))

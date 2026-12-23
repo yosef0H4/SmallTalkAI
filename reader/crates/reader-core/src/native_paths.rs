@@ -58,7 +58,34 @@ pub fn configure_worker_libraries(
         key,
         library_search_path(runtime, std::env::var_os(key).as_deref())?,
     );
+    skip_overlay_layers(command);
     Ok(())
+}
+
+/// Vulkan loads the overlays of game launchers and recorders into every program that uses
+/// it, which can add a second to each start of a worker that never draws anything. The
+/// layers that decide which GPU a laptop offers stay.
+fn skip_overlay_layers(command: &mut std::process::Command) {
+    if std::env::var_os("VK_LOADER_LAYERS_DISABLE").is_none() {
+        command.envs(NO_OVERLAY_LAYERS);
+    }
+}
+
+const NO_OVERLAY_LAYERS: [(&str, &str); 2] = [
+    ("VK_LOADER_LAYERS_DISABLE", "~implicit~"),
+    (
+        "VK_LOADER_LAYERS_ALLOW",
+        "VK_LAYER_NV_optimus,VK_LAYER_AMD_switchable_graphics*,VK_LAYER_MESA_device_select",
+    ),
+];
+
+/// The same for this process. Call it before the process starts any thread.
+pub fn skip_overlay_layers_here() {
+    if std::env::var_os("VK_LOADER_LAYERS_DISABLE").is_none() {
+        for (name, value) in NO_OVERLAY_LAYERS {
+            std::env::set_var(name, value);
+        }
+    }
 }
 
 /// Prefer the chosen runtime and its pinned dependencies over inherited installs.

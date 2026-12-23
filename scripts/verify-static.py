@@ -323,6 +323,7 @@ need("ahk/smalltalkai.ahk", "pendingStarts", "pendingStops", "recording stop def
 need("ahk/lib/Utils.ahk", "SmallTalkAINextDeliveryMode", "StrSplit(configured", "Mod(index, modes.Length)")
 if "RunWait(command" in ipc_ahk:
     errors.append("IpcClient.ahk service calls must be asynchronous")
+checks.append("AHK commands and events use a token-checked window link; shortcuts survive programs that silence keyboard hooks")
 checks.append("AHK helper IPC is asynchronous, token-rotated, sequenced, and reconnectable")
 
 # Public control IPC is loopback-only and versioned; Rust-to-Rust PCM stays framed.
@@ -373,14 +374,19 @@ for overlay_adapter in ("src/capture/overlay_windows.rs", "src/capture/overlay_l
     need(overlay_adapter, "OverlayContent", "self.content.apply(", "self.content.text(", "self.content.expire_notice(")
     forbid(overlay_adapter, "struct Notice", '"overlay.pasting"')
 need("src/bin/smalltalkai_capture.rs", "OverlayPrimary::for_delivery(phase)")
-need("src/bin/smalltalkai_ctl.rs", "StatusRelay", "OwnedHandle::from_raw_handle(parent)", "relay_command")
-need("ahk/lib/IpcClient.ahk", "DeliveryStatus", 'FileOpen(this.statusPath, "a", "UTF-8-RAW")')
+need("src/capture/shell_link.rs", "WM_COPYDATA", "HWND_MESSAGE", "split_request(body, &link.token)", "SendMessageTimeoutW", "0x5354_4B45", "0x5354_4B43")
+need("ahk/lib/IpcClient.ahk", "DeliveryStatus", "SendLinked(arguments", "parts[1] !== this.token", "0x53544B45", "0x53544B43")
+need("ahk/lib/ProcessSupervisor.ahk", "--shell-window")
+need("ahk/lib/Hotkeys.ahk", "class KeyboardHookGuard", "SetWinEventHook", "InstallKeybdHook(true, true)")
+need("ahk/smalltalkai.ahk", "KeyboardHookGuard()")
+need("desktop/settings/src/main.rs", "DeviceEventFilter::Always")
+forbid("reader/crates/smalltalkai-readerctl/src/main.rs", "powershell")
 forbid("ahk/smalltalkai.ahk", 'CallService("delivery-progress')
 checks.append("tooltip content and delivery phases are shared; desktop feedback avoids per-phase process launches")
 need("scripts/build-distribution.ps1", "'ahk\\action-replay.ahk'")
 
 forbid("resources/smalltalkai.iss", "external download", "downloadmodel", "installarabic", '{app}\\models')
-need("resources/smalltalkai.iss", "AppVersion={#SmallTalkAIVersion}")
+need("resources/smalltalkai.iss", "AppVersion={#SmallTalkAIVersion}", 'smalltalkai-infer.exe"; Parameters: "--help"')
 need("scripts/build-distribution.ps1", "/DSmallTalkAIVersion=$PackageVersion", "Distribution payload unexpectedly contains an inference model")
 if errors:
     print("STATIC VERIFY FAILED")

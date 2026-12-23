@@ -45,6 +45,9 @@ fn open_window(settings: DesktopSettings) -> Result<()> {
     let url = settings_dev_url(url)?;
     let origin = url.origin();
     tauri::Builder::default()
+        // Otherwise the window registers for raw keyboard input. While it has the focus,
+        // Windows then stops calling every program's keyboard hook, including the shortcuts.
+        .device_event_filter(tauri::DeviceEventFilter::Always)
         .setup(move |app| {
             let loaded = Arc::new(AtomicBool::new(false));
             let page_loaded = loaded.clone();

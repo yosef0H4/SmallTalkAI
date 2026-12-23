@@ -1,24 +1,21 @@
 class IpcClient {
-    __New(ctlExe, stateFile, token, eventHandler, logger, statusRelay := false) {
+    __New(ctlExe, stateFile, token, eventHandler, logger, onLinked := "") {
         this.ctlExe := ctlExe
         this.stateFile := stateFile
         this.token := token
         this.eventHandler := eventHandler
         this.logger := logger
-        this.statusRelayEnabled := statusRelay
-        this.statusPid := 0
-        this.statusPath := ""
-        this.statusSignal := 0
-        ; The relay hands over service events by WM_COPYDATA, so nothing polls while idle.
-        ; Launching poll-events remains the way in whenever the relay is not there.
-        this.pushing := false
-        this.pushed := Array()
-        this.pushTimer := ObjBindMethod(this, "HandlePushed")
-        this.copyDataCallback := ObjBindMethod(this, "ReceiveEvents")
-        if statusRelay {
-            OnMessage(0x4A, this.copyDataCallback)
-            this.StartStatusRelay()
-        }
+        this.onLinked := onLinked
+        ; Capture opens a direct window-message link when it starts. Commands, answers and
+        ; service events then need no helper process, and nothing polls while idle.
+        ; Launching smalltalkai-ctl remains the way in whenever the link is not there.
+        this.link := 0
+        this.requests := Map()
+        this.requestId := 0
+        this.inbox := Array()
+        this.inboxTimer := ObjBindMethod(this, "HandleInbox")
+        this.copyDataCallback := ObjBindMethod(this, "ReceiveMessage")
+        OnMessage(0x4A, this.copyDataCallback)
         this.jobs := Map()
         this.latestSeq := 0
         this.pollInFlight := false
@@ -37,7 +34,7 @@ class IpcClient {
 
 
     ResetServiceSession(token) {
-        this.StopStatusRelay()
+        this.CloseLink()
         for pid, job in this.jobs {
             if ProcessExist(pid)
                 try ProcessClose(pid)
@@ -45,8 +42,6 @@ class IpcClient {
         }
         this.jobs := Map()
         this.token := token
-        if this.statusRelayEnabled
-            this.StartStatusRelay()
         this.latestSeq := 0
         this.pollInFlight := false
         this.ready := false
@@ -55,9 +50,9 @@ class IpcClient {
     }
 
     Stop() {
-        this.StopStatusRelay()
+        this.CloseLink()
         OnMessage(0x4A, this.copyDataCallback, 0)
-        SetTimer(this.pushTimer, 0)
+        SetTimer(this.inboxTimer, 0)
         SetTimer(this.pollJobsTimer, 0)
         SetTimer(this.pollEventsTimer, 0)
         SetTimer(this.retryTimer, 0)
@@ -72,6 +67,8 @@ class IpcClient {
     }
 
     CallService(arguments, callback := "", kind := "command") {
+        if kind != "events" && this.SendLinked(arguments, callback)
+            return this.requestId
         output := SmallTalkAITempFile("ctl")
         command := SmallTalkAIQuote(this.ctlExe) . " --state-file " . SmallTalkAIQuote(this.stateFile) . " --token " . SmallTalkAIQuote(this.token) . " --output " . SmallTalkAIQuote(output) . " " . arguments
         try {
@@ -90,76 +87,96 @@ class IpcClient {
         }
     }
 
-    StartStatusRelay() {
-        this.statusPath := SmallTalkAITempFile("desktop-status")
-        try {
-            FileOpen(this.statusPath, "w", "UTF-8-RAW").Close()
-            signalName := "Local\SmallTalkAI-status-" . SmallTalkAIRandomToken()
-            this.statusSignal := DllCall("CreateEventW", "Ptr", 0, "Int", false, "Int", false, "Str", signalName, "Ptr")
-            command := SmallTalkAIQuote(this.ctlExe) . " --state-file " . SmallTalkAIQuote(this.stateFile) . " --token " . SmallTalkAIQuote(this.token) . " status-relay --input " . SmallTalkAIQuote(this.statusPath) . " --parent-pid " . ProcessExist() . " --signal " . SmallTalkAIQuote(signalName) . " --window " . (A_ScriptHwnd + 0)
-            Run(command, A_ScriptDir, "Hide", &relayPid)
-            this.statusPid := relayPid
-        } catch Error as err {
-            this.logger.Write("warning", "desktop feedback relay unavailable: " . err.Message)
-            this.StopStatusRelay()
-        }
+    CloseLink() {
+        this.link := 0
+        this.requests := Map()
+        this.inbox := Array()
     }
 
-    StopStatusRelay() {
-        if this.statusPath != "" && FileExist(this.statusPath)
-            try FileDelete(this.statusPath)
-        this.statusPath := ""
-        this.statusPid := 0
-        this.pushing := false
-        this.pushed := Array()
-        if this.statusSignal {
-            DllCall("SetEvent", "Ptr", this.statusSignal)
-            DllCall("CloseHandle", "Ptr", this.statusSignal)
-            this.statusSignal := 0
-        }
+    ; False when capture has no link or did not take the message; nothing happened then.
+    SendLinked(arguments, callback := "") {
+        if !this.link
+            return false
+        this.requestId += 1
+        id := this.requestId
+        ; Registered first: the answer can arrive while the message is still being sent.
+        if IsObject(callback)
+            this.requests[id] := Map("callback", callback, "started", A_TickCount)
+        message := this.token . "`n" . (IsObject(callback) ? id : 0) . "`t" . arguments
+        body := Buffer(StrPut(message, "UTF-8"))
+        size := StrPut(message, body, "UTF-8") - 1
+        data := Buffer(3 * A_PtrSize, 0)
+        NumPut("UPtr", 0x53544B43, data, 0)
+        NumPut("UInt", size, data, A_PtrSize)
+        NumPut("Ptr", body.Ptr, data, 2 * A_PtrSize)
+        accepted := 0
+        sent := DllCall("user32\SendMessageTimeoutW", "Ptr", this.link, "UInt", 0x4A, "Ptr", A_ScriptHwnd, "Ptr", data, "UInt", 0, "UInt", 1000, "UPtr*", &accepted, "Ptr")
+        if sent && accepted = 1
+            return true
+        if this.requests.Has(id)
+            this.requests.Delete(id)
+        if !DllCall("user32\IsWindow", "Ptr", this.link, "Int")
+            this.link := 0
+        this.logger.Write("warning", "direct capture link did not take a command")
+        return false
     }
 
-    ReceiveEvents(wParam, lParam, msg, hwnd) {
+    ReceiveMessage(wParam, lParam, msg, hwnd) {
         if NumGet(lParam, 0, "UPtr") != 0x53544B45
             return
         body := StrGet(NumGet(lParam, 2 * A_PtrSize, "Ptr"), NumGet(lParam, A_PtrSize, "UInt"), "UTF-8")
-        separator := InStr(body, "`n")
-        if !separator || SubStr(body, 1, separator - 1) !== this.token
+        parts := StrSplit(body, "`n", , 3)
+        if parts.Length != 3 || parts[1] !== this.token
             return
-        this.pushed.Push(SubStr(body, separator + 1))
-        this.pushing := true
-        ; The relay waits for this answer, so the work happens afterwards.
-        SetTimer(this.pushTimer, -1)
+        opened := !this.link
+        this.link := wParam
+        this.inbox.Push([parts[2], parts[3]])
+        ; Capture waits for this answer, so the work happens afterwards.
+        SetTimer(this.inboxTimer, -1)
+        if opened && IsObject(this.onLinked)
+            SetTimer(this.onLinked, -1)
         return 1
     }
 
-    HandlePushed(*) {
-        while this.pushed.Length
-            this.HandleEvents(TabProtocol.ParseResponse(this.pushed.RemoveAt(1)))
+    HandleInbox(*) {
+        while this.inbox.Length {
+            item := this.inbox.RemoveAt(1)
+            response := TabProtocol.ParseResponse(item[2])
+            if item[1] = "events" {
+                this.HandleEvents(response)
+                continue
+            }
+            id := item[1] + 0
+            if !this.requests.Has(id)
+                continue
+            callback := this.requests.Delete(id)["callback"]
+            try callback.Call(response)
+            catch Error as err
+                this.logger.Write("error", "IPC callback failed: " . err.Message)
+        }
     }
 
     ; Called by the supervisor once a second.
-    CheckRelay() {
-        if this.pushing && !ProcessExist(this.statusPid) {
-            this.pushing := false
-            this.logger.Write("warning", "service event relay stopped; polling instead")
+    CheckLink() {
+        if this.link && !DllCall("user32\IsWindow", "Ptr", this.link, "Int") {
+            this.link := 0
             SetTimer(this.pollEventsTimer, -1)
         }
+        expired := Array()
+        for id, request in this.requests
+            if A_TickCount - request["started"] >= 35000
+                expired.Push(id)
+        for id in expired
+            if this.requests.Has(id)
+                this.requests.Delete(id)["callback"].Call(TabProtocol.ErrorResponse("capture service timed out"))
     }
 
+    ; Delivery feedback must never hold up text delivery, so it only uses the link.
     DeliveryStatus(sessionId, phase) {
-        if !this.statusPid || !ProcessExist(this.statusPid) || !FileExist(this.statusPath)
-            return false
-        try {
-            queue := FileOpen(this.statusPath, "a", "UTF-8-RAW")
-            queue.Write(sessionId . "`t" . phase . "`n")
-            queue.Close()
-            DllCall("SetEvent", "Ptr", this.statusSignal)
-            return true
-        } catch Error as err {
-            this.logger.Write("warning", "unable to queue desktop feedback: " . err.Message)
-            return false
-        }
+        arguments := phase = "complete"
+            ? "delivery-complete --session-id " . sessionId
+            : "delivery-progress --session-id " . sessionId . " --phase " . phase
+        return this.SendLinked(arguments)
     }
 
     PollJobs(*) {
@@ -210,7 +227,7 @@ class IpcClient {
     }
 
     PollEvents(*) {
-        if !this.ready || this.pollInFlight || this.pushing
+        if !this.ready || this.pollInFlight || this.link
             return
         this.pollInFlight := true
         arguments := "poll-events --after-seq " . this.latestSeq
@@ -239,7 +256,7 @@ class IpcClient {
 
     HandleEvents(response) {
         for event in response["events"] {
-            ; The relay and a last poll can both bring the same event.
+            ; The link and a last poll can both bring the same event.
             if event["seq"] <= this.latestSeq
                 continue
             this.latestSeq := event["seq"]

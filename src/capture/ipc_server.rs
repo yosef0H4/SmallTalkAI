@@ -70,6 +70,7 @@ fn handle_client(
     expected_token: &str,
     control_tx: &Sender<ControlRequest>,
 ) -> Result<()> {
+    stream.set_nodelay(true)?;
     stream.set_read_timeout(Some(Duration::from_secs(5)))?;
     stream.set_write_timeout(Some(Duration::from_secs(5)))?;
     let mut reader = BufReader::new(stream.try_clone()?);
@@ -158,8 +159,10 @@ fn read_json_line<T: serde::de::DeserializeOwned>(reader: &mut impl BufRead) -> 
     serde_json::from_slice(&line).context("parsing IPC JSON")
 }
 fn write_json_line<T: serde::Serialize>(writer: &mut impl Write, message: &T) -> Result<()> {
-    serde_json::to_writer(&mut *writer, message)?;
-    writer.write_all(b"\n")?;
+    // One write, so the line leaves in one packet instead of waiting for acknowledgements.
+    let mut line = serde_json::to_vec(message)?;
+    line.push(b'\n');
+    writer.write_all(&line)?;
     writer.flush()?;
     Ok(())
 }

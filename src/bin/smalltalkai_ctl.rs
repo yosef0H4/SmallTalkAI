@@ -1,9 +1,10 @@
 use anyhow::{Context, Result};
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{Parser, Subcommand};
 use smalltalkai::capture::state::ServiceState;
 use smalltalkai::common::line_codec::{escape_field, unescape_field};
+use smalltalkai::common::service_command::{render_response, ServiceCommand};
 use smalltalkai::common::shell_protocol::{
-    ClientMessage, NoticeLevel, ServerMessage, ShellCommand, ShellResponse, SHELL_PROTOCOL_VERSION,
+    ClientMessage, ServerMessage, ShellCommand, ShellResponse, SHELL_PROTOCOL_VERSION,
 };
 use smalltalkai::config::{
     replace_file_atomic, unique_atomic_temp_path, AppConfig, CapsLockBehavior, InferenceDevice,
@@ -40,83 +41,12 @@ enum CommandKind {
     },
     /// Serve persistent file transcription requests over newline-delimited JSON.
     MediaServe,
-    /// Keep desktop delivery feedback off the shell's process-launch path.
-    #[command(hide = true)]
-    StatusRelay {
-        #[arg(long)]
-        input: PathBuf,
-        #[arg(long)]
-        parent_pid: u32,
-        /// Named event the shell sets after it wrote or deleted the input.
-        #[arg(long)]
-        signal: String,
-        /// Shell window that receives service events as WM_COPYDATA.
-        #[arg(long)]
-        window: isize,
-    },
-    Ping,
-    StartRecording {
-        #[arg(long)]
-        session_id: u64,
-        #[arg(long)]
-        target_window: Option<i64>,
-    },
-    StopRecording {
-        #[arg(long)]
-        session_id: u64,
-    },
-    BeginDelivery {
-        #[arg(long)]
-        session_id: u64,
-    },
-    DeliveryProgress {
-        #[arg(long)]
-        session_id: u64,
-        #[arg(long, value_enum)]
-        phase: smalltalkai::common::shell_protocol::DeliveryPhase,
-    },
-    DeliveryComplete {
-        #[arg(long)]
-        session_id: u64,
-    },
+    #[command(flatten)]
+    Service(ServiceCommand),
     RememberDelivery {
         #[arg(long)]
         session_id: u64,
     },
-    LastDelivery,
-    ShowShortcuts,
-    RefreshShortcuts,
-    Cancel,
-    PollEvents {
-        #[arg(long, default_value_t = 0)]
-        after_seq: u64,
-        #[arg(long, default_value_t = 0)]
-        wait_ms: u64,
-    },
-    ReloadConfig,
-    UnloadModel,
-    TestModel {
-        #[arg(long)]
-        filename: Option<String>,
-        #[arg(long, value_enum, default_value = "english")]
-        language: smalltalkai::config::SpeechLanguage,
-    },
-    DownloadModel {
-        #[arg(long)]
-        filename: String,
-    },
-    ListInputs,
-    ListModels,
-    RefreshModels,
-    ListCleanupHistory,
-    ClearCleanupHistory,
-    Notice {
-        #[arg(long)]
-        level: NoticeArg,
-        #[arg(long)]
-        text: String,
-    },
-    Shutdown,
     KeyboardLanguage,
     ReaderAction {
         action: String,
@@ -130,31 +60,12 @@ enum CommandKind {
     },
     ConfigReset,
 }
-#[derive(Debug, Clone, ValueEnum)]
-enum NoticeArg {
-    Info,
-    Warning,
-    Error,
-}
-
 fn main() {
     #[cfg(windows)]
     reader_core::local_ipc::prevent_stdio_handle_inheritance();
     let args = Args::parse();
     let output_path = args.output.clone();
     let result = match args.command {
-        CommandKind::StatusRelay {
-            ref input,
-            parent_pid,
-            ref signal,
-            window,
-        } => {
-            if let Err(error) = status_relay(input, parent_pid, signal, window, &args) {
-                eprintln!("desktop status relay: {error:#}");
-                std::process::exit(1);
-            }
-            return;
-        }
         CommandKind::Administration(command) => {
             if let Err(error) = smalltalkai::admin::dispatch(command) {
                 eprintln!("smalltalkai-ctl: {error:#}");
@@ -297,15 +208,7 @@ fn run(args: Args) -> Result<ShellResponse> {
             return Ok(ShellResponse::ok(language));
         }
         CommandKind::ReaderAction { action, since_ms } => {
-            if action == "repeat_if_newer" {
-                let repeated = smalltalkai::reader::repeat_if_newer(*since_ms)?;
-                return Ok(ShellResponse::ok(if repeated {
-                    "reader_repeated"
-                } else {
-                    "dictation"
-                }));
-            }
-            return smalltalkai::reader::action(action, "").map(ShellResponse::ok);
+            return smalltalkai::reader::shell_action(action, *since_ms);
         }
         CommandKind::ConfigShow => return config_show(),
         CommandKind::ConfigSave { input } => return config_save(input),
@@ -338,7 +241,8 @@ fn run(args: Args) -> Result<ShellResponse> {
                 ShellCommand::RememberDelivery { session_id, text },
             )
         }
-        command => request_once(&mut stream, &mut reader, translate(command)),
+        CommandKind::Service(command) => request_once(&mut stream, &mut reader, command.into()),
+        _ => unreachable!("local commands are handled before IPC"),
     }
 }
 
@@ -356,6 +260,7 @@ fn connect(state_file: &Path, token: Option<String>) -> Result<(TcpStream, BufRe
     );
     let mut stream = TcpStream::connect(state.loopback_address()?)
         .with_context(|| format!("connecting to capture service at {}", state.address))?;
+    stream.set_nodelay(true)?;
     stream.set_read_timeout(Some(Duration::from_secs(30)))?;
     stream.set_write_timeout(Some(Duration::from_secs(5)))?;
     write_json_line(
@@ -398,207 +303,6 @@ fn request_once(
         other => anyhow::bail!("unexpected command response: {other:?}"),
     }
 }
-fn translate(command: CommandKind) -> ShellCommand {
-    match command {
-        CommandKind::Ping => ShellCommand::Ping,
-        CommandKind::StartRecording {
-            session_id,
-            target_window,
-        } => ShellCommand::StartRecording {
-            session_id,
-            target_window,
-            preview_language: None,
-        },
-        CommandKind::StopRecording { session_id } => ShellCommand::StopRecording { session_id },
-        CommandKind::DeliveryComplete { session_id } => {
-            ShellCommand::DeliveryComplete { session_id }
-        }
-        CommandKind::BeginDelivery { session_id } => ShellCommand::BeginDelivery { session_id },
-        CommandKind::DeliveryProgress { session_id, phase } => {
-            ShellCommand::DeliveryProgress { session_id, phase }
-        }
-        CommandKind::LastDelivery => ShellCommand::LastDelivery,
-        CommandKind::ShowShortcuts => ShellCommand::ShowShortcuts,
-        CommandKind::RefreshShortcuts => ShellCommand::RefreshShortcuts,
-        CommandKind::RememberDelivery { .. } => unreachable!("stdin command handled separately"),
-        CommandKind::Cancel => ShellCommand::Cancel,
-        CommandKind::PollEvents { after_seq, wait_ms } => {
-            ShellCommand::PollEvents { after_seq, wait_ms }
-        }
-        CommandKind::ReloadConfig => ShellCommand::ReloadConfig,
-        CommandKind::UnloadModel => ShellCommand::UnloadModel,
-        CommandKind::TestModel { language, filename } => {
-            ShellCommand::TestModel { language, filename }
-        }
-        CommandKind::DownloadModel { filename } => ShellCommand::DownloadModel { filename },
-        CommandKind::ListInputs => ShellCommand::ListInputs,
-        CommandKind::ListModels => ShellCommand::ListModels,
-        CommandKind::RefreshModels => ShellCommand::RefreshModels,
-        CommandKind::ListCleanupHistory => ShellCommand::ListCleanupHistory,
-        CommandKind::ClearCleanupHistory => ShellCommand::ClearCleanupHistory,
-        CommandKind::Notice { level, text } => ShellCommand::ShowNotice {
-            level: match level {
-                NoticeArg::Info => NoticeLevel::Info,
-                NoticeArg::Warning => NoticeLevel::Warning,
-                NoticeArg::Error => NoticeLevel::Error,
-            },
-            text,
-        },
-        CommandKind::Shutdown => ShellCommand::Shutdown,
-        CommandKind::Administration(_)
-        | CommandKind::KeyboardLanguage
-        | CommandKind::Media { .. }
-        | CommandKind::MediaServe
-        | CommandKind::StatusRelay { .. }
-        | CommandKind::ReaderAction { .. }
-        | CommandKind::ConfigShow
-        | CommandKind::ConfigSave { .. }
-        | CommandKind::ConfigReset => {
-            unreachable!("local config commands are handled before IPC")
-        }
-    }
-}
-#[cfg(any(windows, test))]
-fn relay_command(line: &str) -> Result<CommandKind> {
-    let (session, phase) = line
-        .trim_end()
-        .split_once('\t')
-        .context("invalid status record")?;
-    let session_id = session.parse::<u64>().context("invalid status session")?;
-    if phase == "complete" {
-        return Ok(CommandKind::DeliveryComplete { session_id });
-    }
-    let phase =
-        <smalltalkai::common::shell_protocol::DeliveryPhase as ValueEnum>::from_str(phase, false)
-            .map_err(anyhow::Error::msg)?;
-    Ok(CommandKind::DeliveryProgress { session_id, phase })
-}
-
-#[cfg(windows)]
-fn status_relay(
-    input: &Path,
-    parent_pid: u32,
-    signal: &str,
-    window: isize,
-    args: &Args,
-) -> Result<()> {
-    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-    use windows_sys::Win32::System::Threading::{
-        OpenEventW, OpenProcess, WaitForMultipleObjects, INFINITE,
-    };
-    const SYNCHRONIZE: u32 = 0x0010_0000;
-    // Keep an exact process handle, rather than trusting a reusable parent PID.
-    let parent = unsafe { OpenProcess(SYNCHRONIZE, 0, parent_pid) };
-    anyhow::ensure!(!parent.is_null(), "desktop parent is unavailable");
-    let parent = unsafe { OwnedHandle::from_raw_handle(parent) };
-    let name: Vec<u16> = signal.encode_utf16().chain([0]).collect();
-    let signal = unsafe { OpenEventW(SYNCHRONIZE, 0, name.as_ptr()) };
-    anyhow::ensure!(!signal.is_null(), "desktop status signal is unavailable");
-    let signal = unsafe { OwnedHandle::from_raw_handle(signal) };
-    let state_file = args
-        .state_file
-        .clone()
-        .context("--state-file is required")?;
-    let token = args.token.clone().context("--token is required")?;
-    // Ends with this process.
-    std::thread::spawn(move || push_events(&state_file, &token, window));
-
-    let mut reader = BufReader::new(fs::File::open(input)?);
-    let mut pending = String::new();
-    loop {
-        while reader.read_line(&mut pending)? > 0 {
-            anyhow::ensure!(pending.len() <= 256, "status record too large");
-            if !pending.ends_with('\n') {
-                continue;
-            }
-            let command = relay_command(&pending)?;
-            // A failed/stale status must not prevent a later completion. The
-            // capture service still authenticates and validates every session.
-            let _ = run(Args {
-                state_file: args.state_file.clone(),
-                token: args.token.clone(),
-                output: None,
-                command,
-            });
-            pending.clear();
-        }
-        if !input.exists() {
-            return Ok(());
-        }
-        let handles = [parent.as_raw_handle(), signal.as_raw_handle()];
-        if unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, INFINITE) } != 1 {
-            return Ok(());
-        }
-    }
-}
-
-/// Hands every service event to the shell the moment it happens. Capture holds the
-/// request while nothing does, so neither process works while the app is idle.
-#[cfg(windows)]
-fn push_events(state_file: &Path, token: &str, window: isize) {
-    let mut after_seq = 0;
-    loop {
-        // Capture may still be starting, or restarting.
-        let Ok((mut stream, mut reader)) = connect(state_file, Some(token.to_owned())) else {
-            std::thread::sleep(Duration::from_millis(100));
-            continue;
-        };
-        // The first answer comes at once and tells the shell that it need not poll.
-        let mut wait_ms = 0;
-        while let Ok(response) = request_once(
-            &mut stream,
-            &mut reader,
-            ShellCommand::PollEvents { after_seq, wait_ms },
-        ) {
-            let latest = response.events.iter().map(|event| event.seq).max();
-            if latest.is_some() || wait_ms == 0 {
-                let body = format!("{token}\n{}", render_response(response));
-                while !copy_to_window(window, body.as_bytes()) {
-                    std::thread::sleep(Duration::from_millis(20));
-                }
-            }
-            after_seq = latest.unwrap_or(after_seq);
-            wait_ms = 25_000;
-        }
-    }
-}
-
-/// Whether the shell accepted the message. It refuses while it cannot be interrupted.
-#[cfg(windows)]
-fn copy_to_window(window: isize, body: &[u8]) -> bool {
-    use windows_sys::Win32::System::DataExchange::COPYDATASTRUCT;
-    use windows_sys::Win32::UI::WindowsAndMessaging::{
-        SendMessageTimeoutW, SMTO_NORMAL, WM_COPYDATA,
-    };
-    let data = COPYDATASTRUCT {
-        dwData: SERVICE_EVENTS,
-        cbData: body.len() as u32,
-        lpData: body.as_ptr() as *mut _,
-    };
-    let mut accepted = 0;
-    let sent = unsafe {
-        SendMessageTimeoutW(
-            window as _,
-            WM_COPYDATA,
-            0,
-            &data as *const _ as isize,
-            SMTO_NORMAL,
-            2_000,
-            &mut accepted,
-        )
-    };
-    sent != 0 && accepted == 1
-}
-
-/// Marks our WM_COPYDATA messages; also in ahk/lib/IpcClient.ahk.
-#[cfg(windows)]
-const SERVICE_EVENTS: usize = 0x5354_4B45;
-
-#[cfg(not(windows))]
-fn status_relay(_: &Path, _: u32, _: &str, _: isize, _: &Args) -> Result<()> {
-    anyhow::bail!("the file status transport is Windows-only")
-}
-
 fn config_show() -> Result<ShellResponse> {
     let config = AppConfig::load()?;
     let reader = smalltalkai::reader::load().unwrap_or_else(|_| smalltalkai::reader::defaults());
@@ -1122,56 +826,6 @@ fn parse_ui_theme(value: &str) -> Result<UiTheme> {
     }
 }
 
-fn render_response(response: ShellResponse) -> String {
-    let mut output = String::new();
-    output.push_str(if response.ok {
-        "status\tok\n"
-    } else {
-        "status\terror\n"
-    });
-    output.push_str("message\t");
-    output.push_str(&escape_field(&response.message));
-    output.push('\n');
-    for (key, value) in response.values {
-        output.push_str("value\t");
-        output.push_str(&escape_field(&key));
-        output.push('\t');
-        output.push_str(&escape_field(&value));
-        output.push('\n');
-    }
-    for event in response.events {
-        output.push_str("event\t");
-        output.push_str(&event.seq.to_string());
-        output.push('\t');
-        output.push_str(&escape_field(&event.kind));
-        output.push('\t');
-        output.push_str(
-            &event
-                .session_id
-                .map(|id| id.to_string())
-                .unwrap_or_default(),
-        );
-        output.push('\t');
-        output.push_str(match event.level {
-            NoticeLevel::Info => "info",
-            NoticeLevel::Warning => "warning",
-            NoticeLevel::Error => "error",
-        });
-        output.push('\t');
-        output.push_str(&escape_field(&event.text));
-        output.push('\n');
-        for (key, value) in event.values {
-            output.push_str("event_value\t");
-            output.push_str(&event.seq.to_string());
-            output.push('\t');
-            output.push_str(&escape_field(&key));
-            output.push('\t');
-            output.push_str(&escape_field(&value));
-            output.push('\n');
-        }
-    }
-    output
-}
 fn read_json_line<T: serde::de::DeserializeOwned>(reader: &mut impl BufRead) -> Result<T> {
     let mut line = String::new();
     anyhow::ensure!(
@@ -1182,8 +836,10 @@ fn read_json_line<T: serde::de::DeserializeOwned>(reader: &mut impl BufRead) -> 
     Ok(serde_json::from_str(line.trim_end())?)
 }
 fn write_json_line<T: serde::Serialize>(writer: &mut impl Write, message: &T) -> Result<()> {
-    serde_json::to_writer(&mut *writer, message)?;
-    writer.write_all(b"\n")?;
+    // One write, so the line leaves in one packet instead of waiting for acknowledgements.
+    let mut line = serde_json::to_vec(message)?;
+    line.push(b'\n');
+    writer.write_all(&line)?;
     writer.flush()?;
     Ok(())
 }
@@ -1201,26 +857,6 @@ fn write_atomic(path: &Path, body: &str) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn status_relay_accepts_only_delivery_feedback() {
-        assert!(matches!(
-            relay_command("42\tpreparing-clipboard\n").unwrap(),
-            CommandKind::DeliveryProgress { session_id: 42, .. }
-        ));
-        assert!(matches!(
-            relay_command("42\tcomplete\n").unwrap(),
-            CommandKind::DeliveryComplete { session_id: 42 }
-        ));
-        for invalid in [
-            "42\tshutdown\n",
-            "42\tpasting\textra\n",
-            "-1\tpasting\n",
-            "42\n",
-        ] {
-            assert!(relay_command(invalid).is_err());
-        }
-    }
-
     use super::*;
 
     #[test]

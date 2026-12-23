@@ -8,6 +8,9 @@ use std::sync::{
 
 pub const OUTPUT_SAMPLE_RATE: u32 = 16_000;
 pub const OUTPUT_FRAME_SAMPLES: usize = 320; // 20 ms
+/// Sound from just before the shortcut that belongs to the recording, so a first word
+/// spoken along with the key press is complete.
+pub const LEAD_IN_MS: usize = 200;
 
 #[derive(Debug, Clone)]
 pub enum AudioEvent {
@@ -563,7 +566,7 @@ mod platform {
         context: InputStreamContext,
     ) -> Result<Stream>
     where
-        T: cpal::SizedSample + Copy,
+        T: cpal::SizedSample + Copy + Send + 'static,
         f32: FromSample<T>,
     {
         let InputStreamContext {
@@ -575,6 +578,10 @@ mod platform {
             generation,
         } = context;
         let mut converted = Vec::new();
+        // The newest input while nothing records. It never leaves this callback otherwise.
+        let lead_in_len =
+            config.sample_rate as usize * config.channels as usize * LEAD_IN_MS / 1000;
+        let mut lead_in = std::collections::VecDeque::<T>::with_capacity(lead_in_len);
         let mut was_recording = false;
         let mut display_level = 0.0;
         let mut level_monitor = InputLevelMonitor::default();
@@ -589,6 +596,10 @@ mod platform {
                     .unwrap_or(true);
                 if !is_recording {
                     was_recording = false;
+                    let newest = &data[data.len().saturating_sub(lead_in_len)..];
+                    let excess = (lead_in.len() + newest.len()).saturating_sub(lead_in_len);
+                    lead_in.drain(..excess);
+                    lead_in.extend(newest);
                     return;
                 }
                 let mut assembler = assembler.lock().unwrap();
@@ -599,6 +610,7 @@ mod platform {
                     was_recording = true;
                 }
                 converted.clear();
+                converted.extend(lead_in.drain(..).map(f32::from_sample));
                 converted.extend(data.iter().copied().map(f32::from_sample));
                 for frame in assembler.push(&converted) {
                     let reading = smooth_recording_level(frame.input_rms, display_level);

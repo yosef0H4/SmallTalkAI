@@ -1,6 +1,6 @@
 use anyhow::{Context, Result};
 use clap::Parser;
-use crossbeam_channel::{bounded, select, tick, unbounded, Receiver, Sender};
+use crossbeam_channel::{bounded, select, unbounded, Receiver, Sender};
 use reader_core::processing::ProcessingMode;
 use smalltalkai::capture::audio::{self, AudioEvent};
 use smalltalkai::capture::inference_supervisor::{
@@ -15,6 +15,7 @@ use smalltalkai::capture::watchdog::{Phase as WatchdogPhase, StuckError, Watchdo
 use smalltalkai::cleanup::{self, CleanupHistoryEntry};
 use smalltalkai::common::shell_protocol::{NoticeLevel, ServiceEvent, ShellCommand, ShellResponse};
 use smalltalkai::config::{AppConfig, CleanupConfig, ModelSelectionMode};
+use smalltalkai::infer::chunks::speech_has_ended;
 use smalltalkai::infer::chunks::transcribe_pcm_chunks;
 use smalltalkai::localization::tr;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -26,8 +27,12 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
-const MIN_RECORDING_SAMPLES: usize = 1_600; // 100 ms at 16 kHz.
-                                            // Bound pending audio when no chunk can be retired, including one-shot recording.
+/// 100 ms at 16 kHz, besides the lead-in.
+const MIN_RECORDING_SAMPLES: usize = 1_600 + audio::LEAD_IN_MS * 16;
+/// Up to this finish delay it only protects the last syllable, so it ends once the speaker
+/// has. A longer one was chosen to keep listening and always runs in full.
+const SYLLABLE_GRACE_MS: u64 = 500;
+// Bound pending audio when no chunk can be retired, including one-shot recording.
 const MAX_PENDING_SAMPLES: usize = audio::OUTPUT_SAMPLE_RATE as usize * 30 * 60;
 const EVENT_HISTORY_LIMIT: usize = 512;
 const DEVICE_RETRY_DELAYS: [Duration; 5] = [
@@ -56,6 +61,10 @@ struct Args {
     state_file: Option<PathBuf>,
     #[arg(long)]
     config: Option<PathBuf>,
+    /// Window of the desktop shell, for commands and events without helper processes.
+    #[cfg(windows)]
+    #[arg(long)]
+    shell_window: Option<isize>,
 }
 
 #[derive(Debug)]
@@ -72,6 +81,8 @@ struct Recording {
     stop_deadline: Option<Instant>,
     stop_ready: bool,
     countdown_shown: Option<u64>,
+    /// Stop as soon as the speaker has finished instead of at the deadline.
+    stop_when_quiet: bool,
     pending_limit_reached: bool,
 }
 
@@ -94,6 +105,9 @@ impl Recording {
             return;
         }
         self.append_samples(frame);
+        if self.stop_when_quiet && !self.stop_ready && speech_has_ended(&self.samples) {
+            self.stop_deadline = Some(Instant::now());
+        }
         if self.preview || self.remote_stt || self.processing_mode != ProcessingMode::Chunked {
             return;
         }
@@ -150,7 +164,8 @@ impl Recording {
         if self.stop_deadline.is_some() {
             return true;
         }
-        if milliseconds == 0 {
+        self.stop_when_quiet = milliseconds <= SYLLABLE_GRACE_MS;
+        if milliseconds == 0 || self.stop_when_quiet && speech_has_ended(&self.samples) {
             return false;
         }
         self.stop_deadline = Some(now + Duration::from_millis(milliseconds));
@@ -210,6 +225,9 @@ fn advance_stop_grace(
         }
         recording.stop_ready = true;
         return GraceTick::Finish(recording.session_id);
+    }
+    if recording.stop_when_quiet {
+        return GraceTick::None;
     }
     let milliseconds = countdown_millis(deadline.duration_since(now));
     if recording.countdown_shown != Some(milliseconds) {
@@ -573,15 +591,30 @@ fn main() -> Result<()> {
     } else {
         None
     };
+    #[cfg(windows)]
+    let shell_link = args
+        .shell_window
+        .map(|window| (window, token.clone(), control_tx.clone()));
     let server = ipc_server::spawn(token, control_tx)?;
     ServiceState::new(server.address.clone()).save_atomic(&state_file)?;
+    #[cfg(windows)]
+    if let Some((window, token, control)) = shell_link {
+        let notices = overlay.clone();
+        let _ = smalltalkai::reader::WARN.set(Box::new(move |text| {
+            notices.notify_warning(text, Duration::from_secs(6));
+        }));
+        // The shell launches smalltalkai-ctl instead while there is no link.
+        if let Err(error) = smalltalkai::capture::shell_link::spawn(window, token, control) {
+            tracing::warn!(%error, "direct shell link unavailable");
+        }
+    }
     tracing::info!(address = %server.address, state_file = %state_file.display(), "capture service ready");
 
     let (background_tx, background_rx) = unbounded::<BackgroundResult>();
     let mut events = EventBuffer::default();
     let mut downloads = DownloadJobs::default();
     events.push(ServiceEvent::simple("service_ready"));
-    let timer = tick(Duration::from_millis(250));
+    let mut next_tick = Instant::now();
     let mut active: Option<Recording> = None;
     let mut transcribing = HashSet::<u64>::new();
     let mut warming = HashSet::<u64>::new();
@@ -607,6 +640,21 @@ fn main() -> Result<()> {
                 crossbeam_channel::after(deadline.saturating_duration_since(Instant::now()))
             })
             .unwrap_or_else(crossbeam_channel::never);
+        // Housekeeping runs only while there is something to look after. An idle service
+        // sleeps until a command, an event, or a microphone change arrives.
+        let busy = active.is_some()
+            || device_recovery.is_some()
+            || !transcribing.is_empty()
+            || !warming.is_empty()
+            || !cleaning.is_empty()
+            || pending_model_tests > 0
+            || nonzero_pid(&worker_pid).is_some();
+        let timer = if busy {
+            crossbeam_channel::at(next_tick)
+        } else {
+            preferred_detected_notice_sent = false;
+            crossbeam_channel::never()
+        };
         select! {
             recv(stop_due) -> _ => {
                 if let GraceTick::Finish(session_id) = advance_stop_grace(&mut active, &frame_rx, Instant::now()) {
@@ -729,6 +777,7 @@ fn main() -> Result<()> {
                 }
             },
             recv(timer) -> _ => {
+                next_tick = Instant::now() + Duration::from_millis(250);
                 show_watchdog_countdown(&watchdog, &overlay, &mut events, &mut watchdog_countdown);
                 if active.as_ref().is_some_and(|recording| {
                     recording.preview && recording.started.elapsed() >= Duration::from_secs(45)
@@ -1166,6 +1215,7 @@ fn handle_control(command: ShellCommand, context: ControlContext<'_>) -> ShellRe
                 stop_deadline: None,
                 stop_ready: false,
                 countdown_shown: None,
+                stop_when_quiet: false,
                 pending_limit_reached: false,
             });
             if preview {
@@ -1514,7 +1564,9 @@ fn handle_control(command: ShellCommand, context: ControlContext<'_>) -> ShellRe
                 let was_scheduled = recording.stop_deadline.is_some();
                 let milliseconds = config.audio.stop_grace_ms;
                 if recording.schedule_stop(Instant::now(), milliseconds) {
-                    if !was_scheduled {
+                    if recording.stop_when_quiet {
+                        overlay.set_primary(OverlayPrimary::Transcribing);
+                    } else if !was_scheduled {
                         overlay.notify_info(
                             smalltalkai::localization::format(
                                 "notice.recordingCountdownMs",
@@ -2931,6 +2983,7 @@ mod tests {
             stop_deadline: None,
             stop_ready: false,
             countdown_shown: None,
+            stop_when_quiet: false,
             pending_limit_reached: false,
         }
     }

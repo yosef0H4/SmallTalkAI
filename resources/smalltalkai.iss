@@ -36,6 +36,17 @@ Name: "{autodesktop}\SmallTalkAI"; Filename: "{app}\SmallTalkAI.exe"; WorkingDir
 Name: "{userstartup}\SmallTalkAI"; Filename: "{app}\SmallTalkAI.exe"; Parameters: "--background"; WorkingDir: "{app}"; IconFilename: "{app}\runtime\icons\smalltalkai.ico"; Tasks: startup; BeforeInstall: SaveStartupPreference
 
 [Run]
+; Windows checks a program it has never seen the first time it starts, which can
+; take half a minute. Starting each one here keeps that wait out of the first
+; dictation or reading after an update.
+Filename: "{app}\runtime\smalltalkai-capture.exe"; Parameters: "--help"; WorkingDir: "{app}\runtime"; Flags: runhidden nowait
+Filename: "{app}\runtime\smalltalkai-ctl.exe"; Parameters: "--help"; WorkingDir: "{app}\runtime"; Flags: runhidden nowait
+Filename: "{app}\runtime\smalltalkai-settings.exe"; Parameters: "--help"; WorkingDir: "{app}\runtime"; Flags: runhidden nowait
+Filename: "{app}\runtime\smalltalkai-infer.exe"; Parameters: "--help"; WorkingDir: "{app}\runtime"; Flags: runhidden nowait
+Filename: "{app}\runtime\smalltalkai-reader.exe"; Parameters: "--help"; WorkingDir: "{app}\runtime"; Flags: runhidden nowait
+Filename: "{app}\runtime\smalltalkai-readerctl.exe"; Parameters: "--help"; WorkingDir: "{app}\runtime"; Flags: runhidden nowait
+Filename: "{app}\runtime\smalltalkai-tts.exe"; Parameters: "--help"; WorkingDir: "{app}\runtime"; Flags: runhidden nowait
+Filename: "{app}\runtime\smalltalkai-ocr.exe"; Parameters: "--help"; WorkingDir: "{app}\runtime"; Flags: runhidden nowait
 Filename: "{app}\SmallTalkAI.exe"; WorkingDir: "{app}"; Description: "Launch SmallTalkAI"; Flags: postinstall nowait skipifsilent
 
 [Code]

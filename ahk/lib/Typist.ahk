@@ -475,6 +475,8 @@ class Typist {
         formats[DllCall("user32\RegisterClipboardFormatW", "Str", "ExcludeClipboardContentFromMonitorProcessing", "UInt")] := this.AllocClipboardDword(0)
         formats[DllCall("user32\RegisterClipboardFormatW", "Str", "CanIncludeInClipboardHistory", "UInt")] := this.AllocClipboardDword(0)
         formats[DllCall("user32\RegisterClipboardFormatW", "Str", "CanUploadToCloudClipboard", "UInt")] := this.AllocClipboardDword(0)
+        ; Read aloud never reads our own paste, even when it may read private copies.
+        formats[DllCall("user32\RegisterClipboardFormatW", "Str", "SmallTalkAI Paste", "UInt")] := this.AllocClipboardDword(0)
         for format, handle in formats {
             if !format || !handle {
                 this.FreeClipboardBlocks(formats)

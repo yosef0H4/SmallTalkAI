@@ -127,6 +127,11 @@ fn main() -> Result<()> {
             )?,
         }
     }
+    // Windows takes the memory back at once, without the native teardown that can hold up the
+    // next worker.
+    #[cfg(windows)]
+    std::mem::forget(engine);
+    #[cfg(not(windows))]
     drop(engine);
     tracing::info!(
         pid = std::process::id(),
@@ -138,6 +143,11 @@ fn main() -> Result<()> {
         // kernel reclaims any remaining process-global native backend state
         // without depending on C++ static destructor ordering.
         libc::_exit(0);
+    }
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
+        TerminateProcess(GetCurrentProcess(), 0);
     }
     #[cfg(not(target_os = "linux"))]
     return Ok(());

@@ -97,7 +97,7 @@ Canonical messages live in `web/settings/src/lib/locales/`: `en.json`/`ar.json` 
 
 Local reading settings start with a mode. One-model mode edits one assignment; language modes show a language selector and one assignment editor. Each configured language has its own assignment; unassigned languages do not inherit another one. Each reading assignment owns its runtime, model, voice, device, cleanup and optional speed multiplier. Selecting another language or mode preserves the other assignments. A missing local assignment speed uses 1×.
 
-The default finish delay is 500 ms. Existing saved custom delays are preserved. The local reading tooltip shows the current prepared passage; system notification text remains subject to the notification privacy setting.
+The default finish delay is 250 ms. A delay of 500 ms or less ends early once you have clearly stopped speaking; a longer one always runs in full. Existing saved custom delays are preserved. The local reading tooltip shows the current prepared passage; system notification text remains subject to the notification privacy setting.
 
 ## Generate a server token over SSH
 

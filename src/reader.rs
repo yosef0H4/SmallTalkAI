@@ -128,6 +128,49 @@ pub fn preview_voice(
     Ok(())
 }
 
+/// Asks a running Reader directly. `None` leaves the command to `smalltalkai-readerctl`,
+/// which can also start the Reader.
+fn ask_running_reader(
+    args: &[&str],
+    input: Option<&[u8]>,
+    profile: &std::path::Path,
+) -> Result<Option<String>> {
+    use reader_core::local_client::{read_text, request, Request};
+    let action = match args {
+        ["ensure"] => {
+            let running = reader_core::local_ipc::connect(profile).is_ok();
+            return Ok(running.then(String::new));
+        }
+        ["read-text"] => {
+            let text = std::str::from_utf8(input.unwrap_or_default())?;
+            let reply = read_text(profile, "command", text, None)?;
+            return Ok(reply.map(|reply| reply.message));
+        }
+        #[cfg(windows)]
+        ["read-clipboard"] => {
+            let text = reader_core::local_client::clipboard_text()?;
+            let reply = read_text(profile, "clipboard", &text, None)?;
+            return Ok(reply.map(|reply| reply.message));
+        }
+        ["stop"] => {
+            let reply = request(profile, &Request::Action { action: "stop" })?;
+            return Ok(Some(reply.map_or("Stopped".into(), |reply| reply.message)));
+        }
+        ["listen-clipboard"] => "toggle-clipboard-listening",
+        ["next-sentence"] => "next",
+        ["previous-sentence"] => "previous",
+        ["replay-sentence"] => "replay",
+        ["unload-now"] => "unload",
+        ["server-start"] => "server_start",
+        ["server-stop"] => "server_stop",
+        [action @ ("read-selection" | "read-region" | "copy-region" | "read-along" | "pause"
+        | "resume" | "repeat")] => action,
+        _ => return Ok(None),
+    };
+    let reply = request(profile, &Request::Action { action })?;
+    Ok(reply.map(|reply| reply.message))
+}
+
 fn command_in_profile(
     args: &[&str],
     input: Option<&[u8]>,
@@ -135,6 +178,9 @@ fn command_in_profile(
     headless: bool,
 ) -> Result<String> {
     use std::io::Write;
+    if let Some(message) = ask_running_reader(args, input, profile)? {
+        return Ok(message);
+    }
     let executable = std::env::current_exe()?
         .parent()
         .context("Executable has no directory")?
@@ -822,6 +868,10 @@ pub fn pause_for_dictation() -> Result<()> {
     }
     Ok(())
 }
+/// How a process with its own overlay shows a missing model or language.
+pub static WARN: std::sync::OnceLock<Warn> = std::sync::OnceLock::new();
+pub type Warn = Box<dyn Fn(&str) + Send + Sync>;
+
 fn preflight(name: &str) -> Result<bool> {
     use reader_core::routing::{Feature, SelectionMode};
     let config = load()?;
@@ -911,6 +961,10 @@ fn preflight(name: &str) -> Result<bool> {
                 keyboard.as_deref(),
             );
             if std::env::var_os("SMALLTALKAI_NO_DESKTOP").is_some() {
+                anyhow::bail!("{message}");
+            }
+            if let Some(warn) = WARN.get() {
+                warn(&message);
                 anyhow::bail!("{message}");
             }
             let overlay = crate::capture::overlay::OverlayHandle::spawn()?;
@@ -1089,6 +1143,21 @@ pub fn repeat_if_newer(dictation_at_ms: u64) -> Result<bool> {
         return Ok(true);
     }
     Ok(false)
+}
+/// A reading shortcut. "repeat_if_newer" repeats the reading only if it is more recent
+/// than the last dictation, which the shell repeats itself.
+pub fn shell_action(
+    name: &str,
+    since_ms: u64,
+) -> Result<crate::common::shell_protocol::ShellResponse> {
+    let message = if name != "repeat_if_newer" {
+        action(name, "")?
+    } else if repeat_if_newer(since_ms)? {
+        "reader_repeated".into()
+    } else {
+        "dictation".into()
+    };
+    Ok(crate::common::shell_protocol::ShellResponse::ok(message))
 }
 #[cfg(test)]
 mod repeat_tests {

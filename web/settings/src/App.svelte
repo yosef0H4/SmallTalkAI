@@ -112,7 +112,7 @@
   onMount(() => {
     if (embedded) return;
     onAutomaticSelection(refreshAutomaticSelections);
-    const refreshTimer=setInterval(()=>{void refreshModules().catch(()=>{});},2000);
+    const refreshTimer=setInterval(()=>{if(!document.hidden)void refreshModules().catch(()=>{});},2000);
     void refreshModules().catch(()=>{});
     const controller = new AbortController();
     void run(async () => {

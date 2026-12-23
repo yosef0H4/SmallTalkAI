@@ -305,7 +305,13 @@ unsafe fn vulkan_devices() -> Result<Vec<VulkanAdapter>> {
             })
             .collect())
     })();
-    instance.destroy_instance(None);
+    if cfg!(windows) && result.is_ok() {
+        // Kept until the process ends: the engine opens the driver right after this, and
+        // Windows would otherwise unload it and start it again.
+        std::mem::forget(entry);
+    } else {
+        instance.destroy_instance(None);
+    }
     result
 }
 
@@ -320,11 +326,16 @@ pub(crate) struct VulkanAdapter {
     pub(crate) kind: c_int,
 }
 
-pub(crate) fn vulkan_adapters() -> Vec<VulkanAdapter> {
+/// The graphics cards Settings offers. Workers validate and select their actual device
+/// independently. Asking starts the graphics driver, so each process asks once.
+pub(crate) fn vulkan_adapters() -> &'static [VulkanAdapter] {
+    static ADAPTERS: std::sync::OnceLock<Vec<VulkanAdapter>> = std::sync::OnceLock::new();
+    ADAPTERS.get_or_init(find_vulkan_adapters)
+}
+
+fn find_vulkan_adapters() -> Vec<VulkanAdapter> {
     #[cfg(any(windows, target_os = "linux"))]
     {
-        // Only the first-run Settings flow uses this probe. Workers validate
-        // and select their actual device independently.
         let mut devices = unsafe { vulkan_devices() }.unwrap_or_default();
         devices.sort_by_key(|device| device.kind);
         let mut ids = std::collections::BTreeSet::new();

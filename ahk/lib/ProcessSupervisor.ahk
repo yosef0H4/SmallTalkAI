@@ -22,6 +22,8 @@ class ProcessSupervisor {
 
     AttachIpc(ipc) {
         this.ipc := ipc
+        ; Capture announces itself, which is sooner than the next probe.
+        ipc.onLinked := this.readyTimer
     }
 
     Start(*) {
@@ -35,7 +37,7 @@ class ProcessSupervisor {
             this.ipc.ResetServiceSession(this.token)
         if FileExist(this.stateFile)
             try FileDelete(this.stateFile)
-        command := SmallTalkAIQuote(this.captureExe) . " --token " . SmallTalkAIQuote(this.token) . " --state-file " . SmallTalkAIQuote(this.stateFile) . " --config " . SmallTalkAIQuote(this.configFile)
+        command := SmallTalkAIQuote(this.captureExe) . " --token " . SmallTalkAIQuote(this.token) . " --state-file " . SmallTalkAIQuote(this.stateFile) . " --config " . SmallTalkAIQuote(this.configFile) . " --shell-window " . (A_ScriptHwnd + 0)
         try Run(command, A_ScriptDir, "Hide", &pid)
         catch Error as err {
             this.pid := 0
@@ -60,7 +62,7 @@ class ProcessSupervisor {
 
     OnPing(response) {
         this.readyProbeInFlight := false
-        if !response["ok"]
+        if !response["ok"] || this.ipc.ready
             return
         this.ipc.ready := true
         SetTimer(this.ipc.pollEventsTimer, -1)
@@ -70,7 +72,7 @@ class ProcessSupervisor {
 
     Monitor(*) {
         if IsObject(this.ipc)
-            this.ipc.CheckRelay()
+            this.ipc.CheckLink()
         if !this.pid || ProcessExist(this.pid)
             return
         oldPid := this.pid

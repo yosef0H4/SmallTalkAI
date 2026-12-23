@@ -162,6 +162,9 @@ pub struct PlanRequest {
     config: AppConfig,
     /// Absent for an OCR route.
     text: Option<String>,
+    /// Only the voice worker to load now for text that comes later.
+    #[serde(default)]
+    warm_voice: bool,
     /// Language of the keyboard or picture, when the host knows it.
     language: Option<String>,
 }
@@ -267,6 +270,11 @@ pub fn plan(request: PlanRequest) -> Result<Plan> {
         sentence_gap_ms: config.playback.sentence_gap_ms,
         keep_warm_seconds: config.playback.keep_warm_seconds,
     };
+    if request.warm_voice {
+        let config = config.prewarm_config(Feature::Tts, request.language.as_deref())?;
+        plan.routes.push(speech_route(&config));
+        return Ok(plan);
+    }
     let Some(text) = request.text else {
         let config = config.routed(Feature::Ocr, request.language.as_deref())?;
         let mut route = Route {
@@ -386,6 +394,17 @@ mod tests {
             .args
             .windows(2)
             .any(|pair| pair == ["--remote-voice", "alloy"]));
+    }
+
+    #[test]
+    fn a_warm_voice_is_the_worker_that_then_reads() {
+        let mut request = remote("single_model");
+        let read = plan(remote("single_model")).unwrap();
+        request.text = None;
+        request.warm_voice = true;
+        let warm = plan(request).unwrap();
+        assert_eq!(warm.routes, read.routes);
+        assert!(warm.units.is_empty());
     }
 
     #[test]

@@ -316,6 +316,8 @@ pub struct PrivacySettings {
     pub hide_text_in_notifications: bool,
     #[serde(default)]
     pub log_content: bool,
+    /// Copies that a password manager or a private browser window marked as private.
+    pub read_private_copies: bool,
 }
 
 impl Default for PrivacySettings {
@@ -323,6 +325,7 @@ impl Default for PrivacySettings {
         Self {
             hide_text_in_notifications: true,
             log_content: false,
+            read_private_copies: false,
         }
     }
 }

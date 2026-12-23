@@ -1,14 +1,11 @@
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
 use reader_core::config::data_dir;
-use reader_core::text::MAX_TEXT_BYTES;
-use reader_core::wire::{read_json_frame, write_json_frame};
-use serde::{Deserialize, Serialize};
+use reader_core::local_client::{self, Reply, Request};
 use std::io::Read;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::Duration;
-use uuid::Uuid;
 
 #[derive(Parser)]
 #[command(
@@ -64,38 +61,6 @@ enum CommandKind {
     },
     InstallUserService,
 }
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(tag = "op", rename_all = "snake_case")]
-enum LocalRequest {
-    ReadStart {
-        id: String,
-        source: String,
-        processing_mode: Option<reader_core::processing::ProcessingMode>,
-    },
-    ReadChunk {
-        id: String,
-        text: String,
-    },
-    ReadFinish {
-        id: String,
-    },
-    ReadImage {
-        path: String,
-    },
-    Action {
-        action: String,
-    },
-    Status,
-    Shutdown,
-}
-#[derive(Debug, Serialize, Deserialize)]
-struct LocalReply {
-    ok: bool,
-    message: String,
-    #[serde(default)]
-    state: Option<serde_json::Value>,
-}
-
 fn readerd_path() -> Result<PathBuf> {
     let exe = std::env::current_exe()?;
     let dir = exe
@@ -160,37 +125,23 @@ fn ensure_daemon() -> Result<()> {
     let _ = child.wait();
     bail!("controller did not open its local IPC endpoint; see the daemon log")
 }
-fn send(request: &LocalRequest, start_daemon: bool) -> Result<LocalReply> {
-    if start_daemon {
-        ensure_daemon()?
+fn send(request: &Request, start_daemon: bool) -> Result<Reply> {
+    if let Some(reply) = local_client::request(&data_dir(), request)? {
+        return Ok(reply);
     }
-    let connection = reader_core::local_ipc::connect(&data_dir());
-    if let Err(error) = &connection {
-        use std::io::ErrorKind::{ConnectionRefused, NotFound};
-        if matches!(request, LocalRequest::Action { action } if action == "stop")
-            && matches!(error.kind(), ConnectionRefused | NotFound)
-        {
-            return Ok(LocalReply {
-                ok: true,
-                message: "Stopped".into(),
-                state: None,
-            });
-        }
+    if matches!(request, Request::Action { action: "stop" }) {
+        return Ok(Reply {
+            ok: true,
+            message: "Stopped".into(),
+            state: None,
+        });
     }
-    let mut stream = connection.context(match request {
-        LocalRequest::ReadStart { .. } if !start_daemon => {
-            "background playback needs a running SmallTalkAI Reader; use Read aloud in the app first, or omit --background for terminal playback"
-        }
-        _ => "connecting to the resident controller",
-    })?;
-    #[cfg(unix)]
-    stream.set_read_timeout(Some(Duration::from_secs(90)))?;
-    write_json_frame(&mut stream, request)?;
-    let response: LocalReply = read_json_frame(&mut stream)?;
-    if !response.ok {
-        bail!("{}", response.message);
-    }
-    Ok(response)
+    anyhow::ensure!(start_daemon, "the resident controller is not running");
+    ensure_daemon()?;
+    local_client::request(&data_dir(), request)?.context("connecting to the resident controller")
+}
+fn action(action: &str, start_daemon: bool) -> Result<()> {
+    show_reply(send(&Request::Action { action }, start_daemon)?)
 }
 fn read_text(
     source: &str,
@@ -198,37 +149,18 @@ fn read_text(
     start_daemon: bool,
     processing_mode: Option<reader_core::processing::ProcessingMode>,
 ) -> Result<()> {
-    if text.len() > MAX_TEXT_BYTES {
-        bail!("reading text is limited to 1 MiB")
+    if let Some(reply) = local_client::read_text(&data_dir(), source, text, processing_mode)? {
+        return show_reply(reply);
     }
-    let id = Uuid::new_v4().to_string();
-    send(
-        &LocalRequest::ReadStart {
-            id: id.clone(),
-            source: source.to_owned(),
-            processing_mode,
-        },
+    anyhow::ensure!(
         start_daemon,
-    )?;
-    // Keep control messages under 64 KiB and only split on UTF-8 boundaries.
-    let mut start = 0;
-    while start < text.len() {
-        let mut end = (start + 30 * 1024).min(text.len());
-        while !text.is_char_boundary(end) {
-            end -= 1
-        }
-        send(
-            &LocalRequest::ReadChunk {
-                id: id.clone(),
-                text: text[start..end].to_owned(),
-            },
-            false,
-        )?;
-        start = end;
-    }
-    let reply = send(&LocalRequest::ReadFinish { id }, false)?;
-    println!("{}", reply.message);
-    Ok(())
+        "background playback needs a running SmallTalkAI Reader; use Read aloud in the app first, or omit --background for terminal playback"
+    );
+    ensure_daemon()?;
+    show_reply(
+        local_client::read_text(&data_dir(), source, text, processing_mode)?
+            .context("connecting to the resident controller")?,
+    )
 }
 fn clipboard(primary: bool) -> Result<String> {
     #[cfg(target_os = "linux")]
@@ -270,23 +202,7 @@ fn clipboard(primary: bool) -> Result<String> {
     #[cfg(windows)]
     {
         let _ = primary;
-        let output = Command::new("powershell")
-            .args([
-                "-NoProfile",
-                "-STA",
-                "-Command",
-                "[Console]::Out.Write([Windows.Forms.Clipboard]::GetText())",
-            ])
-            .output()
-            .context("reading Windows clipboard")?;
-        if !output.status.success() {
-            bail!("could not read Windows clipboard")
-        };
-        let text = String::from_utf8(output.stdout).context("clipboard text is not UTF-8")?;
-        if text.trim().is_empty() {
-            bail!("clipboard is empty; copy text first")
-        };
-        Ok(text)
+        local_client::clipboard_text()
     }
     #[cfg(not(any(target_os = "linux", windows)))]
     {
@@ -358,7 +274,7 @@ fn restart_controller() -> Result<()> {
             return Ok(());
         }
     }
-    let _ = send(&LocalRequest::Shutdown, true)?;
+    let _ = send(&Request::Shutdown, true)?;
     std::thread::sleep(Duration::from_millis(400));
     ensure_daemon()
 }
@@ -372,41 +288,21 @@ fn main() -> Result<()> {
 fn dispatch(command: CommandKind, json: bool) -> Result<()> {
     match command {
         CommandKind::Ensure => ensure_daemon(),
-        CommandKind::ReadSelection => show_reply(send(
-            &LocalRequest::Action {
-                action: "read-selection".into(),
-            },
-            true,
-        )?),
+        CommandKind::ReadSelection => action("read-selection", true),
         CommandKind::ReadClipboard => read_text("clipboard", &clipboard(false)?, true, None),
-        CommandKind::ListenClipboard => show_reply(send(
-            &LocalRequest::Action {
-                action: "toggle-clipboard-listening".into(),
-            },
-            true,
-        )?),
+        CommandKind::ListenClipboard => action("toggle-clipboard-listening", true),
         CommandKind::ClipboardChanged => {
             let _ = send(
-                &LocalRequest::Action {
-                    action: "clipboard-changed".into(),
+                &Request::Action {
+                    action: "clipboard-changed",
                 },
                 false,
             )?;
             Ok(())
         }
         CommandKind::ReadRegion => read_region(),
-        CommandKind::ReadAlong => show_reply(send(
-            &LocalRequest::Action {
-                action: "read-along".into(),
-            },
-            true,
-        )?),
-        CommandKind::CopyRegion => show_reply(send(
-            &LocalRequest::Action {
-                action: "copy-region".into(),
-            },
-            true,
-        )?),
+        CommandKind::ReadAlong => action("read-along", true),
+        CommandKind::CopyRegion => action("copy-region", true),
         CommandKind::ReadText { .. } | CommandKind::ReadFile { .. } => read_input(command),
         CommandKind::Pause
         | CommandKind::Resume
@@ -419,7 +315,7 @@ fn dispatch(command: CommandKind, json: bool) -> Result<()> {
         | CommandKind::ServerStart
         | CommandKind::ServerStop => run_control(command),
         CommandKind::Status => show_status(json),
-        CommandKind::Shutdown => show_reply(send(&LocalRequest::Shutdown, false)?),
+        CommandKind::Shutdown => show_reply(send(&Request::Shutdown, false)?),
         CommandKind::Settings => open_settings(),
         CommandKind::ConfigureShortcuts
         | CommandKind::TestSpeech
@@ -429,12 +325,7 @@ fn dispatch(command: CommandKind, json: bool) -> Result<()> {
 }
 
 fn read_region() -> Result<()> {
-    show_reply(send(
-        &LocalRequest::Action {
-            action: "read-region".into(),
-        },
-        true,
-    )?)
+    action("read-region", true)
 }
 
 fn read_input(command: CommandKind) -> Result<()> {
@@ -473,21 +364,16 @@ fn run_control(command: CommandKind) -> Result<()> {
         CommandKind::ServerStop => "server_stop",
         _ => unreachable!("dispatch only sends controller actions here"),
     };
-    show_reply(send(
-        &LocalRequest::Action {
-            action: action.into(),
-        },
-        start_daemon,
-    )?)
+    self::action(action, start_daemon)
 }
 
-fn show_reply(reply: LocalReply) -> Result<()> {
+fn show_reply(reply: Reply) -> Result<()> {
     println!("{}", reply.message);
     Ok(())
 }
 
 fn show_status(json: bool) -> Result<()> {
-    let reply = send(&LocalRequest::Status, false)?;
+    let reply = send(&Request::Status, false)?;
     if json {
         println!(
             "{}",
@@ -538,8 +424,8 @@ fn run_utility(command: CommandKind) -> Result<()> {
         CommandKind::TestOcr { image } => {
             let path = image.context("provide --image with a screenshot crop")?;
             let reply = send(
-                &LocalRequest::ReadImage {
-                    path: path.to_string_lossy().into_owned(),
+                &Request::ReadImage {
+                    path: &path.to_string_lossy(),
                 },
                 true,
             )?;

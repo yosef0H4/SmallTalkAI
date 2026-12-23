@@ -1,0 +1,173 @@
+//! Commands the desktop shell sends as one line of arguments, either through
+//! `smalltalkai-ctl` or directly to the capture service.
+use crate::common::line_codec::escape_field;
+use crate::common::shell_protocol::{DeliveryPhase, NoticeLevel, ShellCommand, ShellResponse};
+use clap::{Subcommand, ValueEnum};
+
+#[derive(Debug, Subcommand)]
+pub enum ServiceCommand {
+    Ping,
+    StartRecording {
+        #[arg(long)]
+        session_id: u64,
+        #[arg(long)]
+        target_window: Option<i64>,
+    },
+    StopRecording {
+        #[arg(long)]
+        session_id: u64,
+    },
+    BeginDelivery {
+        #[arg(long)]
+        session_id: u64,
+    },
+    DeliveryProgress {
+        #[arg(long)]
+        session_id: u64,
+        #[arg(long, value_enum)]
+        phase: DeliveryPhase,
+    },
+    DeliveryComplete {
+        #[arg(long)]
+        session_id: u64,
+    },
+    LastDelivery,
+    ShowShortcuts,
+    RefreshShortcuts,
+    Cancel,
+    PollEvents {
+        #[arg(long, default_value_t = 0)]
+        after_seq: u64,
+        #[arg(long, default_value_t = 0)]
+        wait_ms: u64,
+    },
+    ReloadConfig,
+    UnloadModel,
+    TestModel {
+        #[arg(long)]
+        filename: Option<String>,
+        #[arg(long, value_enum, default_value = "english")]
+        language: crate::config::SpeechLanguage,
+    },
+    DownloadModel {
+        #[arg(long)]
+        filename: String,
+    },
+    ListInputs,
+    ListModels,
+    RefreshModels,
+    ListCleanupHistory,
+    ClearCleanupHistory,
+    Notice {
+        #[arg(long)]
+        level: NoticeArg,
+        #[arg(long)]
+        text: String,
+    },
+    Shutdown,
+}
+
+#[derive(Debug, Clone, ValueEnum)]
+pub enum NoticeArg {
+    Info,
+    Warning,
+    Error,
+}
+
+impl From<ServiceCommand> for ShellCommand {
+    fn from(command: ServiceCommand) -> Self {
+        use ServiceCommand as C;
+        match command {
+            C::Ping => Self::Ping,
+            C::StartRecording {
+                session_id,
+                target_window,
+            } => Self::StartRecording {
+                session_id,
+                target_window,
+                preview_language: None,
+            },
+            C::StopRecording { session_id } => Self::StopRecording { session_id },
+            C::BeginDelivery { session_id } => Self::BeginDelivery { session_id },
+            C::DeliveryProgress { session_id, phase } => {
+                Self::DeliveryProgress { session_id, phase }
+            }
+            C::DeliveryComplete { session_id } => Self::DeliveryComplete { session_id },
+            C::LastDelivery => Self::LastDelivery,
+            C::ShowShortcuts => Self::ShowShortcuts,
+            C::RefreshShortcuts => Self::RefreshShortcuts,
+            C::Cancel => Self::Cancel,
+            C::PollEvents { after_seq, wait_ms } => Self::PollEvents { after_seq, wait_ms },
+            C::ReloadConfig => Self::ReloadConfig,
+            C::UnloadModel => Self::UnloadModel,
+            C::TestModel { language, filename } => Self::TestModel { language, filename },
+            C::DownloadModel { filename } => Self::DownloadModel { filename },
+            C::ListInputs => Self::ListInputs,
+            C::ListModels => Self::ListModels,
+            C::RefreshModels => Self::RefreshModels,
+            C::ListCleanupHistory => Self::ListCleanupHistory,
+            C::ClearCleanupHistory => Self::ClearCleanupHistory,
+            C::Notice { level, text } => Self::ShowNotice {
+                level: match level {
+                    NoticeArg::Info => NoticeLevel::Info,
+                    NoticeArg::Warning => NoticeLevel::Warning,
+                    NoticeArg::Error => NoticeLevel::Error,
+                },
+                text,
+            },
+            C::Shutdown => Self::Shutdown,
+        }
+    }
+}
+
+/// The tab-separated form AutoHotkey reads; see ahk/lib/TabProtocol.ahk.
+pub fn render_response(response: ShellResponse) -> String {
+    let mut output = String::new();
+    output.push_str(if response.ok {
+        "status\tok\n"
+    } else {
+        "status\terror\n"
+    });
+    output.push_str("message\t");
+    output.push_str(&escape_field(&response.message));
+    output.push('\n');
+    for (key, value) in response.values {
+        output.push_str("value\t");
+        output.push_str(&escape_field(&key));
+        output.push('\t');
+        output.push_str(&escape_field(&value));
+        output.push('\n');
+    }
+    for event in response.events {
+        output.push_str("event\t");
+        output.push_str(&event.seq.to_string());
+        output.push('\t');
+        output.push_str(&escape_field(&event.kind));
+        output.push('\t');
+        output.push_str(
+            &event
+                .session_id
+                .map(|id| id.to_string())
+                .unwrap_or_default(),
+        );
+        output.push('\t');
+        output.push_str(match event.level {
+            NoticeLevel::Info => "info",
+            NoticeLevel::Warning => "warning",
+            NoticeLevel::Error => "error",
+        });
+        output.push('\t');
+        output.push_str(&escape_field(&event.text));
+        output.push('\n');
+        for (key, value) in event.values {
+            output.push_str("event_value\t");
+            output.push_str(&event.seq.to_string());
+            output.push('\t');
+            output.push_str(&escape_field(&key));
+            output.push('\t');
+            output.push_str(&escape_field(&value));
+            output.push('\n');
+        }
+    }
+    output
+}

@@ -69,6 +69,8 @@ class ProcessSupervisor {
     }
 
     Monitor(*) {
+        if IsObject(this.ipc)
+            this.ipc.CheckRelay()
         if !this.pid || ProcessExist(this.pid)
             return
         oldPid := this.pid

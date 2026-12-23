@@ -92,6 +92,9 @@ pub enum ShellCommand {
     Cancel,
     PollEvents {
         after_seq: u64,
+        /// How long capture may hold the reply until something happens.
+        #[serde(default)]
+        wait_ms: u64,
     },
     ReloadConfig,
     UnloadModel,

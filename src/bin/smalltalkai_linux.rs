@@ -2221,7 +2221,7 @@ fn wait_for_transcript(session_id: u64, after: u64, timeout_s: f64) -> Result<Tr
         let remaining = deadline
             .saturating_duration_since(std::time::Instant::now())
             .as_millis()
-            .clamp(50, 250) as u64;
+            .clamp(50, 5_000) as u64;
         let result = run_ctl(
             [
                 "poll-events",
@@ -2250,7 +2250,6 @@ fn wait_for_transcript(session_id: u64, after: u64, timeout_s: f64) -> Result<Tr
         if outcome != TranscriptOutcome::Pending {
             return Ok(outcome);
         }
-        std::thread::sleep(Duration::from_millis(50));
     }
     eprintln!("[{APP}] transcript wait timed out for session={session_id}");
     Ok(TranscriptOutcome::Terminal)

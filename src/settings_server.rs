@@ -1366,6 +1366,7 @@ fn events_response(
             &service,
             ShellCommand::PollEvents {
                 after_seq: if restarted { 0 } else { after },
+                wait_ms: if restarted { 0 } else { 1_000 },
             },
         )?;
         if restarted || !response.events.is_empty() || Instant::now() >= deadline {
@@ -1378,7 +1379,6 @@ fn events_response(
                 state,
             ));
         }
-        std::thread::sleep(Duration::from_millis(100));
     }
 }
 
@@ -1601,7 +1601,14 @@ fn dictation_preview(state: &AppState, request: DictationPreview) -> Result<Valu
     let mut after_seq = 0;
     let deadline = Instant::now() + Duration::from_secs(60);
     loop {
-        let response = capture_command(capture, &service, ShellCommand::PollEvents { after_seq })?;
+        let response = capture_command(
+            capture,
+            &service,
+            ShellCommand::PollEvents {
+                after_seq,
+                wait_ms: 1_000,
+            },
+        )?;
         for event in response.events {
             after_seq = event.seq;
             if event.kind != "cli_transcription" || event.values.get("job_id") != Some(&job) {

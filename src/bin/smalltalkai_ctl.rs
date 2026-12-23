@@ -13,7 +13,7 @@ use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -47,6 +47,12 @@ enum CommandKind {
         input: PathBuf,
         #[arg(long)]
         parent_pid: u32,
+        /// Named event the shell sets after it wrote or deleted the input.
+        #[arg(long)]
+        signal: String,
+        /// Shell window that receives service events as WM_COPYDATA.
+        #[arg(long)]
+        window: isize,
     },
     Ping,
     StartRecording {
@@ -140,8 +146,10 @@ fn main() {
         CommandKind::StatusRelay {
             ref input,
             parent_pid,
+            ref signal,
+            window,
         } => {
-            if let Err(error) = status_relay(input, parent_pid, &args) {
+            if let Err(error) = status_relay(input, parent_pid, signal, window, &args) {
                 eprintln!("desktop status relay: {error:#}");
                 std::process::exit(1);
             }
@@ -312,8 +320,31 @@ fn run(args: Args) -> Result<ShellResponse> {
     let state_file = args
         .state_file
         .context("--state-file is required for service commands")?;
-    let state = ServiceState::load(&state_file)?;
-    let token = match args.token {
+    let (mut stream, mut reader) = connect(&state_file, args.token)?;
+    match args.command {
+        CommandKind::RememberDelivery { session_id } => {
+            use std::io::Read;
+            let mut text = String::new();
+            std::io::stdin()
+                .take(1024 * 1024 + 1)
+                .read_to_string(&mut text)?;
+            anyhow::ensure!(
+                text.len() <= 1024 * 1024,
+                "dictation exceeds retry cache limit"
+            );
+            request_once(
+                &mut stream,
+                &mut reader,
+                ShellCommand::RememberDelivery { session_id, text },
+            )
+        }
+        command => request_once(&mut stream, &mut reader, translate(command)),
+    }
+}
+
+fn connect(state_file: &Path, token: Option<String>) -> Result<(TcpStream, BufReader<TcpStream>)> {
+    let state = ServiceState::load(state_file)?;
+    let token = match token {
         Some(token) => token,
         None => state.authentication_token()?.trim().to_owned(),
     };
@@ -340,28 +371,7 @@ fn run(args: Args) -> Result<ShellResponse> {
         ServerMessage::Error { code, message } => anyhow::bail!("{code}: {message}"),
         other => anyhow::bail!("unexpected handshake response: {other:?}"),
     }
-    match args.command {
-        CommandKind::PollEvents { after_seq, wait_ms } => {
-            poll_events_wait(&mut stream, &mut reader, after_seq, wait_ms)
-        }
-        CommandKind::RememberDelivery { session_id } => {
-            use std::io::Read;
-            let mut text = String::new();
-            std::io::stdin()
-                .take(1024 * 1024 + 1)
-                .read_to_string(&mut text)?;
-            anyhow::ensure!(
-                text.len() <= 1024 * 1024,
-                "dictation exceeds retry cache limit"
-            );
-            request_once(
-                &mut stream,
-                &mut reader,
-                ShellCommand::RememberDelivery { session_id, text },
-            )
-        }
-        command => request_once(&mut stream, &mut reader, translate(command)),
-    }
+    Ok((stream, reader))
 }
 fn request_once(
     stream: &mut TcpStream,
@@ -388,21 +398,6 @@ fn request_once(
         other => anyhow::bail!("unexpected command response: {other:?}"),
     }
 }
-fn poll_events_wait(
-    stream: &mut TcpStream,
-    reader: &mut BufReader<TcpStream>,
-    after_seq: u64,
-    wait_ms: u64,
-) -> Result<ShellResponse> {
-    let deadline = Instant::now() + Duration::from_millis(wait_ms.min(5_000));
-    loop {
-        let response = request_once(stream, reader, ShellCommand::PollEvents { after_seq })?;
-        if !response.events.is_empty() || wait_ms == 0 || Instant::now() >= deadline {
-            return Ok(response);
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-}
 fn translate(command: CommandKind) -> ShellCommand {
     match command {
         CommandKind::Ping => ShellCommand::Ping,
@@ -427,7 +422,9 @@ fn translate(command: CommandKind) -> ShellCommand {
         CommandKind::RefreshShortcuts => ShellCommand::RefreshShortcuts,
         CommandKind::RememberDelivery { .. } => unreachable!("stdin command handled separately"),
         CommandKind::Cancel => ShellCommand::Cancel,
-        CommandKind::PollEvents { after_seq, .. } => ShellCommand::PollEvents { after_seq },
+        CommandKind::PollEvents { after_seq, wait_ms } => {
+            ShellCommand::PollEvents { after_seq, wait_ms }
+        }
         CommandKind::ReloadConfig => ShellCommand::ReloadConfig,
         CommandKind::UnloadModel => ShellCommand::UnloadModel,
         CommandKind::TestModel { language, filename } => {
@@ -478,19 +475,42 @@ fn relay_command(line: &str) -> Result<CommandKind> {
 }
 
 #[cfg(windows)]
-fn status_relay(input: &Path, parent_pid: u32, args: &Args) -> Result<()> {
+fn status_relay(
+    input: &Path,
+    parent_pid: u32,
+    signal: &str,
+    window: isize,
+    args: &Args,
+) -> Result<()> {
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-    use windows_sys::Win32::System::Threading::{OpenProcess, WaitForSingleObject};
+    use windows_sys::Win32::System::Threading::{
+        OpenEventW, OpenProcess, WaitForMultipleObjects, INFINITE,
+    };
+    const SYNCHRONIZE: u32 = 0x0010_0000;
     // Keep an exact process handle, rather than trusting a reusable parent PID.
-    let parent = unsafe { OpenProcess(0x0010_0000, 0, parent_pid) }; // SYNCHRONIZE
+    let parent = unsafe { OpenProcess(SYNCHRONIZE, 0, parent_pid) };
     anyhow::ensure!(!parent.is_null(), "desktop parent is unavailable");
     let parent = unsafe { OwnedHandle::from_raw_handle(parent) };
+    let name: Vec<u16> = signal.encode_utf16().chain([0]).collect();
+    let signal = unsafe { OpenEventW(SYNCHRONIZE, 0, name.as_ptr()) };
+    anyhow::ensure!(!signal.is_null(), "desktop status signal is unavailable");
+    let signal = unsafe { OwnedHandle::from_raw_handle(signal) };
+    let state_file = args
+        .state_file
+        .clone()
+        .context("--state-file is required")?;
+    let token = args.token.clone().context("--token is required")?;
+    // Ends with this process.
+    std::thread::spawn(move || push_events(&state_file, &token, window));
+
     let mut reader = BufReader::new(fs::File::open(input)?);
     let mut pending = String::new();
-    while input.exists() && unsafe { WaitForSingleObject(parent.as_raw_handle(), 0) } == 258 {
-        let count = reader.read_line(&mut pending)?;
-        anyhow::ensure!(pending.len() <= 256, "status record too large");
-        if pending.ends_with('\n') {
+    loop {
+        while reader.read_line(&mut pending)? > 0 {
+            anyhow::ensure!(pending.len() <= 256, "status record too large");
+            if !pending.ends_with('\n') {
+                continue;
+            }
             let command = relay_command(&pending)?;
             // A failed/stale status must not prevent a later completion. The
             // capture service still authenticates and validates every session.
@@ -501,15 +521,81 @@ fn status_relay(input: &Path, parent_pid: u32, args: &Args) -> Result<()> {
                 command,
             });
             pending.clear();
-        } else if count == 0 {
-            std::thread::sleep(Duration::from_millis(10));
+        }
+        if !input.exists() {
+            return Ok(());
+        }
+        let handles = [parent.as_raw_handle(), signal.as_raw_handle()];
+        if unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, INFINITE) } != 1 {
+            return Ok(());
         }
     }
-    Ok(())
 }
 
+/// Hands every service event to the shell the moment it happens. Capture holds the
+/// request while nothing does, so neither process works while the app is idle.
+#[cfg(windows)]
+fn push_events(state_file: &Path, token: &str, window: isize) {
+    let mut after_seq = 0;
+    loop {
+        // Capture may still be starting, or restarting.
+        let Ok((mut stream, mut reader)) = connect(state_file, Some(token.to_owned())) else {
+            std::thread::sleep(Duration::from_millis(100));
+            continue;
+        };
+        // The first answer comes at once and tells the shell that it need not poll.
+        let mut wait_ms = 0;
+        while let Ok(response) = request_once(
+            &mut stream,
+            &mut reader,
+            ShellCommand::PollEvents { after_seq, wait_ms },
+        ) {
+            let latest = response.events.iter().map(|event| event.seq).max();
+            if latest.is_some() || wait_ms == 0 {
+                let body = format!("{token}\n{}", render_response(response));
+                while !copy_to_window(window, body.as_bytes()) {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            }
+            after_seq = latest.unwrap_or(after_seq);
+            wait_ms = 25_000;
+        }
+    }
+}
+
+/// Whether the shell accepted the message. It refuses while it cannot be interrupted.
+#[cfg(windows)]
+fn copy_to_window(window: isize, body: &[u8]) -> bool {
+    use windows_sys::Win32::System::DataExchange::COPYDATASTRUCT;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        SendMessageTimeoutW, SMTO_NORMAL, WM_COPYDATA,
+    };
+    let data = COPYDATASTRUCT {
+        dwData: SERVICE_EVENTS,
+        cbData: body.len() as u32,
+        lpData: body.as_ptr() as *mut _,
+    };
+    let mut accepted = 0;
+    let sent = unsafe {
+        SendMessageTimeoutW(
+            window as _,
+            WM_COPYDATA,
+            0,
+            &data as *const _ as isize,
+            SMTO_NORMAL,
+            2_000,
+            &mut accepted,
+        )
+    };
+    sent != 0 && accepted == 1
+}
+
+/// Marks our WM_COPYDATA messages; also in ahk/lib/IpcClient.ahk.
+#[cfg(windows)]
+const SERVICE_EVENTS: usize = 0x5354_4B45;
+
 #[cfg(not(windows))]
-fn status_relay(_: &Path, _: u32, _: &Args) -> Result<()> {
+fn status_relay(_: &Path, _: u32, _: &str, _: isize, _: &Args) -> Result<()> {
     anyhow::bail!("the file status transport is Windows-only")
 }
 

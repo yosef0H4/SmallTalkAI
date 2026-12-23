@@ -466,6 +466,35 @@ impl EventBuffer {
             .cloned()
             .collect()
     }
+    fn response(&self, after_seq: u64) -> ShellResponse {
+        let mut response = ShellResponse::ok("events");
+        response.events = self.after(after_seq);
+        response
+            .values
+            .insert("latest_seq".into(), self.next_seq.to_string());
+        response
+    }
+}
+
+/// A client that asked for events before there were any. Holding its reply lets it
+/// sleep, and hands it the next event at once.
+struct EventWaiter {
+    after_seq: u64,
+    deadline: Instant,
+    reply: Sender<ShellResponse>,
+}
+impl EventWaiter {
+    /// The connection stops waiting for capture after 30 seconds.
+    const LONGEST: u64 = 25_000;
+
+    fn answered(&self, events: &EventBuffer) -> bool {
+        // A higher number than ours was counted by an earlier capture process.
+        let due = events.next_seq != self.after_seq || Instant::now() >= self.deadline;
+        if due {
+            let _ = self.reply.send(events.response(self.after_seq));
+        }
+        due
+    }
 }
 
 fn main() -> Result<()> {
@@ -566,7 +595,10 @@ fn main() -> Result<()> {
     let mut device_recovery: Option<DeviceRecovery> = None;
     let mut watchdog_countdown: Option<u64> = None;
 
+    let mut event_waiters = Vec::<EventWaiter>::new();
+
     while !shutting_down {
+        event_waiters.retain(|waiter| !waiter.answered(&events));
         let stop_due = active
             .as_ref()
             .filter(|recording| !recording.stop_ready)
@@ -658,6 +690,14 @@ fn main() -> Result<()> {
                 }
             },
             recv(control_rx) -> message => if let Ok(request) = message {
+                if let ShellCommand::PollEvents { after_seq, wait_ms } = request.command {
+                    event_waiters.push(EventWaiter {
+                        after_seq,
+                        deadline: Instant::now() + Duration::from_millis(wait_ms.min(EventWaiter::LONGEST)),
+                        reply: request.reply,
+                    });
+                    continue;
+                }
                 let response_written = request.response_written;
                 let response = handle_control(request.command, ControlContext {
                     config: &mut config,
@@ -1782,14 +1822,7 @@ fn handle_control(command: ShellCommand, context: ControlContext<'_>) -> ShellRe
             }
             message_response(true, "capture.cancelRequested")
         }
-        ShellCommand::PollEvents { after_seq } => {
-            let mut response = ShellResponse::ok("events");
-            response.events = events.after(after_seq);
-            response
-                .values
-                .insert("latest_seq".into(), events.next_seq.to_string());
-            response
-        }
+        ShellCommand::PollEvents { after_seq, .. } => events.response(after_seq),
         ShellCommand::ListCleanupHistory => {
             if !config.diagnostics.log_transcripts {
                 cleanup_history.clear();

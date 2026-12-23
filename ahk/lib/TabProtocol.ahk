@@ -47,6 +47,10 @@ class TabProtocol {
                 Sleep(10)
             }
         }
+        return this.ParseResponse(raw)
+    }
+
+    static ParseResponse(raw) {
         response := Map("ok", false, "message", "", "values", Map(), "events", Array())
         eventBySeq := Map()
         for line in StrSplit(raw, "`n", "`r") {

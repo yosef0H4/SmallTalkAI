@@ -8,8 +8,17 @@ class IpcClient {
         this.statusRelayEnabled := statusRelay
         this.statusPid := 0
         this.statusPath := ""
-        if statusRelay
+        this.statusSignal := 0
+        ; The relay hands over service events by WM_COPYDATA, so nothing polls while idle.
+        ; Launching poll-events remains the way in whenever the relay is not there.
+        this.pushing := false
+        this.pushed := Array()
+        this.pushTimer := ObjBindMethod(this, "HandlePushed")
+        this.copyDataCallback := ObjBindMethod(this, "ReceiveEvents")
+        if statusRelay {
+            OnMessage(0x4A, this.copyDataCallback)
             this.StartStatusRelay()
+        }
         this.jobs := Map()
         this.latestSeq := 0
         this.pollInFlight := false
@@ -47,6 +56,8 @@ class IpcClient {
 
     Stop() {
         this.StopStatusRelay()
+        OnMessage(0x4A, this.copyDataCallback, 0)
+        SetTimer(this.pushTimer, 0)
         SetTimer(this.pollJobsTimer, 0)
         SetTimer(this.pollEventsTimer, 0)
         SetTimer(this.retryTimer, 0)
@@ -83,7 +94,9 @@ class IpcClient {
         this.statusPath := SmallTalkAITempFile("desktop-status")
         try {
             FileOpen(this.statusPath, "w", "UTF-8-RAW").Close()
-            command := SmallTalkAIQuote(this.ctlExe) . " --state-file " . SmallTalkAIQuote(this.stateFile) . " --token " . SmallTalkAIQuote(this.token) . " status-relay --input " . SmallTalkAIQuote(this.statusPath) . " --parent-pid " . ProcessExist()
+            signalName := "Local\SmallTalkAI-status-" . SmallTalkAIRandomToken()
+            this.statusSignal := DllCall("CreateEventW", "Ptr", 0, "Int", false, "Int", false, "Str", signalName, "Ptr")
+            command := SmallTalkAIQuote(this.ctlExe) . " --state-file " . SmallTalkAIQuote(this.stateFile) . " --token " . SmallTalkAIQuote(this.token) . " status-relay --input " . SmallTalkAIQuote(this.statusPath) . " --parent-pid " . ProcessExist() . " --signal " . SmallTalkAIQuote(signalName) . " --window " . (A_ScriptHwnd + 0)
             Run(command, A_ScriptDir, "Hide", &relayPid)
             this.statusPid := relayPid
         } catch Error as err {
@@ -97,6 +110,41 @@ class IpcClient {
             try FileDelete(this.statusPath)
         this.statusPath := ""
         this.statusPid := 0
+        this.pushing := false
+        this.pushed := Array()
+        if this.statusSignal {
+            DllCall("SetEvent", "Ptr", this.statusSignal)
+            DllCall("CloseHandle", "Ptr", this.statusSignal)
+            this.statusSignal := 0
+        }
+    }
+
+    ReceiveEvents(wParam, lParam, msg, hwnd) {
+        if NumGet(lParam, 0, "UPtr") != 0x53544B45
+            return
+        body := StrGet(NumGet(lParam, 2 * A_PtrSize, "Ptr"), NumGet(lParam, A_PtrSize, "UInt"), "UTF-8")
+        separator := InStr(body, "`n")
+        if !separator || SubStr(body, 1, separator - 1) !== this.token
+            return
+        this.pushed.Push(SubStr(body, separator + 1))
+        this.pushing := true
+        ; The relay waits for this answer, so the work happens afterwards.
+        SetTimer(this.pushTimer, -1)
+        return 1
+    }
+
+    HandlePushed(*) {
+        while this.pushed.Length
+            this.HandleEvents(TabProtocol.ParseResponse(this.pushed.RemoveAt(1)))
+    }
+
+    ; Called by the supervisor once a second.
+    CheckRelay() {
+        if this.pushing && !ProcessExist(this.statusPid) {
+            this.pushing := false
+            this.logger.Write("warning", "service event relay stopped; polling instead")
+            SetTimer(this.pollEventsTimer, -1)
+        }
     }
 
     DeliveryStatus(sessionId, phase) {
@@ -106,6 +154,7 @@ class IpcClient {
             queue := FileOpen(this.statusPath, "a", "UTF-8-RAW")
             queue.Write(sessionId . "`t" . phase . "`n")
             queue.Close()
+            DllCall("SetEvent", "Ptr", this.statusSignal)
             return true
         } catch Error as err {
             this.logger.Write("warning", "unable to queue desktop feedback: " . err.Message)
@@ -161,7 +210,7 @@ class IpcClient {
     }
 
     PollEvents(*) {
-        if !this.ready || this.pollInFlight
+        if !this.ready || this.pollInFlight || this.pushing
             return
         this.pollInFlight := true
         arguments := "poll-events --after-seq " . this.latestSeq
@@ -183,17 +232,21 @@ class IpcClient {
             SetTimer(this.retryTimer, -300)
             return
         }
-        if response["values"].Has("latest_seq")
-            this.latestSeq := response["values"]["latest_seq"] + 0
+        this.HandleEvents(response)
+        if this.ready
+            SetTimer(this.pollEventsTimer, -1)
+    }
+
+    HandleEvents(response) {
         for event in response["events"] {
-            if event["seq"] > this.latestSeq
-                this.latestSeq := event["seq"]
+            ; The relay and a last poll can both bring the same event.
+            if event["seq"] <= this.latestSeq
+                continue
+            this.latestSeq := event["seq"]
             try this.eventHandler.Call(event)
             catch Error as err
                 this.logger.Write("error", "service event callback failed: " . err.Message)
         }
-        if this.ready
-            SetTimer(this.pollEventsTimer, -1)
     }
 
     Ping(callback := "") {

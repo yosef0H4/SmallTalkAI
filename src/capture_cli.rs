@@ -257,7 +257,10 @@ pub fn transcribe(wav: &Path, language: Option<&str>) -> Result<String> {
         &mut stream,
         &mut reader,
         1,
-        ShellCommand::PollEvents { after_seq: 0 },
+        ShellCommand::PollEvents {
+            after_seq: 0,
+            wait_ms: 0,
+        },
     )?;
     let mut after = initial
         .values
@@ -289,7 +292,10 @@ pub fn transcribe(wav: &Path, language: Option<&str>) -> Result<String> {
             &mut stream,
             &mut reader,
             3,
-            ShellCommand::PollEvents { after_seq: after },
+            ShellCommand::PollEvents {
+                after_seq: after,
+                wait_ms: 5_000,
+            },
         )?;
         for event in response.events {
             after = after.max(event.seq);

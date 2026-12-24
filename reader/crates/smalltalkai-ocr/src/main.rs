@@ -116,6 +116,7 @@ fn check_image(path: &Path, max_pixels: u64) -> Result<(Vec<u8>, image::DynamicI
 struct OcrEngine {
     pipeline: LocalPipeline,
     cuda: bool,
+    webgpu: bool,
     proven: bool,
     reverse_arabic: bool,
 }
@@ -130,11 +131,17 @@ fn load_ocr(args: &Args) -> Result<OcrEngine> {
         .as_ref()
         .context("local OCR needs --runtime-dir")?;
     // The package brings a newer ONNX Runtime for the GPU. Its processor kernels are faster too.
-    #[cfg(target_os = "linux")]
+    #[cfg(not(target_os = "android"))]
     let bundled = (args.device == "cpu")
-        .then(|| reader_core::routing::bundled_asset("paddle-webgpu-linux"))
+        .then(|| {
+            reader_core::routing::bundled_asset(if cfg!(windows) {
+                "paddle-webgpu-windows"
+            } else {
+                "paddle-webgpu-linux"
+            })
+        })
         .flatten();
-    #[cfg(target_os = "linux")]
+    #[cfg(not(target_os = "android"))]
     let runtime_dir = bundled.as_ref().unwrap_or(runtime_dir);
     let library = webgpu::ort_library(runtime_dir);
     let library = args.library.as_ref().unwrap_or(&library);
@@ -144,9 +151,9 @@ fn load_ocr(args: &Args) -> Result<OcrEngine> {
         .with_context(|| format!("loading ONNX Runtime from {}", library.display()))?;
     let (environment, use_webgpu) = args
         .webgpu
-        .configure(environment, &args.device)
+        .configure(environment, &args.device, library)
         .context("gpu_unavailable: Dawn OCR could not initialize")?;
-    webgpu::install_environment(environment)?;
+    let shared_pool = webgpu::install_environment(environment, args.device == "cpu")?;
     let use_cuda = args.device == "gpu" && !use_webgpu;
     if use_cuda {
         anyhow::ensure!(
@@ -171,15 +178,24 @@ fn load_ocr(args: &Args) -> Result<OcrEngine> {
             OrtExecutionProvider::CPU,
         ]
     } else {
-        vec![OrtExecutionProvider::CPU]
+        // Asking for the processor by name would turn off ONNX Runtime's memory pool. The system
+        // then hands out gigabytes in small pages for every picture of a new size.
+        Vec::new()
     };
     let profile = reader_core::paddle::PaddleProfile::for_directory(model_dir)?;
+    // Not measured with CUDA on Windows.
+    let fold = cfg!(target_os = "linux") || !use_cuda;
     let mut builder = OAROCRBuilder::new(
-        fold::load(&model_dir.join(&profile.detector)).context("reading the OCR detector")?,
-        fold::load(&model_dir.join(&profile.recognizer)).context("reading the OCR recognizer")?,
+        fold::load(&model_dir.join(&profile.detector), fold).context("reading the OCR detector")?,
+        fold::load(&model_dir.join(&profile.recognizer), fold)
+            .context("reading the OCR recognizer")?,
         model_dir.join(&profile.dictionary),
     );
     use reader_core::paddle::DetectionPreset;
+    if profile.detection_preset == DetectionPreset::V6Tiny && !use_cuda {
+        // OAR's own choice for this model, which it recognizes only by its file name.
+        builder = builder.region_batch_size(16);
+    }
     if profile.detection_preset != DetectionPreset::Default {
         builder = builder.text_detection_config(TextDetectionConfig {
             score_threshold: 0.2,
@@ -208,6 +224,15 @@ fn load_ocr(args: &Args) -> Result<OcrEngine> {
         .add_config_entry("session.inter_op.allow_spinning", "0")
         .with_arena_shrinkage(true)
         .with_execution_providers(providers);
+    let ort_config = if shared_pool {
+        // ONNX Runtime plans its memory for every picture size it has seen, which selections on a
+        // screen rarely repeat. Without the plans the pool stays a third smaller.
+        ort_config
+            .add_config_entry("session.use_env_allocators", "1")
+            .with_memory_pattern(false)
+    } else {
+        ort_config
+    };
     let ort_config = if args.webgpu.webgpu_trace {
         ort_config
             .with_log_severity_level(0)
@@ -219,7 +244,7 @@ fn load_ocr(args: &Args) -> Result<OcrEngine> {
         && profile.detection_preset == DetectionPreset::Default
         && profile.reverse_arabic
     {
-        arabic_pipeline::ArabicPipeline::new(model_dir, &profile, ort_config)
+        arabic_pipeline::ArabicPipeline::new(model_dir, &profile, ort_config, fold)
             .map(|pipeline| LocalPipeline::Arabic(Box::new(pipeline)))
     } else {
         builder
@@ -238,9 +263,17 @@ fn load_ocr(args: &Args) -> Result<OcrEngine> {
     Ok(OcrEngine {
         pipeline,
         cuda: use_cuda,
+        webgpu: use_webgpu,
         proven: false,
         reverse_arabic: profile.reverse_arabic,
     })
+}
+
+/// Reads a small picture of text once. The graphics driver compiles its programs for a model at
+/// the first use, which takes longer than reading a page.
+fn warm_up(engine: &mut OcrEngine) -> Result<()> {
+    let picture = image::load_from_memory(include_bytes!("../assets/warm-up.png"))?;
+    engine.pipeline.predict(&picture).map(|_| ())
 }
 
 fn native_ocr(
@@ -629,11 +662,21 @@ fn main() -> Result<()> {
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(budgets.connect)
         .build()?;
-    let stdin = std::io::stdin();
-    let mut input = stdin.lock();
+    let (sender, input) = std::sync::mpsc::sync_channel(1);
+    thread::spawn(move || {
+        let mut stdin = std::io::stdin().lock();
+        loop {
+            let request = read_json_frame::<WorkerRequest>(&mut stdin);
+            let ended = request.is_err();
+            if sender.send(request).is_err() || ended {
+                break;
+            }
+        }
+    });
+    let mut waiting = None;
     let mut native_engine = None;
-    loop {
-        let request: WorkerRequest = match read_json_frame(&mut input) {
+    while let Some(request) = waiting.take().or_else(|| input.recv().ok()) {
+        let request = match request {
             Ok(r) => r,
             Err(e) if e.to_string().contains("failed to fill whole buffer") => break,
             Err(e) => return Err(e),
@@ -641,7 +684,8 @@ fn main() -> Result<()> {
         match request {
             WorkerRequest::Shutdown => break,
             WorkerRequest::Prepare { device: _ } => {
-                if args.provider == "local_paddle" && native_engine.is_none() {
+                let loads = args.provider == "local_paddle" && native_engine.is_none();
+                if loads {
                     native_engine = Some(load_ocr(&args)?);
                 }
                 emit(&WorkerEvent::Ready {
@@ -653,6 +697,17 @@ fn main() -> Result<()> {
                     },
                     device: "OCR models loaded; device verified on first recognition".into(),
                 })?;
+                // After the answer, while the user still selects a region. A picture that is already
+                // there compiles the same programs, and must not wait for this.
+                if let Some(engine) = native_engine.as_mut().filter(|e| loads && e.webgpu) {
+                    waiting = input.recv_timeout(Duration::from_millis(30)).ok();
+                    if waiting.is_some() {
+                        continue;
+                    }
+                    if let Err(error) = warm_up(engine) {
+                        eprintln!("preparing the graphics programs failed: {error:#}");
+                    }
+                }
             }
             WorkerRequest::Recognize {
                 job_id,

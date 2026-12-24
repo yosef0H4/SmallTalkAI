@@ -9,11 +9,11 @@ from pathlib import Path
 RES = Path(__file__).resolve().parents[1] / "app/src/main/res/drawable"
 ICONS = {
     "copy": "copy", "cut": "scissors", "paste": "clipboard-paste", "select": "text-select",
-    "undo": "undo-2", "redo": "redo-2", "settings": "settings", "delete": "delete",
+    "undo": "undo-2", "redo": "redo-2", "repeat": "repeat", "settings": "settings", "delete": "delete",
     "space": "space", "enter": "corner-down-left", "send": "send-horizontal",
     "search": "search", "go": "arrow-right", "done": "check", "next": "arrow-right-to-line",
     "shift": "arrow-big-up",
-    "record": "mic", "stop": "square", "back": "arrow-left",
+    "record": "mic", "stop": "square", "back": "keyboard",
     "checked": "square-check", "unchecked": "square",
 }
 

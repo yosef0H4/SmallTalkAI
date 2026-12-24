@@ -46,7 +46,12 @@ pub struct ArabicPipeline {
 
 impl ArabicPipeline {
     /// Scope this model-specific sizing policy to the Arabic PP-OCRv5 bundle.
-    pub fn new(model_dir: &Path, profile: &PaddleProfile, ort: OrtSessionConfig) -> Result<Self> {
+    pub fn new(
+        model_dir: &Path,
+        profile: &PaddleProfile,
+        ort: OrtSessionConfig,
+        fold: bool,
+    ) -> Result<Self> {
         ensure!(
             profile.recognizer == "arabic_pp-ocrv5_mobile_rec.onnx",
             "Arabic width policy requires the Arabic PP-OCRv5 model"
@@ -55,12 +60,15 @@ impl ArabicPipeline {
             .context("reading OCR character dictionary")?;
         let detection = TextDetectionPredictor::builder()
             .with_ort_config(ort.clone())
-            .build(crate::fold::load(&model_dir.join(&profile.detector))?)
+            .build(crate::fold::load(&model_dir.join(&profile.detector), fold)?)
             .map_err(|error| anyhow::anyhow!("loading OCR detector: {error}"))?;
         let recognition = TextRecognitionPredictor::builder()
             .character_dict(dictionary.lines().map(str::to_owned).collect())
             .with_ort_config(ort)
-            .build(crate::fold::load(&model_dir.join(&profile.recognizer))?)
+            .build(crate::fold::load(
+                &model_dir.join(&profile.recognizer),
+                fold,
+            )?)
             .map_err(|error| anyhow::anyhow!("loading OCR recognizer: {error}"))?;
         Ok(Self {
             detection,

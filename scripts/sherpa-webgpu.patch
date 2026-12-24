@@ -37,7 +37,7 @@ index e5c220c..7b25586 100755
  #include <fstream>
  #include <sstream>
  #include <string>
-@@ -144,6 +145,26 @@ Ort::SessionOptions GetSessionOptionsImpl(
+@@ -144,6 +145,36 @@ Ort::SessionOptions GetSessionOptionsImpl(
  
    SplitProviderAndConfig(provider_str, new_provider_str, config);
  
@@ -53,11 +53,21 @@ index e5c220c..7b25586 100755
 +    const char *index = std::getenv("SMALLTALKAI_WEBGPU_ADAPTER_INDEX");
 +    // One node name per line. These run on the CPU.
 +    const char *cpu_nodes = std::getenv("SMALLTALKAI_SHERPA_WEBGPU_CPU_NODES");
-+    const char *keys[] = {index ? "adapterIndex" : "powerPreference",
-+                          "forceCpuNodeNames"};
-+    const char *values[] = {index ? index : "high-performance", cpu_nodes};
++    // The address of an OrtDawnCacheInterface in this process.
++    const char *cache = std::getenv("SMALLTALKAI_SHERPA_WEBGPU_CACHE");
++    std::vector<const char *> keys = {index ? "adapterIndex"
++                                            : "powerPreference"};
++    std::vector<const char *> values = {index ? index : "high-performance"};
++    if (cpu_nodes) {
++      keys.push_back("forceCpuNodeNames");
++      values.push_back(cpu_nodes);
++    }
++    if (cache) {
++      keys.push_back("dawnCacheInterface");
++      values.push_back(cache);
++    }
 +    Ort::ThrowOnError(Ort::GetApi().SessionOptionsAppendExecutionProvider(
-+        options, "WebGPU", keys, values, cpu_nodes ? 2 : 1));
++        options, "WebGPU", keys.data(), values.data(), keys.size()));
 +    return options;
 +  }
 +

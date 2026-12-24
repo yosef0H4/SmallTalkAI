@@ -31,6 +31,12 @@ export async function loadDawnAdapters(refresh = false) {
  }
 }
 
+const FINISHED = ['', 'ready', 'cancelled', 'error', 'failed'];
+/** Whether a model or runtime is being fetched, or waits for its turn. */
+export function downloading(){
+ return [modules.assets?.progress, ...(modules.assets?.jobs ?? [])].some(job => !!job && !FINISHED.includes(job.phase));
+}
+
 let selectionRevision:number|undefined;
 let selectionRefresh:(()=>Promise<boolean>)|undefined;
 export function onAutomaticSelection(refresh?:()=>Promise<boolean>){selectionRefresh=refresh;}

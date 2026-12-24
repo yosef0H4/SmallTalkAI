@@ -20,9 +20,22 @@ import android.view.inputmethod.ExtractedTextRequest
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputMethodManager
 import kotlin.math.abs
+import kotlin.math.hypot
 
 /** The longest stop delay that is only there to keep the last word, as on the desktop. */
 private const val SYLLABLE_GRACE_MS = 500L
+
+/** The rows of the grid that stands for a text an app does not share, in dp. */
+private const val CELL_Y = 30f
+
+/** How much text a slide on Space shows before and after the cursor. More would be slow, and the next slide goes on from there. */
+private const val MOST_TEXT = 1500
+
+/** After a dictation ends, a press meant for Cancel must not type the last text again. */
+private const val REPEAT_AFTER_MS = 600L
+
+/** The last text this keyboard typed, only in memory. It outlives the keyboard's own instances. */
+private var lastTyped = ""
 
 /**
  * The dictation keyboard. One talk key (tap to start and finish, hold to talk until
@@ -138,6 +151,7 @@ class DictationIme : InputMethodService(), InferClient.Listener {
             key.isEnabled = !sensitiveField
             key.alpha = if (sensitiveField) 0.45f else 1f
         }
+        k.again.isEnabled = !sensitiveField
     }
 
     override fun onStartInputView(info: EditorInfo, restarting: Boolean) {
@@ -235,10 +249,20 @@ class DictationIme : InputMethodService(), InferClient.Listener {
         k.delete.touch = DeleteTouch()
         k.space.touch = SpaceTouch()
         k.talk.touch = TalkTouch()
+        k.again.touch = AgainTouch()
         k.returnAfter.setOnClickListener {
             if (prefs.haptics) it.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
             returnAfter = !returnAfter
-            k.setReturnAfter(returnAfter)
+            k.setReturnAfter(returnAfter, prefs.autoReturn)
+        }
+        // Holding it changes the default that Settings shows. A choice just made by tapping is kept.
+        k.returnAfter.setOnLongClickListener {
+            if (returnAfter == prefs.autoReturn) returnAfter = !returnAfter
+            prefs.autoReturn = returnAfter
+            k.returnAfter.isHapticFeedbackEnabled = prefs.haptics
+            k.setReturnAfter(returnAfter, prefs.autoReturn)
+            notify(Level.INFO, strings.t(if (returnAfter) "android.status.alwaysBack" else "android.status.alwaysStay"), 3500)
+            true
         }
         k.status.setOnClickListener { if (!sensitiveField && (noticeLevel == Level.ERROR || !infer.canTranscribe(allowsRemote) || !hasMic())) openSetup() }
     }
@@ -256,11 +280,26 @@ class DictationIme : InputMethodService(), InferClient.Listener {
             val held = SystemClock.uptimeMillis() - talkDownAt > 350
             when {
                 mode != Mode.RECORDING -> Unit
-                cancelled -> cancelRecording()
+                cancelled -> cancelDictation()
                 finishOnRelease || prefs.talkMode == "hold" || (held && prefs.talkMode == "both") -> finishRecording()
                 else -> renderAll() // keep listening until the next tap
             }
             finishOnRelease = false
+        }
+    }
+
+    private inner class AgainTouch : KeyTouch {
+        private var cancels = false
+        private var allowed = false
+        override fun down(key: KeyView, event: MotionEvent) {
+            cancels = mode != Mode.IDLE
+            allowed = cancels || SystemClock.uptimeMillis() - idleSince > REPEAT_AFTER_MS
+        }
+
+        override fun up(key: KeyView, event: MotionEvent, cancelled: Boolean) {
+            // The dictation may have ended while the finger was down.
+            if (cancelled || !allowed || cancels != (mode != Mode.IDLE)) return
+            if (cancels) cancelDictation() else typeAgain()
         }
     }
 
@@ -287,100 +326,269 @@ class DictationIme : InputMethodService(), InferClient.Listener {
 
     private val shiftTouch get() = ui?.shift?.touch as? ShiftTouch
 
-    /** Tap = space; drag = move the cursor; with Shift on, drag selects. */
+    /**
+     * Tap = space; hold or drag = the display grows and shows the text with a pointer in it that goes the
+     * way of the finger, see [CursorSlide]. The app's own cursor follows, and with Shift on it selects. An
+     * app that shares no text gets arrow keys. Holding on does nothing: only moving the finger moves the
+     * cursor, a slow finger a little and a quick one far.
+     */
     private inner class SpaceTouch : KeyTouch {
-        private var startX = 0f
-        private var moved = false
-        private val step get() = 8f * resources.displayMetrics.density
-        // The rest belongs to the editor thread.
-        private var anchor = -1
-        private var focus = -1
-        private var length = 0
-        private var offset = 0
-        // The selection this key last made. Editors report it sorted, which loses the moving end.
+        private val density get() = resources.displayMetrics.density
+        private val slide get() = ui?.slide
+        private var downX = 0f
+        private var downY = 0f
+        private var lastX = 0f
+        private var lastY = 0f
+        private var lastAt = 0L
+        private var speed = 0f
+        private var tickedAt = 0L
+        @Volatile private var pressed = false
+        private var open = false
+        private var selecting = false
+        private var letters = false
+        private var gesture = 0
+        // Which point of the text, or of the grid, the finger has brought the cursor to.
+        private var goX = 0f
+        private var goY = 0f
+        private var text: SlideText? = null
+        private var cursor = 0
+        private var anchor = 0
+        // An app that shares no text, or did not do what it was told, gets arrow keys.
+        private var arrows = false
+        private var column = 0
+        private var row = 0
+        private var distrusted: String? = null
+        private val opener = Runnable { open() }
+
+        // The editor thread's: the last selection made here. Editors report it sorted, which loses the moving end.
         private var lastAnchor = -1
         private var lastFocus = -1
+        /** Where the cursor should go next, for the editor thread. A slow app only gets the newest place. */
+        private val target = java.util.concurrent.atomic.AtomicReference<IntArray?>()
 
         override fun down(key: KeyView, event: MotionEvent) {
-            startX = event.x
-            moved = false
+            downX = event.x
+            downY = event.y
+            pressed = true
+            open = false
+            letters = !prefs.moveByWords
+            text = null
+            column = 0
+            row = 0
+            val current = ++gesture
+            arrows = sensitiveField || currentInputEditorInfo?.inputType == InputType.TYPE_NULL ||
+                currentField != null && currentField == distrusted
+            ui?.placeSlide()
+            main.postDelayed(opener, 250)
+            // Read at once, so that the text is there when the finger starts to slide.
+            val width = slide?.textWidth ?: return
+            val room = slide?.textHeight ?: return
+            if (!arrows) edit { ic ->
+                val read = read(ic, width, room)
+                main.post { if (pressed && gesture == current) ready(read) }
+            }
         }
+
+        private fun ready(read: Pair<SlideText, Int>?) {
+            if (read == null) arrows = true
+            else {
+                val (it, fixed) = read
+                text = it
+                cursor = it.start
+                anchor = fixed
+                goX = it.x(cursor)
+                goY = it.middle(it.line(cursor))
+            }
+            if (open) show()
+        }
+
+        private fun open() {
+            if (open) return
+            main.removeCallbacks(opener)
+            open = true
+            lastX = downX
+            lastY = downY
+            lastAt = SystemClock.uptimeMillis()
+            speed = 0f
+            val shift = shiftTouch?.down == true
+            if (shift) shiftTouch?.usedForSelection = true
+            selecting = shift || shiftOn
+            if (arrows) {
+                goX = 0f
+                goY = 0f
+            }
+            if (prefs.haptics) ui?.space?.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+            show()
+        }
+
+        private fun show() {
+            val it = text
+            if (it != null) slide?.show(it, goX, goY, cursor, if (selecting) anchor else cursor)
+            else if (arrows) slide?.showGrid(goX, goY, cellX, CELL_Y * density)
+        }
+
+        private val cellX get() = (if (letters) 14f else 26f) * density
 
         override fun move(key: KeyView, event: MotionEvent) {
-            val steps = ((event.x - startX) / step).toInt()
-            if (steps == 0) return
-            val first = !moved
-            moved = true
-            startX += steps * step
-            val held = shiftTouch?.down == true
-            val selecting = held || shiftOn
-            if (held) shiftTouch?.usedForSelection = true
-            edit { drag(it, steps, selecting, first) }
-        }
-
-        private fun drag(ic: InputConnection, steps: Int, selecting: Boolean, first: Boolean) {
-            if (first) locate(ic)
-            // A quick swipe covers more text than a slow, exact drag.
-            val distance = if (abs(steps) > 2) steps * 3 else steps
-            if (anchor >= 0 && focus >= 0) {
-                val next = (focus + distance).coerceIn(0, length)
-                val nextAnchor = if (selecting) anchor else next
-                if (ic.setSelection(nextAnchor + offset, next + offset)) {
-                    anchor = nextAnchor
-                    focus = next
-                    lastAnchor = nextAnchor + offset
-                    lastFocus = next + offset
-                    return
-                }
-                anchor = -1
+            if (!open) {
+                if (maxOf(abs(event.x - downX), abs(event.y - downY)) < 8f * density) return
+                open()
             }
-            val code = if (steps > 0) KeyEvent.KEYCODE_DPAD_RIGHT else KeyEvent.KEYCODE_DPAD_LEFT
-            repeat(abs(distance)) { chord(ic, code, if (selecting) KeyEvent.META_SHIFT_ON or KeyEvent.META_SHIFT_LEFT_ON else 0) }
+            var dx = event.x - lastX
+            var dy = event.y - lastY
+            val now = SystemClock.uptimeMillis()
+            lastX = event.x
+            lastY = event.y
+            // In dp for each millisecond, over the last few moves.
+            speed += (hypot(dx, dy) / density / (now - lastAt).coerceAtLeast(4) - speed) * 0.4f
+            lastAt = now
+            // A thumb moves in a bow: what goes mostly one way should not drift the other way.
+            if (abs(dx) < 0.5f * abs(dy)) dx *= 0.3f
+            if (abs(dy) < 0.5f * abs(dx)) dy *= 0.3f
+            val quick = ((speed - 0.12f) / 0.7f).coerceIn(0f, 1f)
+            steer(dx, dy, quick, now)
+            show()
         }
 
-        private fun locate(ic: InputConnection) {
-            anchor = -1
-            focus = -1
-            val surrounding = if (android.os.Build.VERSION.SDK_INT >= 31) ic.getSurroundingText(8192, 8192, 0) else null
+        /** In the text on the display, and the app's cursor follows. */
+        private fun steer(dx: Float, dy: Float, quick: Float, now: Long) {
+            val it = text
+            if (it != null) {
+                val slow = if (letters) 1.2f else 2f
+                val gain = slow + (5f - slow) * quick
+                goX += dx * gain
+                goY = (goY + dy * gain).coerceIn(it.middle(0), it.middle(it.layout.lineCount - 1))
+                goX = goX.coerceIn(0f, it.layout.width.toFloat())
+                val next = it.nearest(goX, goY, cursor)
+                if (next != cursor) {
+                    cursor = next
+                    ui?.space?.let { tick(it, now) }
+                    aim(it)
+                }
+            } else if (arrows) {
+                goX += dx * (1.5f + 1.5f * quick)
+                goY += dy * (1.5f + 1.5f * quick)
+                ui?.space?.let { step(it, now) }
+            }
+        }
+
+        private fun tick(key: KeyView, now: Long) {
+            if (!prefs.haptics || now - tickedAt < 40) return
+            tickedAt = now
+            key.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        }
+
+        private fun aim(it: SlideText) {
+            val to = cursor + it.base
+            val waits = target.getAndSet(intArrayOf(if (selecting) anchor + it.base else to, to)) != null
+            if (!waits) edit { ic ->
+                val (fixed, moving) = target.getAndSet(null) ?: return@edit
+                // Chrome drops the keyboard when a selection arrives with its moving end first.
+                ic.setSelection(minOf(fixed, moving), maxOf(fixed, moving))
+                lastAnchor = fixed
+                lastFocus = moving
+            }
+        }
+
+        /** One arrow key for each cell, and sliding back goes back. */
+        private fun step(key: KeyView, now: Long) {
+            val toColumn = Math.round(goX / cellX)
+            val toRow = Math.round(goY / (CELL_Y * density))
+            val across = toColumn - column
+            val down = toRow - row
+            if (across == 0 && down == 0) return
+            column = toColumn
+            row = toRow
+            tick(key, now)
+            val shift = if (selecting) KeyEvent.META_SHIFT_ON or KeyEvent.META_SHIFT_LEFT_ON else 0
+            val control = if (letters) 0 else KeyEvent.META_CTRL_ON or KeyEvent.META_CTRL_LEFT_ON
+            val terminal = currentInputEditorInfo?.inputType == InputType.TYPE_NULL
+            edit { ic ->
+                fun go(count: Int, code: Int, meta: Int, forward: Boolean) = repeat(count) {
+                    // At the end of its text, an app would move on to its next field or button.
+                    val left = if (forward) ic.getTextAfterCursor(1, 0) else ic.getTextBeforeCursor(1, 0)
+                    if (!terminal && left?.isEmpty() == true) return@repeat
+                    chord(ic, code, meta)
+                }
+                go(abs(down), if (down > 0) KeyEvent.KEYCODE_DPAD_DOWN else KeyEvent.KEYCODE_DPAD_UP, shift, down > 0)
+                go(abs(across), if (across > 0) KeyEvent.KEYCODE_DPAD_RIGHT else KeyEvent.KEYCODE_DPAD_LEFT, shift or control, across > 0)
+            }
+        }
+
+        /** The text around the cursor, and the end of a selection that stays. */
+        private fun read(ic: InputConnection, width: Int, room: Float): Pair<SlideText, Int>? {
+            var all: CharSequence? = null
+            var offset = 0
+            var fixed = -1
+            var moving = -1
+            val surrounding = if (android.os.Build.VERSION.SDK_INT >= 31) ic.getSurroundingText(MOST_TEXT, MOST_TEXT, 0) else null
             if (android.os.Build.VERSION.SDK_INT >= 31 && surrounding != null && surrounding.offset >= 0) {
-                length = surrounding.text.length
+                all = surrounding.text
                 offset = surrounding.offset
-                anchor = surrounding.selectionStart
-                focus = surrounding.selectionEnd
-            } else {
-                val text = ic.getExtractedText(ExtractedTextRequest(), 0)
-                if (text?.text != null) {
-                    length = text.text.length
-                    offset = text.startOffset
-                    anchor = text.selectionStart
-                    focus = text.selectionEnd
+                fixed = surrounding.selectionStart
+                moving = surrounding.selectionEnd
+            } else ic.getExtractedText(ExtractedTextRequest(), 0)?.let {
+                all = it.text
+                offset = it.startOffset
+                fixed = it.selectionStart
+                moving = it.selectionEnd
+            }
+            val text = all?.toString() ?: return null
+            if (fixed !in 0..text.length || moving !in 0..text.length) return null
+            if (fixed != moving && moving + offset == lastAnchor && fixed + offset == lastFocus) fixed = moving.also { moving = fixed }
+            var from = (moving - MOST_TEXT).coerceAtLeast(0)
+            // Not from the middle of a word.
+            if (from > 0) while (from < moving && !text[from - 1].isWhitespace()) from++
+            val part = text.substring(from, (moving + MOST_TEXT).coerceAtMost(text.length))
+            return SlideText(part, offset + from, moving - from, letters, width, room, density) to (fixed - from).coerceIn(0, part.length)
+        }
+
+        /** Some apps take a new place for the cursor and then do nothing. Their field gets arrow keys from then on. */
+        private fun check(it: SlideText) {
+            val field = currentField ?: return
+            val current = gesture
+            val expected = it.text.substring((cursor - 20).coerceAtLeast(0), cursor)
+            editor.postDelayed({
+                val ic = currentInputConnection
+                val found = ic?.getTextBeforeCursor(20, 0)?.toString()
+                main.post {
+                    if (found != null && gesture == current && mode == Mode.IDLE && currentField == field && !found.endsWith(expected.takeLast(found.length.coerceAtLeast(1)))) distrusted = field
                 }
-            }
-            if (anchor != focus && anchor + offset == lastFocus && focus + offset == lastAnchor) {
-                anchor = focus.also { focus = anchor }
-            }
+            }, 300)
         }
 
         override fun up(key: KeyView, event: MotionEvent, cancelled: Boolean) {
-            if (cancelled) return
-            move(key, event)
-            if (!moved) edit { if (!it.commitText(" ", 1)) chord(it, KeyEvent.KEYCODE_SPACE, 0) }
+            main.removeCallbacks(opener)
+            if (!cancelled && (open || abs(event.x - downX) > 8f * density)) move(key, event)
+            pressed = false
+            val was = open
+            open = false
+            slide?.hide()
+            val it = text
+            text = null
+            if (was) {
+                if (it != null && !selecting && cursor != it.start) check(it)
+            } else if (!cancelled) edit { if (!it.commitText(" ", 1)) chord(it, KeyEvent.KEYCODE_SPACE, 0) }
         }
     }
 
     private inner class DeleteTouch : KeyTouch {
         private var repeats = 0
+        private var words = true
         private val repeater = object : Runnable {
             override fun run() {
-                deleteOnce(word = repeats > 12)
+                val word = words || repeats > 12
+                deleteOnce(word)
                 repeats++
-                main.postDelayed(this, if (repeats > 12) 120 else 55)
+                main.postDelayed(this, if (word) 120 else 55)
             }
         }
 
         override fun down(key: KeyView, event: MotionEvent) {
             repeats = 0
-            deleteOnce(word = false)
+            // Speech goes wrong by words. With Shift, one press takes the other unit.
+            words = prefs.deleteWords != shiftOn
+            deleteOnce(words)
             main.postDelayed(repeater, 420)
         }
 
@@ -412,10 +620,13 @@ class DictationIme : InputMethodService(), InferClient.Listener {
             return
         }
         val before = ic.getTextBeforeCursor(64, 0)?.toString().orEmpty()
+        // Apps that share no text still understand the key.
+        if (before.isEmpty()) return chord(ic, KeyEvent.KEYCODE_DEL, 0)
         val trimmed = before.trimEnd()
-        val cut = trimmed.lastIndexOfAny(charArrayOf(' ', '\n', '\t')) + 1
-        val count = (before.length - cut).coerceAtLeast(1)
-        ic.deleteSurroundingText(count, 0)
+        val lineBreak = before.lastIndexOf('\n')
+        // At the start of a line only the line break goes, not the last word above it.
+        val cut = if (lineBreak >= trimmed.length) lineBreak else trimmed.lastIndexOfAny(charArrayOf(' ', '\n', '\t')) + 1
+        ic.deleteSurroundingText(before.length - cut, 0)
     }
 
     private fun contextAction(id: Int) {
@@ -440,7 +651,7 @@ class DictationIme : InputMethodService(), InferClient.Listener {
             EditorInfo.IME_ACTION_DONE -> R.drawable.key_done
             EditorInfo.IME_ACTION_NEXT -> R.drawable.key_next
             else -> R.drawable.key_enter
-        }, strings.t(if (action == EditorInfo.IME_ACTION_SEND) "android.key.send" else "android.key.enter"))
+        }, strings.t(if (action == EditorInfo.IME_ACTION_SEND) "android.key.send" else "android.key.enter"), k.palette.titleInk)
     }
 
     private fun enter() {
@@ -466,7 +677,7 @@ class DictationIme : InputMethodService(), InferClient.Listener {
     }
 
     private fun returnToPreviousKeyboard() {
-        if (mode == Mode.RECORDING) cancelRecording()
+        if (mode == Mode.RECORDING) cancelDictation()
         if (!switchToPreviousInputMethod()) {
             (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).showInputMethodPicker()
         }
@@ -502,12 +713,22 @@ class DictationIme : InputMethodService(), InferClient.Listener {
         if (!prefs.oneShot && !remote) main.postDelayed(slice, 500)
     }
 
-    private fun cancelRecording() {
-        recorder.cancel()
-        chunks.reset()
-        session++
-        setMode(Mode.IDLE)
+    /** Nothing of this dictation is typed, whether it is still recorded, transcribed or cleaned up. */
+    private fun cancelDictation() {
+        endDictation()
         say(strings.t("notice.cancelled"))
+    }
+
+    /** Like Repeat on the desktop: the same text, without running the model again. */
+    private fun typeAgain() {
+        if (sensitiveField) return
+        val text = lastTyped
+        if (text.isEmpty()) return say(strings.t("android.status.nothingToRepeat"))
+        val ic = currentInputConnection ?: return say(strings.t("android.status.insertFailed"), error = true)
+        val trailingSpace = prefs.trailingSpace
+        editor.post {
+            if (!insert(ic, text, trailingSpace)) main.post { say(strings.t("android.status.insertFailed"), error = true) }
+        }
     }
 
     /** The display has two short lines, and the last words say best where the dictation is. */
@@ -574,6 +795,9 @@ class DictationIme : InputMethodService(), InferClient.Listener {
         var out = Native.transform(text, prefs.removePunctuation, prefs.lowercase, prefs.capitalizeI)
         if (shiftOn) out = out.uppercase()
         if (out.isBlank()) return say(strings.t("notice.noSpeech"))
+        // Before typing, so that a text the field refused can still be typed again.
+        lastTyped = out
+        renderAll()
         val ic = currentInputConnection ?: return say(strings.t("android.status.insertFailed"), error = true)
         val trailingSpace = prefs.trailingSpace
         editor.post {
@@ -674,7 +898,10 @@ class DictationIme : InputMethodService(), InferClient.Listener {
 
     // ---- Rendering --------------------------------------------------------
 
+    private var idleSince = 0L
+
     private fun setMode(next: Mode) {
+        if (next == Mode.IDLE && mode != Mode.IDLE) idleSince = SystemClock.uptimeMillis()
         mode = next
         // Talking is not touching: without this the phone locks in the middle of a dictation.
         // While recording, Recorder also renews the screen timeout.
@@ -707,7 +934,8 @@ class DictationIme : InputMethodService(), InferClient.Listener {
     private fun renderAll() {
         val k = ui ?: return
         k.shift.setToggled(shiftOn)
-        k.setReturnAfter(returnAfter)
+        k.setReturnAfter(returnAfter, prefs.autoReturn)
+        k.setAgain(cancels = mode != Mode.IDLE, available = lastTyped.isNotEmpty() && !sensitiveField)
         k.shift.showIcon(R.drawable.key_shift, strings.t("android.key.shift"), if (shiftOn) k.palette.accent else k.palette.ink)
         k.setTalking(
             mode == Mode.RECORDING,

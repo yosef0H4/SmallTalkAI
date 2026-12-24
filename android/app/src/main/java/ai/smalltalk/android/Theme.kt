@@ -15,6 +15,15 @@ data class Palette(
     val accent: Int, val frame: Int, val bevelLight: Int, val bevelMid: Int,
     val titleBar: Int, val titleInk: Int, val danger: Int, val success: Int, val screen: Int, val screenInk: Int,
 ) {
+    /** Behind a key that throws something away. The key's icon has the color of a title. */
+    val stop get() = 0xFF9B1C24.toInt()
+
+    /** Behind Enter, which sends or ends a line. Its icon has the color of a title too. */
+    val go get() = 0xFF1C6B41.toInt()
+
+    /** Stands out from text and from the cursor. */
+    val pointer get() = if (raised and 0xFF < 0x80) 0xFFFFB454.toInt() else 0xFFA85500.toInt()
+
     companion object {
         private fun c(hex: Long) = hex.toInt()
         val dark = Palette(

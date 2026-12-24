@@ -4,6 +4,7 @@
 //! ONNX Runtime runs each one as its own pass over the whole image, which is about half the work
 //! on the processor. `(conv(x) + b) * s + t` is one convolution with other weights, so the result
 //! differs only by float rounding. Anything this does not recognize stays as it is.
+use oar_ocr::core::ModelSource;
 use std::collections::{HashMap, HashSet};
 
 type Fields<'a> = Vec<(u32, Value<'a>)>;
@@ -368,7 +369,29 @@ impl<'a> Graph<'a> {
         (offsets.len() == weights.shape[0]).then_some((weights, offsets))
     }
 
-    fn set_weights(&mut self, index: usize, weights: Tensor, offsets: Vec<f32>) {
+    /// Whether `value` is `x * (erf(x / √2) + 1)`. The halving after it completes a GELU, which
+    /// ONNX Runtime runs as one step, but only while it finds every part.
+    fn is_unhalved_gelu(&self, value: &str) -> bool {
+        let written_by = |value: &str, operator: &str| {
+            let node = self.nodes[*self.writers.get(value)?].as_ref()?;
+            (node.operator == operator).then_some(node)
+        };
+        written_by(value, "Mul").is_some_and(|product| {
+            product.inputs.iter().any(|factor| {
+                written_by(factor, "Add")
+                    .is_some_and(|sum| sum.inputs.iter().any(|v| written_by(v, "Erf").is_some()))
+            })
+        })
+    }
+
+    fn set_weights(&mut self, index: usize, mut weights: Tensor, mut offsets: Vec<f32>) {
+        // Scaling can leave weights too small for a normal float. They add nothing to the
+        // result, and processors take many times longer to multiply them.
+        for value in weights.values.iter_mut().chain(&mut offsets) {
+            if value.is_subnormal() {
+                *value = 0.0;
+            }
+        }
         let output = self.node(index).outputs[0].clone();
         let names = [format!("{output}#weights"), format!("{output}#offsets")];
         let offsets = Tensor {
@@ -386,6 +409,9 @@ impl<'a> Graph<'a> {
 
     fn fold_chain(&mut self, first: usize) -> Option<()> {
         let input = self.constant_step(first)?.2.clone();
+        if self.is_unhalved_gelu(&input) {
+            return None;
+        }
         let mut chain = vec![first];
         while let Some(next) = self.only_reader(&self.node(*chain.last()?).outputs[0]) {
             if self.constant_step(next).is_none() {
@@ -564,41 +590,46 @@ pub fn fold(model: &[u8]) -> Option<Vec<u8>> {
             outputs.insert(text(&parse(value.bytes()?)?, VALUE_NAME)?);
         }
     }
+    let mut wanted = HashSet::new();
     for (field, value) in &fields {
-        match *field {
-            GRAPH_INITIALIZER => {
-                let bytes = value.bytes()?;
-                if let Some(tensor) = read_tensor(bytes) {
-                    tensors.insert(text(&parse(bytes)?, TENSOR_NAME)?, tensor);
+        if *field == GRAPH_NODE {
+            let mut node = read_node(value.bytes()?)?;
+            if node.has_graph() {
+                return None;
+            }
+            for input in &mut node.inputs {
+                if let Some(name) = renamed.get(input) {
+                    input.clone_from(name);
                 }
             }
-            GRAPH_NODE => {
-                let mut node = read_node(value.bytes()?)?;
-                if node.has_graph() {
-                    return None;
-                }
-                for input in &mut node.inputs {
-                    if let Some(name) = renamed.get(input) {
-                        input.clone_from(name);
-                    }
-                }
-                if node.operator == "Identity" && !outputs.contains(node.outputs.first()?) {
-                    renamed.insert(node.outputs[0].clone(), node.inputs.first()?.clone());
-                    continue;
-                }
-                if node.operator == "Constant" {
-                    let tensor = node.rest.iter().find_map(|(id, value)| {
-                        let fields = (*id == NODE_ATTRIBUTE).then(|| parse(value.bytes()?))??;
-                        let tensor = fields.iter().find(|(id, _)| *id == ATTRIBUTE_TENSOR)?;
-                        read_tensor(tensor.1.bytes()?)
-                    });
-                    if let Some(tensor) = tensor {
-                        tensors.insert(node.outputs.first()?.clone(), tensor);
-                    }
-                }
-                nodes.push(Some(node));
+            if node.operator == "Identity" && !outputs.contains(node.outputs.first()?) {
+                renamed.insert(node.outputs[0].clone(), node.inputs.first()?.clone());
+                continue;
             }
-            _ => {}
+            if node.operator == "Constant" {
+                let tensor = node.rest.iter().find_map(|(id, value)| {
+                    let fields = (*id == NODE_ATTRIBUTE).then(|| parse(value.bytes()?))??;
+                    let tensor = fields.iter().find(|(id, _)| *id == ATTRIBUTE_TENSOR)?;
+                    read_tensor(tensor.1.bytes()?)
+                });
+                if let Some(tensor) = tensor {
+                    tensors.insert(node.outputs.first()?.clone(), tensor);
+                }
+            }
+            if matches!(node.operator.as_str(), "Conv" | "Mul" | "Add") {
+                wanted.extend(node.inputs.iter().cloned());
+            }
+            nodes.push(Some(node));
+        }
+    }
+    // The other weights stay as they are, and in some models they are most of the file.
+    for (_, value) in fields.iter().filter(|(id, _)| *id == GRAPH_INITIALIZER) {
+        let bytes = value.bytes()?;
+        let name = text(&parse(bytes)?, TENSOR_NAME)?;
+        if wanted.contains(&name) {
+            if let Some(tensor) = read_tensor(bytes) {
+                tensors.insert(name, tensor);
+            }
         }
     }
 
@@ -636,6 +667,12 @@ pub fn fold(model: &[u8]) -> Option<Vec<u8>> {
         .flatten()
         .flat_map(|n| &n.inputs)
         .collect();
+    let written: HashSet<&String> = graph
+        .nodes
+        .iter()
+        .flatten()
+        .flat_map(|n| &n.outputs)
+        .collect();
     let mut body = Vec::new();
     for node in graph.nodes.iter().flatten() {
         write_bytes(&mut body, GRAPH_NODE, &node.encode());
@@ -655,7 +692,15 @@ pub fn fold(model: &[u8]) -> Option<Vec<u8>> {
     }
     for (field, value) in &fields {
         match *field {
-            GRAPH_NODE | GRAPH_VALUE_INFO => {}
+            GRAPH_NODE => {}
+            GRAPH_VALUE_INFO => {
+                // The values left have the shapes they had. ONNX Runtime needs those to join
+                // the steps of attention and other blocks.
+                let bytes = value.bytes()?;
+                if written.contains(&text(&parse(bytes)?, VALUE_NAME)?) {
+                    write_bytes(&mut body, GRAPH_VALUE_INFO, bytes);
+                }
+            }
             GRAPH_INITIALIZER => {
                 let bytes = value.bytes()?;
                 if used.contains(&text(&parse(bytes)?, TENSOR_NAME)?) {
@@ -676,10 +721,14 @@ pub fn fold(model: &[u8]) -> Option<Vec<u8>> {
     Some(output)
 }
 
-/// The model file, folded when that is possible.
-pub fn load(path: &std::path::Path) -> std::io::Result<Vec<u8>> {
-    let model = std::fs::read(path)?;
-    Ok(fold(&model).unwrap_or(model))
+/// The model at `path`. With `folded`, it has fewer steps when that is possible.
+pub fn load(path: &std::path::Path, folded: bool) -> std::io::Result<ModelSource> {
+    if folded {
+        if let Some(model) = fold(&std::fs::read(path)?) {
+            return Ok(model.into());
+        }
+    }
+    Ok(path.into())
 }
 
 #[cfg(test)]
@@ -779,6 +828,39 @@ mod tests {
     }
 
     #[test]
+    fn known_shapes_stay_with_the_values_that_are_left() {
+        let mut graph = Vec::new();
+        for (operator, inputs, output) in [("Conv", ["x", "w"], "a"), ("Mul", ["a", "w"], "out")] {
+            write_bytes(
+                &mut graph,
+                GRAPH_NODE,
+                &node(operator, &inputs, output, &[]),
+            );
+        }
+        let tensor = Tensor {
+            shape: vec![1, 1, 1, 1],
+            values: vec![2.0],
+        };
+        write_bytes(&mut graph, GRAPH_INITIALIZER, &write_tensor("w", &tensor));
+        for name in ["a", "out"] {
+            let mut info = Vec::new();
+            write_bytes(&mut info, VALUE_NAME, name.as_bytes());
+            write_bytes(&mut graph, GRAPH_VALUE_INFO, &info);
+        }
+        let mut model = Vec::new();
+        write_bytes(&mut model, MODEL_GRAPH, &graph);
+        let folded = fold(&model).unwrap();
+        let model = parse(&folded).unwrap();
+        let known: Vec<_> = parse(model[0].1.bytes().unwrap())
+            .unwrap()
+            .iter()
+            .filter(|(id, _)| *id == GRAPH_VALUE_INFO)
+            .map(|(_, value)| text(&parse(value.bytes().unwrap()).unwrap(), VALUE_NAME).unwrap())
+            .collect();
+        assert_eq!(known, ["out"]);
+    }
+
+    #[test]
     fn a_padded_convolution_gets_its_own_scale_and_shift_step() {
         let pads = integers("pads", &[1, 1, 1, 1]);
         let model = model(
@@ -795,6 +877,33 @@ mod tests {
             ("Conv".to_owned(), vec![vec![1.0, 1.0], vec![2.0, 2.0]])
         );
         assert_eq!(folded[1].1, [vec![5.0, 7.0]]);
+    }
+
+    #[test]
+    fn a_gelu_stays_whole_and_weights_never_become_subnormal() {
+        let model = model(
+            &[
+                node("Div", &["x", "r"], "a", &[]),
+                node("Erf", &["a"], "b", &[]),
+                node("Add", &["b", "one"], "c", &[]),
+                node("Mul", &["x", "c"], "d", &[]),
+                node("Mul", &["d", "half"], "e", &[]),
+                node("Conv", &["e", "w"], "f", &[]),
+                node("Mul", &["f", "tiny"], "out", &[]),
+            ],
+            &[
+                ("r", &[1], &[1.5]),
+                ("one", &[1], &[1.0]),
+                ("half", &[1], &[0.5]),
+                ("tiny", &[1], &[1e-20]),
+                ("w", &[1, 2, 1, 1], &[1.0, 1e-20]),
+            ],
+        );
+        let folded = steps(&fold(&model).unwrap());
+        let operators: Vec<_> = folded.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(operators, ["Div", "Erf", "Add", "Mul", "Mul", "Conv"]);
+        assert_eq!(folded[4].1, [vec![0.5]]);
+        assert_eq!(folded[5].1, [vec![1e-20, 0.0], vec![0.0]]);
     }
 
     #[test]

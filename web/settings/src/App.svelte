@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount, tick, type Snippet } from "svelte";
   import { ui, load, eventLoop, save, run, dispose, refreshAutomaticSelections } from "./lib/state.svelte";
-  import {catalogView,refreshModules,onAutomaticSelection} from "./lib/modules.svelte";
+  import {catalogView,downloading,refreshModules,onAutomaticSelection} from "./lib/modules.svelte";
   import { api } from "./lib/api";
   import { pages, searchEntries, fuzzyScore } from "./lib/settings";
   import Icon from "./components/Icon.svelte";
@@ -112,7 +112,11 @@
   onMount(() => {
     if (embedded) return;
     onAutomaticSelection(refreshAutomaticSelections);
-    const refreshTimer=setInterval(()=>{if(!document.hidden)void refreshModules().catch(()=>{});},2000);
+    // Every answer checks each model's files, so ask often only during a download.
+    const refreshNow=()=>{idleTicks=0;if(!document.hidden)void refreshModules().catch(()=>{});};
+    let idleTicks=0,wasBusy=false;
+    const refreshTimer=setInterval(()=>{const busy=downloading();if(busy||wasBusy||(document.hasFocus()&&++idleTicks>=5))refreshNow();wasBusy=busy;},2000);
+    window.addEventListener("focus",refreshNow);
     void refreshModules().catch(()=>{});
     const controller = new AbortController();
     void run(async () => {
@@ -135,6 +139,7 @@
     return () => {
       onAutomaticSelection();
       clearInterval(refreshTimer);
+      window.removeEventListener("focus",refreshNow);
       controller.abort();
       dispose();
       window.removeEventListener("settings-close-request", close);

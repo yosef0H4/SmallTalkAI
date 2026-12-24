@@ -44,6 +44,8 @@ if f"'{icon}'" not in builder or f"SetupIconFile=smalltalkai-portable\\{icon}" n
 if not all(f"IconFilename: \"{{app}}\\{icon}\"" in line for line in setup.splitlines() if line.startswith('Name: "{') and 'Filename:' in line):
     errors.append("an installed shortcut is missing the branded Windows icon")
 entry_points = [line for line in setup.splitlines() if line.startswith('Filename:') or (line.startswith('Name: "{') and 'Filename:' in line)]
+# The installer also runs each program once, hidden and only for its help, so that its first real start is fast.
+entry_points = [line for line in entry_points if 'Parameters: "--help"' not in line or 'Flags: runhidden nowait' not in line]
 if len(entry_points) != 4 or any(r'Filename: "{app}\SmallTalkAI.exe"' not in line for line in entry_points):
     errors.append("installed shortcuts and post-install launch must use the native launcher")
 if errors:

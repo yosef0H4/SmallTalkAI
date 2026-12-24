@@ -21,7 +21,7 @@
   import { androidConfig, savedConfig, type SavedConfig } from "./config";
 
   type Model = {file: string; family: string; engine: string; languages: string[]; quant: string; mb: number; installed: boolean};
-  type Toggle = "autoStart" | "autoReturn" | "haptics";
+  type Toggle = "autoStart" | "autoReturn" | "haptics" | "moveByWords" | "deleteWords";
   type State = Record<Toggle, boolean> & {
     lang: "en" | "ar"; labels: Record<string, string>; mic: boolean; keyboard: boolean; floatingAllowed: boolean; floating: boolean;
     models: Model[]; languages: string[]; allLanguages: string[];
@@ -212,6 +212,8 @@
         onselect={value => send("talkMode", { value })} />
       {@render toggle("autoStart", "android.setup.autoStart", phone.talkMode === "hold")}
       {@render toggle("autoReturn", "android.setup.autoReturn")}
+      {@render toggle("moveByWords", "android.setup.moveByWords")}
+      {@render toggle("deleteWords", "android.setup.deleteWords")}
       {@render toggle("haptics", "android.setup.haptics")}
     </Group>
 

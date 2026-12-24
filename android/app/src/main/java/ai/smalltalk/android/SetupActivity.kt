@@ -254,6 +254,7 @@ class SetupActivity : Activity(), Downloader.Listener {
             .put("gpu", gpuAvailable).put("gpuError", if (gpuInUse && prefs.gpuError.isNotEmpty())
                 strings.t("android.setup.gpuFailed", "error" to prefs.gpuError) else "")
             .put("talkMode", prefs.talkMode).put("autoStart", prefs.autoStart).put("autoReturn", prefs.autoReturn).put("haptics", prefs.haptics)
+            .put("moveByWords", prefs.moveByWords).put("deleteWords", prefs.deleteWords)
         notice = ""
         showReader = false
         web.evaluateJavascript("window.receiveSettings?.(JSON.parse(" + JSONObject.quote(state.toString()) + "))", null)
@@ -310,6 +311,8 @@ class SetupActivity : Activity(), Downloader.Listener {
             "autoStart" -> prefs.autoStart = enabled
             "autoReturn" -> prefs.autoReturn = enabled
             "haptics" -> prefs.haptics = enabled
+            "moveByWords" -> prefs.moveByWords = enabled
+            "deleteWords" -> prefs.deleteWords = enabled
         }
     }
 

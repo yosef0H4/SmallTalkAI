@@ -23,7 +23,8 @@ const f = require("./settings-fixture.cjs");
       "the clipboard notice setting is hidden on Windows",
     );
     await page.locator("#settings-search").fill("Clipboard buffer notices");
-    assert.equal(await page.locator('[role="option"]').count(), 0);
+    // The search is fuzzy, so other settings may still match.
+    assert.equal(await page.getByRole("option", { name: /Clipboard buffer notices/ }).count(), 0);
 
     f.options.platform = "linux";
     await page.reload();

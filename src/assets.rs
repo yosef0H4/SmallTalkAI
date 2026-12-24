@@ -39,6 +39,11 @@ pub(crate) fn hex(bytes: &[u8]) -> String {
 }
 
 pub fn catalog() -> Vec<Asset> {
+    static CATALOG: std::sync::LazyLock<Vec<Asset>> = std::sync::LazyLock::new(read_catalog);
+    CATALOG.clone()
+}
+
+fn read_catalog() -> Vec<Asset> {
     let mut assets: Vec<Asset> =
         serde_json::from_str(include_str!("../assets/catalog/downloads.json"))
             .expect("validated asset catalog");

@@ -14,8 +14,11 @@ pub fn ort_library(runtime: &Path) -> PathBuf {
     ))
 }
 
-fn provider(index: Option<u32>) -> ort::ep::WebGPU {
-    let provider = ort::ep::WebGPU::default();
+fn provider(index: Option<u32>, library: &Path) -> ort::ep::WebGPU {
+    let mut provider = ort::ep::WebGPU::default();
+    if let Some(cache) = reader_core::program_cache::interface("ocr", library) {
+        provider = provider.with_arbitrary_config("dawnCacheInterface", cache);
+    }
     match index {
         Some(index) => provider.with_arbitrary_config("adapterIndex", index.to_string()),
         None => provider.with_arbitrary_config("powerPreference", "high-performance"),
@@ -83,9 +86,55 @@ pub fn probe(runtime: &Path) -> Result<()> {
 /// Every OCR session uses this environment. OAR keeps it in a static, so it is
 /// never dropped: on Linux, releasing Dawn at exit after the Vulkan driver has
 /// shut down would crash. Process exit reclaims everything.
-pub fn install_environment(builder: EnvironmentBuilder) -> Result<()> {
-    oar_ocr::core::inference::set_ort_environment(builder.build()?)?;
-    Ok(())
+///
+/// Returns whether the sessions can share one memory pool, which `share_pool` asks for.
+pub fn install_environment(builder: EnvironmentBuilder, share_pool: bool) -> Result<bool> {
+    let environment = builder.build()?;
+    let shared = share_pool && share_memory_pool(&environment);
+    oar_ocr::core::inference::set_ort_environment(environment)?;
+    Ok(shared)
+}
+
+/// One pool of memory for the detector and the recognizer, which never run at the same time. It
+/// grows by what a picture needs. A pool for each would double its size every time instead.
+fn share_memory_pool(environment: &ort::environment::Environment) -> bool {
+    use ort::{sys, AsPointer};
+    const GROW_AS_REQUESTED: i32 = 1;
+    const DEFAULT: i32 = -1;
+    let api = ort::api();
+    let succeeded = |status: sys::OrtStatusPtr| {
+        let failed = !status.0.is_null();
+        if failed {
+            unsafe { (api.ReleaseStatus)(status.0) };
+        }
+        !failed
+    };
+    let mut memory = std::ptr::null_mut();
+    let mut pool = std::ptr::null_mut();
+    unsafe {
+        let shared = succeeded((api.CreateCpuMemoryInfo)(
+            sys::OrtAllocatorType::OrtArenaAllocator,
+            sys::OrtMemType::OrtMemTypeDefault,
+            &mut memory,
+        )) && succeeded((api.CreateArenaCfg)(
+            0,
+            GROW_AS_REQUESTED,
+            DEFAULT,
+            DEFAULT,
+            &mut pool,
+        )) && succeeded((api.CreateAndRegisterAllocator)(
+            environment.ptr().cast_mut(),
+            memory,
+            pool,
+        ));
+        if !pool.is_null() {
+            (api.ReleaseArenaCfg)(pool);
+        }
+        if !memory.is_null() {
+            (api.ReleaseMemoryInfo)(memory);
+        }
+        shared
+    }
 }
 
 #[derive(clap::Args, Debug, Default)]
@@ -103,6 +152,7 @@ impl Options {
         &self,
         environment: EnvironmentBuilder,
         device: &str,
+        library: &Path,
     ) -> Result<(EnvironmentBuilder, bool)> {
         if !self.webgpu {
             return Ok((environment, false));
@@ -112,7 +162,7 @@ impl Options {
             .ok()
             .map(|index| index.parse::<u32>())
             .transpose()?;
-        let ep = provider(index);
+        let ep = provider(index, library);
         let ep = ep.build().error_on_failure();
         Ok((environment.with_execution_providers([ep]), true))
     }

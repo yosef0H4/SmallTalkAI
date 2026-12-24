@@ -115,9 +115,10 @@ open class InferService : Service() {
                     loadedKey = key
                     val loaded = SystemClock.elapsedRealtime()
                     send(reply, MSG_LOADED, 0, Bundle().apply { putLong("ms", loaded - started) })
-                    // Usually the user is still talking. Real audio goes first.
+                    // Usually the user is still talking. Real audio goes first, but a started round
+                    // cannot be stopped. Only a GPU has programs to prepare, so a processor skips it.
                     var round = 0
-                    while (waiting.get() == 0 && Native.warmUp(round++) && gpu) Unit
+                    while (gpu && waiting.get() == 0 && Native.warmUp(round++)) Unit
                     if (round > 0) Log.add(this, "Warmed up in ${SystemClock.elapsedRealtime() - loaded} ms, $round rounds")
                 } else {
                     send(reply, MSG_ERROR, -1, Bundle().apply { putString("error", error) })

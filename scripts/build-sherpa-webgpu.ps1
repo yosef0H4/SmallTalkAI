@@ -39,6 +39,8 @@ if ($LASTEXITCODE -ne 0 -or $head -ne $revision) { throw 'Unexpected Sherpa-ONNX
 $patch = Join-Path $PSScriptRoot 'sherpa-webgpu.patch'
 git -C $SourceDir apply --reverse --check $patch 2>$null
 if ($LASTEXITCODE -ne 0) {
+    # An older version of the patch may still be applied to our own cache.
+    if ($SourceDir -eq (Join-Path $env:TEMP 'smalltalkai-sherpa-webgpu-1.13.8')) { git -C $SourceDir checkout -- . }
     git -C $SourceDir apply $patch
     if ($LASTEXITCODE -ne 0) { throw 'Could not apply the shared Sherpa WebGPU patch' }
 }

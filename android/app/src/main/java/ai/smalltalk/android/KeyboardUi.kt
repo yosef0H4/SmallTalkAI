@@ -8,6 +8,7 @@ import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup
 import android.widget.LinearLayout
 import android.widget.TextView
 
@@ -96,11 +97,13 @@ class KeyView(context: Context, private val palette: Palette, fill: Int, unit: F
 }
 
 /** The keyboard layout: an LCD-style display (waveform + status) above a few big keys. */
-class KeyboardUi(private val context: Context, val palette: Palette, prefs: Prefs, private val strings: Strings) {
+class KeyboardUi(private val context: Context, val palette: Palette, private val prefs: Prefs, private val strings: Strings) {
     private val density = context.resources.displayMetrics.density
     private fun dp(v: Float) = (v * density).toInt()
     private val unit = maxOf(1f, density.coerceAtMost(3f) * 0.75f)
     private val haptics = { prefs.haptics }
+
+    val slide = CursorSlide(palette, density)
 
     val root = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
@@ -155,16 +158,50 @@ class KeyboardUi(private val context: Context, val palette: Palette, prefs: Pref
         text = strings.t("android.key.backWhenDone")
         contentDescription = strings.t("android.key.returnAfter")
         gravity = Gravity.CENTER_VERTICAL
-        compoundDrawablePadding = dp(6f)
-        setPadding(dp(10f), 0, dp(10f), 0)
+        compoundDrawablePadding = dp(4f)
+        setPadding(dp(10f), dp(13f), dp(10f), dp(8f))
     }
 
-    fun setReturnAfter(on: Boolean) {
+    /** The box says what happens after this dictation. The line under it means that it is the default. */
+    fun setReturnAfter(on: Boolean, always: Boolean) {
         returnAfter.isSelected = on
         val box = context.getDrawable(if (on) R.drawable.key_checked else R.drawable.key_unchecked)?.mutate() ?: return
         box.setTint(palette.screenInk)
         box.setBounds(0, 0, dp(15f), dp(15f))
-        returnAfter.setCompoundDrawablesRelative(box, null, null, null)
+        val line = android.graphics.drawable.ColorDrawable(if (always) palette.screenInk else android.graphics.Color.TRANSPARENT)
+        line.setBounds(0, 0, returnAfter.paint.measureText(returnAfter.text.toString()).toInt(), dp(2f))
+        returnAfter.setCompoundDrawablesRelative(box, null, null, line)
+        returnAfter.stateDescription(strings.t(if (always) "android.status.alwaysBack" else "android.status.alwaysStay"))
+    }
+
+    private fun View.stateDescription(text: String) {
+        if (android.os.Build.VERSION.SDK_INT >= 30) stateDescription = text
+    }
+
+    // The keys stay left to right; this line reads in the app's language.
+    private val statusLine = LinearLayout(context).apply {
+        layoutDirection = if (strings.arabic) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
+    }
+
+    private fun sideIcon(hand: String) = when (hand) {
+        "left" -> R.drawable.key_hand_left
+        "right" -> R.drawable.key_hand_right
+        else -> R.drawable.key_full
+    }
+    private fun sideLabel(hand: String) = when (hand) {
+        "left" -> "android.key.handLeft"
+        "right" -> "android.key.handRight"
+        else -> "android.key.handFull"
+    }
+
+    private fun sideKey(hand: String) = icon(sideIcon(hand), sideLabel(hand), 1f).apply {
+        touch = object : KeyTouch {
+            override fun up(key: KeyView, event: MotionEvent, cancelled: Boolean) {
+                if (cancelled) return
+                prefs.hand = hand
+                arrange(moved = true)
+            }
+        }
     }
 
     private val display = LinearLayout(context).apply {
@@ -172,12 +209,7 @@ class KeyboardUi(private val context: Context, val palette: Palette, prefs: Pref
         background = Bevel(palette, palette.screen, unit).apply { sunken = true }
         setPadding(0, dp(6f), 0, 0)
         addView(wave, LinearLayout.LayoutParams(-1, dp(26f)).apply { setMargins(dp(10f), 0, dp(10f), 0) })
-        addView(LinearLayout(context).apply {
-            // The keys stay left to right; this line reads in the app's language.
-            layoutDirection = if (strings.arabic) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
-            addView(status, LinearLayout.LayoutParams(0, -1, 1f).apply { marginStart = dp(10f) })
-            addView(returnAfter, LinearLayout.LayoutParams(-2, -1))
-        }, LinearLayout.LayoutParams(-1, 0, 1f))
+        addView(statusLine, LinearLayout.LayoutParams(-1, 0, 1f))
     }
 
     private fun key(label: String, weight: Float, fill: Int = palette.raised, size: Float = 15f): KeyView =
@@ -187,14 +219,66 @@ class KeyboardUi(private val context: Context, val palette: Palette, prefs: Pref
             layoutParams = LinearLayout.LayoutParams(0, -1, weight).apply { setMargins(dp(2f), dp(2f), dp(2f), dp(2f)) }
         }
 
-    private fun row(height: Float, vararg keys: View) = LinearLayout(context).apply {
-        orientation = LinearLayout.HORIZONTAL
-        keys.forEach { addView(it) }
-        root.addView(this, LinearLayout.LayoutParams(-1, dp(height)))
+    private val keys = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+    private val body = LinearLayout(context)
+
+    private fun row(height: Float, keys: List<Pair<View, Float>>) = LinearLayout(context).apply {
+        for ((key, weight) in keys) {
+            (key.parent as? ViewGroup)?.removeView(key)
+            (key.layoutParams as LinearLayout.LayoutParams).weight = weight
+            addView(key)
+        }
+        this@KeyboardUi.keys.addView(this, LinearLayout.LayoutParams(-1, dp(height)))
     }
 
-    private fun icon(resource: Int, label: String, weight: Float) =
-        key("", weight).apply { showIcon(resource, strings.t(label)) }
+    /** Puts everything that is pressed where the hand is. The display only shows things, so it stays. */
+    private fun arrange(moved: Boolean = false) {
+        val hand = prefs.hand
+        val left = hand == "left"
+        keys.removeAllViews()
+        body.removeAllViews()
+        statusLine.removeAllViews()
+        val full = hand == "full"
+        if (full) {
+            row(44f, listOf(copy, cut, paste, selectAll, undo, redo, settings).map { it to 1f })
+            row(62f, listOf(shift to 1f, again to 1f, talk to 4f, delete to 1f))
+            val side = sideKey(prefs.handSide)
+            row(52f, listOf(back to 1f, side to 1f, language to 1f, space to 3f, enter to 1f))
+            body.addView(keys, LinearLayout.LayoutParams(0, -2, 1f))
+        } else {
+            // Seven columns beside each other would be too narrow for a thumb, which needs about 9 mm.
+            // So there are five, and what is needed most is on the side of the thumb.
+            fun side(height: Float, vararg keys: Pair<View, Float>) = row(height, if (left) keys.reversed() else keys.toList())
+            side(44f, settings to 1f, selectAll to 1f, copy to 1f, cut to 1f, paste to 1f)
+            if (left) side(46f, language to 1f, redo to 1f, undo to 1f, delete to 2f)
+            else side(46f, language to 1f, undo to 1f, redo to 1f, delete to 2f)
+            side(62f, again to 1f, talk to 3f, shift to 1f)
+            side(54f, space to 3f, back to 1f, enter to 1f)
+            val rest = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                for (other in listOf(if (left) "right" else "left", "full")) addView(sideKey(other).apply { background = null },
+                    LinearLayout.LayoutParams(-1, 0, 1f))
+            }
+            val wide = LinearLayout.LayoutParams(minOf(dp(330f), (context.resources.displayMetrics.widthPixels * 0.8f).toInt()), -2)
+            val narrow = LinearLayout.LayoutParams(0, -1, 1f)
+            if (left) { body.addView(keys, wide); body.addView(rest, narrow) }
+            else { body.addView(rest, narrow); body.addView(keys, wide) }
+        }
+        // The box on the display is pressed too.
+        val line = listOf(status to LinearLayout.LayoutParams(0, -1, 1f).apply { marginStart = dp(10f); marginEnd = dp(if (left != strings.arabic && !full) 10f else 0f) },
+            returnAfter to LinearLayout.LayoutParams(-2, -1))
+        val boxFirst = !full && left != strings.arabic
+        for ((view, params) in if (boxFirst) line.reversed() else line) statusLine.addView(view, params)
+        if (moved) {
+            keys.translationX = dp(if (left) 60f else if (full) 0f else -60f).toFloat()
+            keys.alpha = 0.3f
+            keys.animate().translationX(0f).alpha(1f).setDuration(140).start()
+        }
+    }
+
+    // Keys with arrows look alike, so delete, the other keyboard and Enter have their own colors.
+    private fun icon(resource: Int, label: String, weight: Float, color: Int = palette.ink, fill: Int = palette.raised) =
+        key("", weight, fill).apply { showIcon(resource, strings.t(label), color) }
 
     val copy = icon(R.drawable.key_copy, "android.key.copy", 1f)
     val cut = icon(R.drawable.key_cut, "android.key.cut", 1f)
@@ -205,19 +289,38 @@ class KeyboardUi(private val context: Context, val palette: Palette, prefs: Pref
     val settings = icon(R.drawable.key_settings, "android.key.settings", 1f)
 
     val shift = icon(R.drawable.key_shift, "android.key.shift", 1f)
+    /** Stops a dictation while there is one, and otherwise types the last one again. */
+    val again = icon(R.drawable.key_repeat, "android.key.repeat", 1f)
+    // The seven columns of the row above.
     val talk = key("", 4f, fill = palette.titleBar)
-    val delete = icon(R.drawable.key_delete, "android.key.delete", 1f)
+    val delete = icon(R.drawable.key_delete, "android.key.delete", 1f, palette.danger)
 
-    val back = icon(R.drawable.key_back, "android.key.previousKeyboard", 0.9f)
+    val back = icon(R.drawable.key_back, "android.key.previousKeyboard", 0.9f, palette.accent)
     val language = key("EN", 0.9f)
     val space = icon(R.drawable.key_space, "android.key.space", 3.4f)
-    val enter = icon(R.drawable.key_enter, "android.key.enter", 1.1f)
+    val enter = icon(R.drawable.key_enter, "android.key.enter", 1.1f, palette.titleInk, palette.go)
 
     init {
         root.addView(display, LinearLayout.LayoutParams(-1, dp(76f)).apply { setMargins(dp(2f), 0, dp(2f), dp(4f)) })
-        row(44f, copy, cut, paste, selectAll, undo, redo, settings)
-        row(62f, shift, talk, delete)
-        row(52f, back, language, space, enter)
+        root.addView(body, LinearLayout.LayoutParams(-1, -2))
+        arrange()
+        root.overlay.add(slide)
+    }
+
+    /** While the display holds the text of a slide, the finger has the row of the Space key. */
+    fun placeSlide() {
+        val at = IntArray(2).also(space::getLocationInWindow)
+        val origin = IntArray(2).also(root::getLocationInWindow)
+        slide.setBounds(0, 0, root.width, root.height)
+        val top = (at[1] - origin[1]).toFloat()
+        slide.stand(top, top + space.height, display.height.toFloat())
+    }
+
+    fun setAgain(cancels: Boolean, available: Boolean) {
+        if (cancels) again.showIcon(R.drawable.key_close, strings.t("android.key.cancel"), palette.titleInk)
+        else again.showIcon(R.drawable.key_repeat, strings.t("android.key.repeat"))
+        again.bevel.fill(if (cancels) palette.stop else palette.raised)
+        again.alpha = if (cancels || available) 1f else 0.45f
     }
 
     fun setTalking(active: Boolean, hint: String) {

@@ -318,6 +318,11 @@ pub struct Registry {
     pub models: Vec<Model>,
 }
 pub fn registry() -> Registry {
+    static REGISTRY: OnceLock<Registry> = OnceLock::new();
+    REGISTRY.get_or_init(read_registry).clone()
+}
+
+fn read_registry() -> Registry {
     let mut registry: Registry =
         serde_json::from_str(include_str!("../../../../assets/catalog/modules.json"))
             .expect("validated module registry");

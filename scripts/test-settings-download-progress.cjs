@@ -26,7 +26,7 @@ async function verifyDownload(page, id, theme) {
   }
   const job = fixture.assetJobs.find(entry => entry.job_id === id);
   job.total = 0;
-  await page.locator(".catalog").filter({ has: row }).locator(".catalog-toolbar button").click();
+  await page.locator(".catalog").filter({ has: row }).locator(".catalog-toolbar .icon-button").click();
   await row.locator("progress:not([value])").waitFor();
   assert.equal(await progress.evaluate(element => element.position), -1,
     "Unknown download size uses indeterminate progress");

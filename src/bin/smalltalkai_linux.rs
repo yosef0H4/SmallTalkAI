@@ -313,7 +313,6 @@ fn daemon(config: Option<PathBuf>) -> Result<()> {
     let stopping = Arc::new(AtomicBool::new(false));
     let signal = Arc::clone(&stopping);
     #[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
-    #[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
     let (stop_requested, stop) = std::io::pipe().context("opening the signal pipe")?;
     let stop = Mutex::new(Some(stop));
     ctrlc::set_handler(move || {

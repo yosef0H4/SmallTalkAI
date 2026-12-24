@@ -52,6 +52,8 @@ def package_dawn(runtime: Path, strip: Path, jni: Path, cache: Path) -> None:
     if head != "11afbd009a7f8c08f4bcf2fc1b265d0df4670fbf":
         sys.exit(f"Unexpected Sherpa-ONNX source: {head}")
     if subprocess.run(["git", "-C", str(source), "apply", "--reverse", "--check", "--ignore-whitespace", str(patch)], capture_output=True).returncode:
+        # An older version of the patch may still be applied.
+        run("git", "-C", source, "checkout", "--", ".")
         run("git", "-C", source, "apply", "--ignore-whitespace", patch)
     # The runtime's own headers, in one folder as Sherpa expects.
     headers = cache / "onnxruntime-include"
@@ -59,7 +61,7 @@ def package_dawn(runtime: Path, strip: Path, jni: Path, cache: Path) -> None:
     headers.mkdir()
     tree = next(path for path in runtime.parents if path.name.startswith("build-"))
     for header in (tree.with_name(tree.name.replace("build-", "src-", 1)) / "include/onnxruntime/core/session").glob("*.h"):
-        shutil.copy(header, headers / header.name)
+        shutil.copy2(header, headers / header.name)  # An unchanged time spares a full rebuild.
     env = dict(os.environ, SHERPA_ONNXRUNTIME_INCLUDE_DIR=headers.as_posix(), SHERPA_ONNXRUNTIME_LIB_DIR=runtime.parent.as_posix())
     # API 26 leaves out NNAPI, which Android has retired and this runtime does not contain.
     run("cmake", "-S", source, "-B", build, "-G", "Ninja", f"-DCMAKE_TOOLCHAIN_FILE={(ndk() / 'build/cmake/android.toolchain.cmake').as_posix()}",

@@ -13,6 +13,7 @@ pub mod native_paths;
 pub mod paddle;
 pub mod processing;
 pub mod processor;
+pub mod program_cache;
 pub mod provider_prompts;
 pub mod provider_url;
 pub mod recorded_action;

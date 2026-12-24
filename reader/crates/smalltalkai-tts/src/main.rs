@@ -14,6 +14,8 @@ use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
 use std::sync::{Arc, Mutex};
 use tracing_subscriber::EnvFilter;
 
+const WARM_UP_AFTER: std::time::Duration = std::time::Duration::from_millis(30);
+
 #[derive(Debug, Clone, Parser)]
 #[command(name = "smalltalkai-tts", about = "Disposable native speech worker")]
 struct Args {
@@ -246,13 +248,11 @@ impl Drop for NativeTts {
 
 /// Kokoro's recurrent layers. They run one small step after another, so on the GPU they spend
 /// more time waiting for each other than on work. The adapter reads one name per line.
-#[cfg(any(target_os = "linux", target_os = "android"))]
 const KOKORO_CPU_NODES: &str = "/text_encoder/lstms.0/LSTM\n/text_encoder/lstms.2/LSTM\n\
     /text_encoder/lstms.4/LSTM\n/lstm/LSTM\n/shared/LSTM\n/text_encoder/lstm/LSTM";
 
 impl NativeTts {
     fn load(args: &Args, provider: &str) -> Result<Self> {
-        #[cfg(any(target_os = "linux", target_os = "android"))]
         if provider == "webgpu" && args.provider == "local_kokoro" {
             std::env::set_var("SMALLTALKAI_SHERPA_WEBGPU_CPU_NODES", KOKORO_CPU_NODES);
         }
@@ -285,6 +285,23 @@ impl NativeTts {
                 args.runtime_dir.join("lib/libsherpa-onnx-c-api.so")
             }
         };
+        if provider == "webgpu" {
+            // The adapter passes this address on to ONNX Runtime. On Windows a library sees the
+            // variables as they were when it was loaded.
+            let runtime = args.runtime_dir.join("lib").join(if cfg!(windows) {
+                "onnxruntime.dll"
+            } else {
+                "libonnxruntime.so"
+            });
+            let runtime = if cfg!(target_os = "android") {
+                library_path.with_file_name("libonnxruntime.so")
+            } else {
+                runtime
+            };
+            if let Some(cache) = reader_core::program_cache::interface("tts", &runtime) {
+                std::env::set_var("SMALLTALKAI_SHERPA_WEBGPU_CACHE", cache);
+            }
+        }
         #[cfg(windows)]
         reader_core::native_paths::configure_windows_dll_search(&args.runtime_dir, &library_path)?;
         #[cfg(windows)]
@@ -1310,6 +1327,22 @@ fn prepare(args: &Args, state: &mut EngineState, device: &str) -> Result<()> {
     })
 }
 
+/// Speaks one word and drops the sound. The graphics driver compiles its programs for a voice at
+/// the first use, which takes longer than speaking a sentence.
+fn warm_up(state: &EngineState) -> Result<()> {
+    let Some(engine) = state.engine.as_ref().filter(|_| state.provider == "webgpu") else {
+        return Ok(());
+    };
+    let voice = if engine.supertonic {
+        "sid:0"
+    } else {
+        "af_heart"
+    };
+    engine
+        .synthesize("Ready.", voice, 1.0, "en", None, &AtomicBool::new(false))
+        .map(|_| ())
+}
+
 fn load_engine(args: &Args, state: &mut EngineState, device: &str) -> Result<()> {
     if args.webgpu {
         let provider = if device == "cpu" { "cpu" } else { "webgpu" };
@@ -1591,16 +1624,27 @@ fn main() -> Result<()> {
     let control = Arc::new(Mutex::new(WorkerControl::default()));
     let cancelled = Arc::new(AtomicBool::new(false));
     let input = start_control_reader(Arc::clone(&control), Arc::clone(&cancelled));
-    while let Ok(message) = input.recv() {
+    let mut waiting = None;
+    while let Some(message) = waiting.take().or_else(|| input.recv().ok()) {
         let request = match message {
             InputMessage::Request(request) => request,
             InputMessage::Error(error) => bail!("reading worker request: {error}"),
         };
+        let cold = matches!(request, WorkerRequest::Prepare { .. }) && state.engine.is_none();
         activate_request(&request, &control, &cancelled);
         let stop = process_request(&args, &client, &mut state, &cancelled, request.clone());
         finish_request(&request, &control, &cancelled);
         if stop? {
             break;
+        }
+        if cold {
+            // Text that is already there compiles the same programs, and must not wait for this.
+            waiting = input.recv_timeout(WARM_UP_AFTER).ok();
+            if waiting.is_none() {
+                if let Err(error) = warm_up(&state) {
+                    tracing::warn!("preparing the graphics programs failed: {error:#}");
+                }
+            }
         }
     }
     Ok(())

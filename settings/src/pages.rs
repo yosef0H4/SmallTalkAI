@@ -129,6 +129,7 @@ pub const PAGES: [Page; 6] = [
                 "win.look",
                 subtitles::look,
                 &[
+                    "subtitles.style",
                     "subtitles.text_size",
                     "subtitles.lines",
                     "subtitles.background",
@@ -325,6 +326,7 @@ const NAMES: &[(usize, usize, &[&str])] = &[
         3,
         1,
         &[
+            "win.subs_style",
             "win.subs_size",
             "win.subs_lines",
             "win.subs_background",
@@ -540,6 +542,7 @@ const AREAS: &[(&str, &[&str])] = &[
     (
         "win.look",
         &[
+            "subtitles.style",
             "subtitles.text_size",
             "subtitles.lines",
             "subtitles.background",

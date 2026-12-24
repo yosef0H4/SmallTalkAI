@@ -52,6 +52,7 @@ pub fn choice(config: &AppConfig) -> Result<(PathBuf, InferenceDevice, Option<us
 #[cfg(all(test, any(windows, target_os = "linux")))]
 mod tests {
     use super::{live::Caption, panel::Look, window};
+    use crate::config::SubtitleStyle as Style;
 
     /// Set SUBTITLES_PICTURES to a folder to look at the result.
     #[test]
@@ -72,12 +73,15 @@ mod tests {
             "مرحبًا بكم في هذا البرنامج، واليوم سنتحدث عن",
             " الترجمة المباشرة",
         );
-        for (name, caption, background, unlocked) in [
-            ("usual", &english, 70, false),
-            ("words-only", &english, 0, false),
-            ("arabic", &arabic, 70, false),
-            ("move", &caption("", ""), 70, true),
+        for (name, caption, style, background, unlocked) in [
+            ("outline", &english, Style::Outline, 0, false),
+            ("shadow", &english, Style::Shadow, 0, false),
+            ("yellow", &english, Style::Yellow, 0, false),
+            ("box", &english, Style::Box, 70, false),
+            ("arabic", &arabic, Style::Outline, 0, false),
+            ("move", &caption("", ""), Style::Box, 70, true),
         ] {
+            look.style = style;
             look.background = background;
             let (width, height, pixels) = window::render(caption, &look, 760, unlocked).unwrap();
             assert_eq!(pixels.len(), (width * height) as usize);

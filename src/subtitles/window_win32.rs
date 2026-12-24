@@ -289,6 +289,7 @@ impl Painter {
             stride,
             (width, height),
             look,
+            line_height,
             held,
         );
         Some(height)

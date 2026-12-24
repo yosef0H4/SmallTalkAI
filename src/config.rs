@@ -677,7 +677,8 @@ pub struct SubtitlesConfig {
     /// Points, as in a text editor.
     pub text_size: u32,
     pub lines: u32,
-    /// Percent. 0 shows only the words, 100 hides what is behind them.
+    pub style: SubtitleStyle,
+    /// How dark the box of the "box" style is, in percent.
     pub background: u32,
     /// Percent of the screen: the middle of the subtitles, their lower edge, and their width.
     #[serde(serialize_with = "tenths")]
@@ -701,6 +702,29 @@ pub enum SubtitleSource {
     App,
     Microphone,
 }
+/// What keeps the words readable on any picture.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SubtitleStyle {
+    /// White with a black outline.
+    #[default]
+    Outline,
+    /// White with a soft shadow.
+    Shadow,
+    /// Yellow with a black outline, as in old films.
+    Yellow,
+    /// White on a dark box.
+    Box,
+}
+impl SubtitleStyle {
+    /// The colours of settled words and of those that may still change.
+    pub fn inks(self) -> [u32; 2] {
+        match self {
+            Self::Yellow => [0xff_e14d, 0xfa_f0b4],
+            _ => [0xff_ffff, 0xa9_c6e6],
+        }
+    }
+}
 impl Default for SubtitlesConfig {
     fn default() -> Self {
         Self {
@@ -713,6 +737,7 @@ impl Default for SubtitlesConfig {
             graphics_card: None,
             text_size: 18,
             lines: 2,
+            style: SubtitleStyle::default(),
             background: 70,
             x: 50.0,
             y: 92.0,
@@ -726,6 +751,14 @@ impl Default for SubtitlesConfig {
     }
 }
 impl SubtitlesConfig {
+    /// How dark the box behind the words is, in percent. Only one style has a box.
+    pub fn box_darkness(&self) -> u32 {
+        if self.style == SubtitleStyle::Box {
+            self.background
+        } else {
+            0
+        }
+    }
     pub const TEXT_SIZE: std::ops::RangeInclusive<u32> = 8..=72;
     pub const LINES: std::ops::RangeInclusive<u32> = 1..=8;
 }

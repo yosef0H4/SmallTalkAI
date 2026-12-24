@@ -12,6 +12,9 @@ They stay on top of other windows. On a computer clicks go through the words. Po
 three small marks show: a line to move them, a corner to resize them, and a lock. The marks leave
 when the pointer rests. On a phone one finger moves the subtitles and two fingers resize them.
 
+The words can be white with a black outline (the usual style), white with a soft shadow, yellow
+with a black outline, or white on a dark box. Only the box has a setting for how dark it is.
+
 The lock is optional. It keeps them in place and lets everything through. Lock them on the
 subtitles, in Settings or with a shortcut; unlock them in Settings or with a shortcut.
 

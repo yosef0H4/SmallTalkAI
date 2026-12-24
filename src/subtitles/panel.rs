@@ -1,12 +1,9 @@
 //! What the subtitle window looks like, shared by Windows and Linux. Platforms only measure and
 //! draw text, and put the finished pixels on the screen.
 use super::live::Caption;
+use crate::config::SubtitleStyle;
 
-const INK: [u32; 3] = [0xff, 0xff, 0xff];
-/// Words that may still change.
-const UNSURE: [u32; 3] = [0xa9, 0xc6, 0xe6];
 const BACKGROUND: [u32; 3] = [0x17, 0x16, 0x1f];
-/// Inside of the padlock.
 /// Text is drawn in these on black, so each pixel says how much of both covers it.
 pub const SETTLED_MASK: u32 = 0xff_0000;
 pub const UNSURE_MASK: u32 = 0x00_ff00;
@@ -26,6 +23,7 @@ pub struct Look {
     pub place: Place,
     pub text_size: u32,
     pub lines: usize,
+    pub style: SubtitleStyle,
     pub background: u32,
     /// Clicks go through the window to what is behind it.
     pub locked: bool,
@@ -49,7 +47,8 @@ impl Look {
             },
             text_size: config.text_size,
             lines: config.lines as usize,
-            background: config.background,
+            style: config.style,
+            background: config.box_darkness(),
             locked: config.locked,
             hint: hint.to_owned(),
         }
@@ -381,51 +380,91 @@ pub fn text_width(width: i32, line_height: i32) -> i32 {
     (width - 2 * padding(line_height).0).max(1)
 }
 
+/// How much of the dark edge around the words covers each pixel.
+fn edges(mask: &[u32], width: usize, style: SubtitleStyle, line_height: i32) -> Vec<u32> {
+    let thick = (line_height as f32 / 13.0).max(1.0);
+    // How far the edge lies from the words, how wide it is, and how it fades.
+    let (shift, reach) = match style {
+        SubtitleStyle::Outline | SubtitleStyle::Yellow => (0.0, thick),
+        SubtitleStyle::Shadow => (thick * 0.7, thick * 2.2),
+        SubtitleStyle::Box => (0.0, 1.0),
+    };
+    let far = (shift + reach).ceil() as i32;
+    let mut brush = Vec::new();
+    for y in -far..=far {
+        for x in -far..=far {
+            let away = (x as f32 - shift).hypot(y as f32 - shift);
+            let strength = if style == SubtitleStyle::Shadow {
+                (1.3 * (1.0 - away / (reach + 1.0))).clamp(0.0, 1.0)
+            } else {
+                (reach + 0.5 - away).clamp(0.0, 1.0)
+            };
+            if strength > 0.0 {
+                brush.push((x, y, (strength * 255.0) as u32));
+            }
+        }
+    }
+    let height = (mask.len() / width.max(1)) as i32;
+    let mut edges = vec![0; mask.len()];
+    // Most pixels have no text, so it is quicker to spread the few that do.
+    for (at, &covered) in mask.iter().enumerate().filter(|(_, covered)| **covered > 0) {
+        let (left, top) = ((at % width) as i32, (at / width) as i32);
+        for &(x, y, strength) in &brush {
+            let (x, y) = (left + x, top + y);
+            if (0..width as i32).contains(&x) && (0..height).contains(&y) {
+                let edge: &mut u32 = &mut edges[y as usize * width + x as usize];
+                *edge = (*edge).max(covered * strength / 255);
+            }
+        }
+    }
+    edges
+}
+
 /// Turns drawn text into transparent, premultiplied pixels.
-pub fn finish(pixels: &mut [u32], stride: usize, size: (i32, i32), look: &Look, held: bool) {
+pub fn finish(
+    pixels: &mut [u32],
+    stride: usize,
+    size: (i32, i32),
+    look: &Look,
+    line_height: i32,
+    held: bool,
+) {
     let (width, height) = (size.0 as usize, size.1 as usize);
-    let coverage = |pixel: u32| ((pixel >> 16) & 255).max((pixel >> 8) & 255);
     let mask: Vec<u32> = pixels
         .chunks(stride)
         .take(height)
         .flat_map(|row| &row[..width])
-        .copied()
+        .map(|pixel| ((pixel >> 16) & 255).max((pixel >> 8) & 255))
         .collect();
-    let at = |x: usize, y: usize| mask[y * width + x];
+    let edges = edges(&mask, width, look.style, line_height);
     let background = if held {
         look.background.max(50)
     } else {
         look.background
     } * 255
         / 100;
+    let boxed = look.style == SubtitleStyle::Box;
+    let dark = if boxed { BACKGROUND } else { [0; 3] };
+    let inks = look
+        .style
+        .inks()
+        .map(|ink| [ink >> 16, (ink >> 8) & 255, ink & 255]);
     for y in 0..height {
         for x in 0..width {
-            let pixel = at(x, y);
-            // A thin dark edge keeps words readable on a light picture.
-            let mut edge = coverage(pixel);
-            if background < 230 {
-                for (x, y) in [
-                    (x.wrapping_sub(1), y),
-                    (x + 1, y),
-                    (x, y.wrapping_sub(1)),
-                    (x, y + 1),
-                    (x + 1, y + 1),
-                ] {
-                    if x < width && y < height {
-                        edge = edge.max(coverage(at(x, y)));
-                    }
-                }
-            }
-            let behind = background.max(edge * 9 / 10);
-            let covered = coverage(pixel);
-            let ink = if (pixel >> 8) & 255 > (pixel >> 16) & 255 {
-                UNSURE
-            } else {
-                INK
+            let pixel = pixels[y * stride + x];
+            let covered = mask[y * width + x];
+            let edge = edges[y * width + x];
+            // On a box the edge only helps while the box is not dark enough.
+            let edge = match (boxed, background < 230) {
+                (true, true) => edge * 9 / 10,
+                (true, false) => 0,
+                (false, _) => edge,
             };
+            let behind = background.max(edge);
+            let ink = inks[usize::from((pixel >> 8) & 255 > (pixel >> 16) & 255)];
             let alpha = covered + behind * (255 - covered) / 255;
             let channel = |index: usize| {
-                (ink[index] * covered + BACKGROUND[index] * behind * (255 - covered) / 255) / 255
+                (ink[index] * covered + dark[index] * behind * (255 - covered) / 255) / 255
             };
             pixels[y * stride + x] = alpha << 24 | channel(0) << 16 | channel(1) << 8 | channel(2);
         }
@@ -580,11 +619,12 @@ mod tests {
     #[test]
     fn pixels_are_premultiplied() {
         let look = Look {
+            style: SubtitleStyle::Box,
             background: 50,
             ..Default::default()
         };
         let mut pixels = vec![0, SETTLED_MASK, UNSURE_MASK, 0, 0, 0, 0, 0];
-        finish(&mut pixels, 4, (4, 2), &look, false);
+        finish(&mut pixels, 4, (4, 2), &look, 10, false);
         assert_eq!(pixels[1], 0xffff_ffff);
         assert_eq!(pixels[2], 0xffa9_c6e6);
         assert_eq!(pixels[7] >> 24, 127);

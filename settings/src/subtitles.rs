@@ -6,8 +6,9 @@ use crate::platform::{phone, shown};
 use crate::state::App;
 use crate::still::{col, el, row};
 use crate::words::t;
-use rune::El;
+use rune::{Color, El};
 use serde_json::{json, Value};
+use smalltalkai::config::SubtitleStyle;
 use smalltalkai::subtitles::RECOMMENDED;
 
 impl App {
@@ -175,6 +176,78 @@ fn model(s: &App, file: &str) -> Vec<El> {
     parts
 }
 
+const STYLES: [(&str, &str); 4] = [
+    ("outline", "win.subs_style_outline"),
+    ("shadow", "win.subs_style_shadow"),
+    ("yellow", "win.subs_style_yellow"),
+    ("box", "win.subs_style_box"),
+];
+fn style(s: &App) -> SubtitleStyle {
+    serde_json::from_value(s.get("subtitles.style").clone()).unwrap_or_default()
+}
+/// One line of subtitles in the chosen style.
+fn styled(words: &str, style: SubtitleStyle, text: f32, size: (f32, f32)) -> El {
+    let font = rune::TextStyle::new(text, 400.0).family(rune::Family::Sans);
+    let copy = |x: f32, y: f32, color: Color| {
+        row()
+            .absolute(x, y)
+            .size(size.0, size.1)
+            .items_center()
+            .child(line(words.to_owned(), color).font(font))
+    };
+    let thick = (text / 10.0).max(0.6);
+    let edge: &[(f32, f32)] = match style {
+        SubtitleStyle::Outline | SubtitleStyle::Yellow => &[
+            (-1.0, 0.0),
+            (1.0, 0.0),
+            (0.0, -1.0),
+            (0.0, 1.0),
+            (-0.7, -0.7),
+            (0.7, -0.7),
+            (-0.7, 0.7),
+            (0.7, 0.7),
+        ],
+        SubtitleStyle::Shadow => &[(0.6, 0.6), (1.0, 1.0)],
+        SubtitleStyle::Box => &[],
+    };
+    let mut parts = el().size(size.0, size.1);
+    for (x, y) in edge {
+        parts = parts.child(copy(x * thick, y * thick, hx(0)));
+    }
+    parts.child(copy(0.0, 0.0, hx(style.inks()[0])))
+}
+/// The words at a readable size, over something light and something dark.
+fn sample(s: &App) -> El {
+    let style = style(s);
+    let words = t("win.subs_sample");
+    let words = words.lines().next().unwrap_or_default().to_owned();
+    let size = (if phone() { 330.0 } else { 380.0 }, 48.0);
+    let mut picture = el()
+        .size(size.0, size.1)
+        .clip_x()
+        .clip_y()
+        .fill(hx(0x3B7AB8))
+        .child(
+            el().absolute(0.0, 0.0)
+                .size(size.0 / 2.0, size.1)
+                .fill(hx(0xE8EEF2)),
+        );
+    if style == SubtitleStyle::Box {
+        picture = picture.child(
+            el().absolute(8.0, 8.0)
+                .size(size.0 - 16.0, size.1 - 16.0)
+                .fill(hx(0x17161F))
+                .opacity(s.num("subtitles.background") as f32 / 100.0),
+        );
+    }
+    let inside = (size.0 - 32.0, size.1);
+    picture.child(
+        el().absolute(16.0, 0.0)
+            .size(inside.0, inside.1)
+            .child(styled(&words, style, 18.0, inside)),
+    )
+}
+
 pub fn look(s: &App) -> El {
     flow(
         s,
@@ -185,6 +258,8 @@ pub fn look(s: &App) -> El {
                 "win.look",
                 "",
                 [
+                    pick(s, "subtitles.style", "win.subs_style", &STYLES, true),
+                    sample(s),
                     dial(
                         s,
                         "subtitles.text_size",
@@ -207,7 +282,7 @@ pub fn look(s: &App) -> El {
                         "win.subs_background",
                         range(0.0, 100.0, 5.0),
                         "%",
-                        true,
+                        style(s) == SubtitleStyle::Box,
                     ),
                 ],
             ),
@@ -256,13 +331,12 @@ fn preview(s: &App) -> El {
             .map(|drag| drag.1);
         live.unwrap_or_else(|| s.num(path)) as f32
     };
-    // A 1080p screen at the usual scale, or the lower half of a phone held upright.
+    // A 1080p screen at the usual scale, or a part of a phone held upright.
     let (width, height, screen, scale) = if phone() {
         (240.0, 200.0, 480.0, 240.0 / 412.0)
     } else {
         (320.0, 180.0, 180.0, 320.0 / 1920.0 * 96.0 / 72.0)
     };
-    let cut = screen - height;
     let text = (number("subtitles.text_size") * scale).max(3.0);
     let lines = number("subtitles.lines").round().max(1.0) as usize;
     let line_height = text * 1.25;
@@ -271,10 +345,11 @@ fn preview(s: &App) -> El {
     let left =
         (width * number("subtitles.x") / 100.0 - box_width / 2.0).clamp(0.0, width - box_width);
     let top = (screen * number("subtitles.y") / 100.0 - box_height)
-        .clamp(0.0, (screen - box_height).max(0.0))
-        - cut;
+        .clamp(0.0, (screen - box_height).max(0.0));
+    // The lower part, or higher up when that is where the subtitles are.
+    let top = top - (top - text).clamp(0.0, screen - height);
     let words = t("win.subs_sample");
-    let font = rune::TextStyle::new(text, 400.0).family(rune::Family::Sans);
+    let style = style(s);
     let mut body = col()
         .absolute(left, top)
         .size(box_width, box_height)
@@ -286,16 +361,19 @@ fn preview(s: &App) -> El {
         .absolute(left, top)
         .size(box_width, box_height)
         .fill(hx(0x17161F))
-        .opacity(number("subtitles.background") / 100.0);
+        .opacity(if style == SubtitleStyle::Box {
+            number("subtitles.background") / 100.0
+        } else {
+            0.0
+        });
     for index in 0..lines {
         let part = words.lines().nth(index % 2).unwrap_or_default().to_owned();
-        body = body.child(
-            row()
-                .w_full()
-                .h(line_height)
-                .items_center()
-                .child(line(part, WHITE).font(font)),
-        );
+        body = body.child(styled(
+            &part,
+            style,
+            text,
+            (box_width - text * 1.2, line_height),
+        ));
     }
     let picture = el()
         .absolute(2.0, 2.0)

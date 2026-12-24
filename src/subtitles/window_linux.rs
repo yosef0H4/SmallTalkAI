@@ -389,7 +389,7 @@ fn paint(caption: &Caption, look: &Look, width: i32, held: bool) -> Option<Image
         if !before.is_empty() {
             return None;
         }
-        finish(pixels, stride, (width, height), look, held);
+        finish(pixels, stride, (width, height), look, line_height, held);
     }
     Some(Image {
         surface,

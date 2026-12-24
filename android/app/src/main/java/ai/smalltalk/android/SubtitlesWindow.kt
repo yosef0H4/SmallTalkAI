@@ -29,6 +29,13 @@ class SubtitlesWindow(context: Context, private val strings: Strings, private va
     private val frame = android.graphics.Paint().apply { style = android.graphics.Paint.Style.STROKE; color = 0x60FFFFFF; strokeWidth = dp(1).toFloat() }
     private val padlock = Glyph(context, R.drawable.key_lock, 0xFFB4B2AE.toInt(), 20)
     private val ink = TextPaint(TextPaint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
+    /** Draws the outline of the words, under them. */
+    private val outline = TextPaint(TextPaint.ANTI_ALIAS_FLAG).apply {
+        color = Color.BLACK
+        style = android.graphics.Paint.Style.STROKE
+        strokeJoin = android.graphics.Paint.Join.ROUND
+    }
+    private var edge: StaticLayout? = null
     private val shade = android.graphics.Paint().apply { color = BACK }
     private val button = dp(48)
     private var look = JSONObject()
@@ -56,8 +63,16 @@ class SubtitlesWindow(context: Context, private val strings: Strings, private va
     fun look(next: JSONObject) {
         look = next
         ink.textSize = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, next.getInt("text_size").toFloat(), resources.displayMetrics)
-        // Keeps words readable on a light picture.
-        if (next.getInt("background") < 90) ink.setShadowLayer(dp(2).toFloat(), 0f, 0f, BACK) else ink.clearShadowLayer()
+        ink.color = next.getJSONArray("inks").getInt(0) or OPAQUE
+        // The sizes of src/subtitles/panel.rs.
+        val thick = maxOf(1f, ink.fontSpacing / 13)
+        outline.textSize = ink.textSize
+        outline.strokeWidth = 2 * thick
+        when (next.getString("style")) {
+            "shadow" -> ink.setShadowLayer(thick * 2, thick * 0.7f, thick * 0.7f, Color.BLACK)
+            "box" -> if (next.getInt("background") < 90) ink.setShadowLayer(dp(2).toFloat(), 0f, 0f, BACK) else ink.clearShadowLayer()
+            else -> ink.clearShadowLayer()
+        }
         val locked = next.getBoolean("locked")
         if (locked) held = false
         place.flags = if (locked) THROUGH else TOUCHABLE
@@ -94,13 +109,16 @@ class SubtitlesWindow(context: Context, private val strings: Strings, private va
         if (look.length() == 0) return
         val words = SpannableStringBuilder(if (unsure.isEmpty()) settled.trimEnd() else settled).append(unsure)
         if (words.isEmpty()) words.append(status.ifEmpty { if (held) strings.t("android.subtitles.move") else "" })
-        else if (unsure.isNotEmpty()) words.setSpan(ForegroundColorSpan(UNSURE), words.length - unsure.length, words.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        else if (unsure.isNotEmpty()) words.setSpan(ForegroundColorSpan(look.getJSONArray("inks").getInt(1) or OPAQUE), words.length - unsure.length, words.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         if (words.isEmpty()) return hide()
         val (wide, high) = screen()
         val width = (wide * look.getDouble("width") / 100).toInt().coerceIn(dp(120), maxOf(wide, dp(120)))
         val room = width - 2 * SIDE
-        val laid = StaticLayout.Builder.obtain(words, 0, words.length, ink, room).setAlignment(Layout.Alignment.ALIGN_NORMAL).build()
+        fun lay(words: CharSequence, paint: TextPaint) =
+            StaticLayout.Builder.obtain(words, 0, words.length, paint, room).setAlignment(Layout.Alignment.ALIGN_NORMAL).build()
+        val laid = lay(words, ink)
         text = laid
+        edge = if (look.getString("style") in listOf("outline", "yellow")) lay(words.toString(), outline) else null
         first = maxOf(0, laid.lineCount - look.getInt("lines"))
         val full = if (resizing) (look.getInt("lines") * ink.fontSpacing).toInt() else 0
         val height = maxOf(laid.height - laid.getLineTop(first), full) + 2 * TOP
@@ -135,6 +153,7 @@ class SubtitlesWindow(context: Context, private val strings: Strings, private va
         canvas.clipRect(0, 0, width, height)
         canvas.translate(SIDE.toFloat(), (height - TOP - laid.height).toFloat())
         canvas.clipRect(-SIDE, laid.getLineTop(first), width, laid.height + TOP)
+        edge?.draw(canvas)
         laid.draw(canvas)
         canvas.restore()
         if (resizing) canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), frame)
@@ -215,8 +234,8 @@ class SubtitlesWindow(context: Context, private val strings: Strings, private va
     private companion object {
         const val TOUCHABLE = LayoutParams.FLAG_NOT_FOCUSABLE or LayoutParams.FLAG_NOT_TOUCH_MODAL or LayoutParams.FLAG_LAYOUT_IN_SCREEN or LayoutParams.FLAG_LAYOUT_NO_LIMITS
         const val THROUGH = TOUCHABLE or LayoutParams.FLAG_NOT_TOUCHABLE
-        /** The colours of src/subtitles/panel.rs. */
+        const val OPAQUE = 0xFF shl 24
+        /** The box of src/subtitles/panel.rs. */
         const val BACK = 0xFF17161F.toInt()
-        const val UNSURE = 0xFFA9C6E6.toInt()
     }
 }

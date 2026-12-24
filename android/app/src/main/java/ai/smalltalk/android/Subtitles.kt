@@ -46,15 +46,29 @@ object Subtitles {
     const val OFF = "off"
     const val ON = "on"
 
+    /** Told to stop, though the process may need a moment to go. */
+    private var ended = false
+
     /** The process may have ended on its own, and this one may have started after it. */
-    fun state(context: Context): String {
-        val running = (context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager).runningAppProcesses.orEmpty()
+    fun state(context: Context) = if (alive(context) && !ended) ON else OFF
+
+    private fun alive(context: Context) =
+        (context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager).runningAppProcesses.orEmpty()
             .any { it.processName.endsWith(":subtitles") }
-        return if (running) ON else OFF
+
+    /** A start sent to a process that is about to go would be lost with it. */
+    fun start(context: Context, consent: Intent?) {
+        if (ended && alive(context)) {
+            Handler(Looper.getMainLooper()).postDelayed({ start(context, consent) }, 100)
+            return
+        }
+        ended = false
+        context.startForegroundService(intent(context, "start").putExtra("consent", consent))
     }
 
     /** Hears from the service: the new state, or that the subtitles were moved. */
     private val news = Messenger(Handler(Looper.getMainLooper()) {
+        if (it.data.getString("state") == OFF) ended = true
         Native.bring("changed", "", "", 2)
         true
     })
@@ -67,6 +81,7 @@ object Subtitles {
         if (body.has("on")) {
             if (!body.getBoolean("on")) {
                 tell(context, "stop")
+                ended = true
                 state = OFF
             } else if (state == OFF) (screen ?: context).startActivity(SubtitlesActivity.intent(context))
         }
@@ -129,7 +144,7 @@ class SubtitlesActivity : Activity() {
     }
 
     private fun start(consent: Intent?) {
-        startForegroundService(Subtitles.intent(this, "start").putExtra("consent", consent))
+        Subtitles.start(applicationContext, consent)
         finish()
     }
 

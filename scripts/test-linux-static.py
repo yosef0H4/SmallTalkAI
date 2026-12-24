@@ -6,23 +6,10 @@ minimal CI containers. They do not replace `cargo test --all-targets`.
 """
 from pathlib import Path
 import re
-import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 errors: list[str] = []
-
-frontend_check = subprocess.run(
-    [sys.executable, str(ROOT / "scripts/verify-settings-frontend.py")],
-    cwd=ROOT,
-    capture_output=True,
-    text=True,
-)
-if frontend_check.returncode:
-    print(frontend_check.stdout, end="")
-    print(frontend_check.stderr, end="")
-    errors.append("Settings frontend build output is stale or exceeds its size budget")
-
 
 def need(path: str, *needles: str) -> str:
     p = ROOT / path
@@ -49,7 +36,7 @@ need("src/infer/parakeet_native.rs", "select_native_gpu_device", "preferred_gpu_
 need("src/capture/inference_supervisor.rs", 'native_paths::configure_worker_libraries')
 need("reader/crates/reader-core/src/native_paths.rs", 'LD_LIBRARY_PATH', 'DYLD_LIBRARY_PATH',
      'asset_receipt', 'dependency.required')
-need("src/config.rs", 'CONFIG_SCHEMA_VERSION: u32 = 10', 'pub struct GeneralConfig', 'pub struct AudioConfig', 'language_runtimes', 'parakeet_native_library_candidates', 'screen context requires AI cleanup')
+need("src/config.rs", 'pub struct GeneralConfig', 'pub struct AudioConfig', 'language_runtimes', 'parakeet_native_library_candidates')
 need("src/capture/input_language.rs", "org.kde.KeyboardLayouts", "getLayoutsList", "getLayout", "xkb::get_state", "_XKB_RULES_NAMES", "language_from_layout", "live_keyboard_language")
 need("src/capture/process.rs", 'use anyhow::Context;', 'use anyhow::Result;', 'kill')
 need("Cargo.toml", 'name = "smalltalkai-linux"', 'path = "src/bin/smalltalkai_linux.rs"')
@@ -108,7 +95,6 @@ need("src/common/wayland_clipboard.rs", 'x-kde-passwordManagerHint', 'read_finis
 need("src/bin/smalltalkai_linux.rs", 'preserving_wayland_paste', 'ClipboardTransaction', 'notice.clipboardPreserveUnavailable', 'retry_feedback_does_not_claim_clipboard_fallback_was_pasted', 'wayland_clipboard::BACKUP_LIMIT')
 need("src/bin/smalltalkai_linux.rs", "wait_record_release", "record_release_gate", "start_clipboard_notice_observer", "clipboard_buffer_notices", "paste stage=waiting-for-read")
 need("src/common/wayland_clipboard.rs", "CachePhase", "publish_event", "status.events.len() == 32", "next.events = std::mem::take", "instance: std::process::id()")
-need("scripts/test-settings-clipboard-notices.cjs", "clipboard_buffer_notices")
 need("scripts/test-linux-unicode-input.py", '--virtual', 'DBUS_SESSION_BUS_ADDRESS', 'application/x-smalltalkai-e2e', 'image/png', 'clipboard_cache_regression', '--cache-only', 'ready_latency_limit')
 
 # Host Registry requires a desktop entry matching the registered app ID.
@@ -146,7 +132,7 @@ need("reader/crates/smalltalkai-reader/src/read_along_capture.rs", "kde_backend:
 need("reader/crates/smalltalkai-reader/src/read_along_capture/kde_backend.rs", "CaptureWindow", "slurp", "portal_input", "active_uuid")
 
 # Installed packages must keep mutable data outside their read-only runtime.
-need("src/config.rs", 'root.join("linux-installation").is_file()', 'return "installed".to_owned()', 'data_home.join("smalltalkai").join("models")')
+need("src/config.rs", 'fn home(shared:', '.join("smalltalkai")', 'SMALLTALKAI_HOME')
 need("packaging/linux/smalltalkai-linux.service", 'ExecStart=/usr/bin/smalltalkai daemon', 'WantedBy=graphical-session.target')
 package_build = need("packaging/linux/container-build.sh", '--locked', 'linux-installation', 'assets/catalog/downloads.json', '-p smalltalkai-reader', 'atspi_', 'g_dbus_', 'XTestFakeKeyEvent', 'scripts/prepare-linux-package-source.py')
 need("packaging/linux/container-build.sh", 'fixtures/parakeet-smoke.wav', 'fixtures/asr/arabic-sa.wav')

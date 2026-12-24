@@ -311,9 +311,19 @@ InsertDelayedPaste() {
     DelayedPasteHwnd := 0
 }
 
+; Clipboard history and other programs open the clipboard for a moment after each change.
+OpenTestClipboard(owner) {
+    Loop 20 {
+        if DllCall("user32\OpenClipboard", "Ptr", owner, "Int")
+            return true
+        DllCall("Sleep", "UInt", 5)
+    }
+    return false
+}
+
 NativeClipboardText() {
     text := ""
-    if DllCall("user32\OpenClipboard", "Ptr", 0, "Int") {
+    if OpenTestClipboard(0) {
         handle := DllCall("user32\GetClipboardData", "UInt", 13, "Ptr")
         if handle {
             text := StrGet(DllCall("kernel32\GlobalLock", "Ptr", handle, "Ptr"), "UTF-16")
@@ -327,7 +337,7 @@ NativeClipboardText() {
 ReadClipboardHistoryMarkers() {
     names := ["ExcludeClipboardContentFromMonitorProcessing", "CanIncludeInClipboardHistory", "CanUploadToCloudClipboard"]
     values := Array()
-    if !DllCall("user32\OpenClipboard", "Ptr", A_ScriptHwnd, "Int")
+    if !OpenTestClipboard(A_ScriptHwnd)
         return "busy"
     try {
         for name in names {

@@ -143,7 +143,6 @@ fn kib(text: &str, key: &str) -> Option<u64> {
 #[cfg(target_os = "linux")]
 fn video(pid: u32) -> Option<u64> {
     use std::collections::HashMap;
-    use std::process::Command;
 
     let mut clients: HashMap<(String, String), u64> = HashMap::new();
     if let Ok(entries) = std::fs::read_dir(format!("/proc/{pid}/fdinfo")) {

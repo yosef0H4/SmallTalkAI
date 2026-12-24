@@ -3013,6 +3013,8 @@ mod tests {
                         "subtitles.runtime",
                         "subtitles.graphics_card",
                         "subtitles.app",
+                        "reading.read_along.sequence",
+                        "reading.read_along.advance_key",
                     ]
                     .contains(key);
                 assert!(known, "{key}");

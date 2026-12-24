@@ -5,10 +5,11 @@ use crate::media;
 use crate::models;
 use crate::platform::{phone, shown};
 use crate::state::{Act, App, Dialog};
+use crate::still::{col, el, row};
 use crate::subtitles;
 use crate::words::matches;
 use crate::words::{self, t, with};
-use rune::{col, el, row, El, Shape, Tx};
+use rune::{El, Shape, Tx};
 use serde_json::{json, Value};
 
 type Draw = fn(&App) -> El;
@@ -91,7 +92,11 @@ pub const PAGES: [Page; 6] = [
         art: "book",
         hint: "win.reading_hint",
         tabs: &[
-            ("win.read", read_page, &["reading.playback.output_device"]),
+            (
+                "win.read",
+                read_page,
+                &["reading.playback.output_device", "voice.speed_percent"],
+            ),
             ("win.along", along_page, &["reading.read_along"]),
             (
                 "win.selection",
@@ -104,6 +109,8 @@ pub const PAGES: [Page; 6] = [
                 &[
                     "reading.speech.excluded_words",
                     "reading.privacy.read_private_copies",
+                    "voice.clean_text",
+                    "voice.currency_words",
                 ],
             ),
         ],
@@ -145,28 +152,9 @@ pub const PAGES: [Page; 6] = [
         art: "chip",
         hint: "win.models_hint",
         tabs: &[
-            (
-                "win.dictation",
-                models::dictation,
-                &[
-                    "speech.selection_mode",
-                    "speech.fallback_language",
-                    "speech.single_model_filename",
-                    "speech.language_models",
-                    "speech.remote_languages",
-                    "speech.provider",
-                ],
-            ),
-            (
-                "win.read_aloud",
-                models::voices,
-                &["reading.speech.selection", "reading.speech.provider"],
-            ),
-            (
-                "win.image_text",
-                models::images,
-                &["reading.ocr.selection", "reading.ocr.provider"],
-            ),
+            ("win.dictation", models::dictation, models::STT_KEYS),
+            ("win.read_aloud", models::voices, models::TTS_KEYS),
+            ("win.image_text", models::images, models::OCR_KEYS),
         ],
     },
     Page {
@@ -440,13 +428,176 @@ pub fn fill(parts: impl IntoIterator<Item = El>) -> El {
 fn gap() -> El {
     el().grow(1.0)
 }
-/// A group, unless this platform does without it.
-pub fn section(id: &str, art: &str, body: impl IntoIterator<Item = El>) -> El {
-    if shown(id) {
-        group(&t(id), art, body)
-    } else {
-        nothing()
+/// What each area's own "Reset" puts back. Areas without settings have no button.
+const AREAS: &[(&str, &[&str])] = &[
+    (
+        "win.how",
+        &[
+            "general.recording_mode",
+            "general.show_shortcuts_mode",
+            "general.linux_hotkey_backend",
+        ],
+    ),
+    (
+        "win.keys",
+        &[
+            "android.talk_mode",
+            "android.auto_start",
+            "android.auto_return",
+            "android.move_words",
+            "android.delete_words",
+            "android.haptics",
+        ],
+    ),
+    ("win.keyboard_languages", &["android.languages"]),
+    (
+        "win.floating",
+        &["android.float_copies", "android.float_shots"],
+    ),
+    ("win.theme", &["general.ui_theme"]),
+    (
+        "win.language_keyboard",
+        &["general.ui_language", "general.capslock_behavior"],
+    ),
+    ("win.starting", &["general.start_at_login"]),
+    ("win.microphone", &["audio"]),
+    (
+        "win.delivery",
+        &[
+            "output.delivery_mode",
+            "output.enabled_delivery_modes",
+            "output.preserve_clipboard",
+        ],
+    ),
+    (
+        "win.typing_speed",
+        &["output.paced_typing_enabled", "output.typing_speed_wpm"],
+    ),
+    (
+        "win.text",
+        &[
+            "output.trailing_space",
+            "output.remove_punctuation",
+            "output.lowercase",
+            "output.capitalize_i",
+        ],
+    ),
+    (
+        "win.cleanup",
+        &[
+            "cleanup.enabled",
+            "cleanup.base_url",
+            "cleanup.model",
+            "cleanup.reasoning_effort",
+            "cleanup.prompt",
+            "cleanup.timeout_ms",
+            "cleanup.max_output_tokens",
+        ],
+    ),
+    ("win.picture", &["cleanup.screenshot"]),
+    (
+        "win.playback",
+        &["reading.playback.output_device", "voice.speed_percent"],
+    ),
+    (
+        "win.turning",
+        &[
+            "reading.read_along.action",
+            "reading.read_along.sequence",
+            "reading.read_along.advance_key",
+            "reading.read_along.background_advance",
+            "reading.read_along.prefetch",
+        ],
+    ),
+    (
+        "win.timing",
+        &[
+            "reading.read_along.delay_ms",
+            "reading.read_along.retry_count",
+        ],
+    ),
+    ("win.selected_text", &["reading.selection_copy"]),
+    (
+        "win.how_it_speaks",
+        &[
+            "reading.privacy.read_private_copies",
+            "voice.clean_text",
+            "voice.currency_words",
+        ],
+    ),
+    ("win.skip_words", &["reading.speech.excluded_words"]),
+    ("win.stuck", &["speech.watchdog"]),
+    (
+        "win.idle",
+        &[
+            "speech.idle_worker_timeout_secs",
+            "reading.playback.keep_warm_seconds",
+            "reading.ocr.idle_timeout_secs",
+        ],
+    ),
+    (
+        "win.long",
+        &["speech.processing_mode", "reading.speech.processing_mode"],
+    ),
+    ("win.api", &["reading.server"]),
+    ("win.log", &["diagnostics"]),
+    ("win.subs_listen", &["subtitles.source", "subtitles.app"]),
+    (
+        "win.model",
+        &[
+            "subtitles.model",
+            "subtitles.language",
+            "subtitles.device",
+            "subtitles.runtime",
+            "subtitles.graphics_card",
+        ],
+    ),
+    (
+        "win.look",
+        &[
+            "subtitles.text_size",
+            "subtitles.lines",
+            "subtitles.background",
+        ],
+    ),
+    (
+        "win.subs_place",
+        &["subtitles.x", "subtitles.y", "subtitles.width"],
+    ),
+];
+/// A group with its own "Reset", unless this platform does without it.
+pub fn section(s: &App, id: &str, art: &str, body: impl IntoIterator<Item = El>) -> El {
+    if !shown(id) {
+        return nothing();
     }
+    let area = AREAS.iter().find(|area| area.0 == id);
+    // The chosen shortcut is a setting of its own.
+    let shortcut = SHORTCUTS
+        .iter()
+        .filter(|shortcut| id == "win.chosen_action" && shortcut.1 == s.selected("keys"))
+        .map(|shortcut| shortcut.1);
+    let keys = area.map_or(&[][..], |area| area.1).iter().copied();
+    area_box(s, id, &t(id), art, keys.chain(shortcut).collect(), body)
+}
+/// A group with a "Reset" that puts `keys` back.
+pub fn area_box(
+    s: &App,
+    id: &str,
+    title: &str,
+    art: &str,
+    keys: Vec<&'static str>,
+    body: impl IntoIterator<Item = El>,
+) -> El {
+    let reset = (!keys.is_empty() || id == "win.chosen_action").then(|| {
+        low_button(
+            s,
+            &format!("reset:{id}"),
+            (&t("win.reset"), &format!("{}: {title}", t("win.reset"))),
+            s.broken.is_none() && s.changed(&keys),
+            move |s: &mut App, _| s.reset(&keys),
+        )
+    });
+    titled(title, art, reset, body)
 }
 pub fn named(id: &str, on: bool, control: El) -> El {
     if shown(id) {
@@ -869,6 +1020,7 @@ fn shortcuts_page(s: &App) -> El {
                     .shrink_by(0.0)
                     .gap(10.0)
                     .child(section(
+                        s,
                         "win.chosen_action",
                         "",
                         [
@@ -898,7 +1050,7 @@ fn shortcuts_page(s: &App) -> El {
                             ]),
                         ],
                     ))
-                    .child(section("win.how", "", how)),
+                    .child(section(s, "win.how", "", how)),
             ),
     ])
 }
@@ -1007,6 +1159,7 @@ fn keyboard_page(s: &App) -> El {
         s,
         [
             section(
+                s,
                 "win.start",
                 "info",
                 [
@@ -1029,6 +1182,7 @@ fn keyboard_page(s: &App) -> El {
                 ],
             ),
             section(
+                s,
                 "win.keys",
                 "keys",
                 [
@@ -1055,6 +1209,7 @@ fn keyboard_page(s: &App) -> El {
                 ],
             ),
             section(
+                s,
                 "win.keyboard_languages",
                 "info",
                 [models::keyboard_languages(s)],
@@ -1073,6 +1228,7 @@ fn floating_page(s: &App) -> El {
     flow(
         s,
         [section(
+            s,
             "win.floating",
             "screen",
             [
@@ -1168,6 +1324,7 @@ fn look_page(s: &App) -> El {
         s,
         [
             section(
+                s,
                 "win.theme",
                 "",
                 [
@@ -1181,8 +1338,9 @@ fn look_page(s: &App) -> El {
             ),
             half(
                 ["win.language_keyboard", "win.starting"],
-                section("win.language_keyboard", "keys", keyboard),
+                section(s, "win.language_keyboard", "keys", keyboard),
                 section(
+                    s,
                     "win.starting",
                     "computer",
                     [toggle(
@@ -1281,6 +1439,7 @@ fn dictation_page(s: &App) -> El {
         s,
         [
             section(
+                s,
                 "win.microphone",
                 "mic",
                 [
@@ -1330,6 +1489,7 @@ fn dictation_page(s: &App) -> El {
             half(
                 ["win.delivery", "win.typing_speed"],
                 section(
+                    s,
                     "win.delivery",
                     "clip",
                     [
@@ -1342,6 +1502,7 @@ fn dictation_page(s: &App) -> El {
                     ],
                 ),
                 section(
+                    s,
                     "win.typing_speed",
                     "keys",
                     [
@@ -1375,6 +1536,7 @@ fn dictation_page(s: &App) -> El {
                 ),
             ),
             section(
+                s,
                 "win.text",
                 "cleanup",
                 [
@@ -1564,6 +1726,7 @@ fn cleanup_page(s: &App) -> El {
         s,
         [
             section(
+                s,
                 "win.cleanup",
                 "cleanup",
                 [
@@ -1648,8 +1811,9 @@ fn cleanup_page(s: &App) -> El {
                     .h(74.0),
                 ],
             ),
-            section("win.picture", "screen", picture),
+            section(s, "win.picture", "screen", picture),
             section(
+                s,
                 "win.try_it",
                 "",
                 [
@@ -1732,6 +1896,7 @@ fn read_page(s: &App) -> El {
         s,
         [
             section(
+                s,
                 "win.do_now",
                 "book",
                 [
@@ -1789,6 +1954,7 @@ fn read_page(s: &App) -> El {
                 ],
             ),
             section(
+                s,
                 "win.playback",
                 "speaker",
                 [
@@ -1826,20 +1992,8 @@ fn read_page(s: &App) -> El {
 }
 /// Sets one thing for the general voice and every language's own voice.
 fn every_voice(s: &mut App, key: &str, value: Value) {
-    let base = "reading.speech.selection";
-    let mut changes = vec![(format!("{base}.single.{key}"), value.clone())];
-    for language in s
-        .get("reading.speech.selection.languages")
-        .as_object()
-        .into_iter()
-        .flatten()
-    {
-        changes.push((
-            format!("{base}.languages.{}.{key}", language.0),
-            value.clone(),
-        ));
-    }
-    s.set_all(changes);
+    let changes = s.voice_paths(key).into_iter();
+    s.set_all(changes.map(|path| (path, value.clone())).collect());
 }
 
 fn along_page(s: &App) -> El {
@@ -1884,19 +2038,6 @@ fn along_page(s: &App) -> El {
                     "rec16",
                     !click,
                     |s, tx| s.show(Dialog::PageKeys { events: Vec::new() }, tx),
-                ))
-                .child(button(
-                    s,
-                    "keys-default",
-                    &t("win.reset"),
-                    "",
-                    !click,
-                    |s, _| {
-                        s.reset(&[
-                            "reading.read_along.sequence",
-                            "reading.read_along.advance_key",
-                        ])
-                    },
                 )),
         ),
         toggle(
@@ -1911,8 +2052,9 @@ fn along_page(s: &App) -> El {
         s,
         [
             note(t("win.along_help")),
-            section("win.turning", "book", turning),
+            section(s, "win.turning", "book", turning),
             section(
+                s,
                 "win.timing",
                 "hourglass",
                 [
@@ -1987,6 +2129,7 @@ fn selection_page(s: &App) -> El {
         .any(|one| one["app_id"] == s.selected("copies"));
     fill([
         section(
+            s,
             "win.selected_text",
             "clip",
             [
@@ -2060,6 +2203,7 @@ fn speech_page(s: &App) -> El {
     let words = lines(s.get("reading.speech.excluded_words"));
     fill([
         section(
+            s,
             "win.how_it_speaks",
             "speaker",
             [
@@ -2086,6 +2230,7 @@ fn speech_page(s: &App) -> El {
             ],
         ),
         section(
+            s,
             "win.skip_words",
             "cleanup",
             [
@@ -2130,6 +2275,7 @@ fn engine_page(s: &App) -> El {
         s,
         [
             section(
+                s,
                 "win.stuck",
                 "shield",
                 [
@@ -2149,6 +2295,7 @@ fn engine_page(s: &App) -> El {
                 ],
             ),
             section(
+                s,
                 "win.idle",
                 "hourglass",
                 [
@@ -2188,6 +2335,7 @@ fn engine_page(s: &App) -> El {
                 ],
             ),
             section(
+                s,
                 "win.long",
                 "log",
                 [
@@ -2265,6 +2413,7 @@ fn api_page(s: &App) -> El {
         s,
         [
             section(
+                s,
                 "win.api",
                 "network",
                 [
@@ -2344,8 +2493,9 @@ fn api_page(s: &App) -> El {
                     ]),
                 ],
             ),
-            section("win.log", "log", log),
+            section(s, "win.log", "log", log),
             section(
+                s,
                 "win.trouble",
                 "log",
                 [
@@ -2375,6 +2525,7 @@ fn api_page(s: &App) -> El {
                 ],
             ),
             section(
+                s,
                 "win.file",
                 "computer",
                 [
@@ -2848,9 +2999,11 @@ mod tests {
     fn every_setting_a_page_names_exists() {
         let config = serde_json::to_value(smalltalkai::config::AppConfig::default()).unwrap();
         for page in &PAGES {
-            for key in page.tabs.iter().flat_map(|tab| tab.2) {
+            let areas = AREAS.iter().flat_map(|area| area.1);
+            for key in page.tabs.iter().flat_map(|tab| tab.2).chain(areas) {
                 // A list that is empty by default is left out of the file.
                 let known = key.starts_with("android.")
+                    || key.starts_with("voice.")
                     || !crate::state::at(&config, key).is_null()
                     || [
                         "speech.single_model_filename",
@@ -2859,6 +3012,7 @@ mod tests {
                         "subtitles.model",
                         "subtitles.runtime",
                         "subtitles.graphics_card",
+                        "subtitles.app",
                     ]
                     .contains(key);
                 assert!(known, "{key}");

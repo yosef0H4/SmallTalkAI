@@ -126,12 +126,3 @@ For an editable source run after bootstrap:
 
 Runtime data remains under `%APPDATA%\smalltalkai` and `%LOCALAPPDATA%\smalltalkai`.
 
-## Settings GUI preview during packaging-adjacent UI work
-
-For `ahk\lib\SettingsGui.ahk` changes, validate separately before a full package build:
-
-```bat
-python scripts\run-settings-preview.py
-```
-
-This lightweight loop runs `/Validate` first and writes `artifacts\gui-loop\report.txt` plus screenshots, which is much faster than rebuilding the full distribution just to catch a GUI syntax or layout regression.

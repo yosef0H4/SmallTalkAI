@@ -15,11 +15,11 @@ The current schema is version 9:
     "cancel_hotkey": "CapsLock+A",
     "capslock_behavior": "preserve_tap",
     "start_at_login": false,
-    "ui_theme": "auto"
+    "ui_theme": "light"
   },
   "audio": { "preferred_device_id": "", "gain": 1.0 },
   "speech": {
-    "inference_device": "auto",
+    "inference_device": "gpu",
     "runtime_dir": "external\\parakeet-runtime\\parakeet-windows-vulkan",
     "model_dir": "external\\parakeet-runtime\\models",
     "selection_mode": "single_model",
@@ -87,13 +87,13 @@ and keeps the saved finite speed.
 
 The settings server detects external edits with a content hash before Save. A successful Save asks the capture service to reload and emits `configuration_reloaded`; Windows AHK then reapplies its owned hotkeys, startup registration, transforms, and delivery settings.
 
-On Windows and Linux, GPU mode selects a physical Vulkan GPU, preferring a discrete GPU over integrated graphics. It rejects CPU/software Vulkan devices and errors if no physical GPU is available. Automatic mode uses the same preference with CPU fallback. CPU mode always uses the CPU.
+On Windows and Linux, GPU mode selects a physical Vulkan GPU, preferring a discrete GPU over integrated graphics. It rejects CPU/software Vulkan devices and errors if no physical GPU is available. CPU mode always uses the CPU.
 
 ## Interface language
 
-`general.ui_language` accepts `auto` (default), `en`, or `ar` within schema 10. Missing/invalid values become `auto`. This setting is independent of keyboard layout, speech model assignments, and transcript content. Settings previews changes immediately; Save applies them to desktop menus and capture notices. System uses Windows user UI language or Linux message-locale preferences, with English fallback.
+`general.ui_language` accepts `auto` (default), `en`, or `ar` within schema 10. Missing/invalid values become `auto`. This setting is independent of keyboard layout, speech model assignments, and transcript content. A change applies at once, also to desktop menus and notices. System uses Windows user UI language or Linux message-locale preferences, with English fallback.
 
-Canonical messages live in `web/settings/src/lib/locales/`: `en.json`/`ar.json` for Settings and `desktop.en.json`/`desktop.ar.json` for native UI. Use stable keys and named placeholders. `node web/settings/tools/locales.mjs` validates key/placeholder parity and generates `ahk/lib/Locale.ahk`; `npm run build` runs it automatically. Rust embeds the same desktop catalogs. Do not edit the generated AHK catalog directly.
+Messages live in `assets/locales/`: `en.json`/`ar.json` for Settings and `desktop.en.json`/`desktop.ar.json` for native UI. Use stable keys and named placeholders. `python scripts/locales.py` checks that both languages have the same keys and placeholders, and generates `ahk/lib/Locale.ahk`. Rust embeds the same desktop catalogs. Do not edit the generated AHK catalog directly.
 
 Local reading settings start with a mode. One-model mode edits one assignment; language modes show a language selector and one assignment editor. Each configured language has its own assignment; unassigned languages do not inherit another one. Each reading assignment owns its runtime, model, voice, device, cleanup and optional speed multiplier. Selecting another language or mode preserves the other assignments. A missing local assignment speed uses 1×.
 

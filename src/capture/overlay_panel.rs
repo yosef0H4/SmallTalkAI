@@ -17,7 +17,7 @@ pub struct Palette {
 }
 
 const LIGHT: Palette = Palette {
-    background: 0xfff1bf,
+    background: 0xffffff,
     ink: 0x17161f,
     outline: 0x1d1c26,
     bars: 0x22508a,

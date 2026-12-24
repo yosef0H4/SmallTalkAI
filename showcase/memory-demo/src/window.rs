@@ -1,11 +1,12 @@
 //! The demo's window, built from the same controls as Settings.
 use crate::host::{self, Host, Setup, Step};
 use crate::memory::{self, Memory};
-use rune::{col, el, row, text, AppSpec, CpuFirst, Cx, El, Family, TextStyle, Titlebar, Tx, Waker};
+use rune::{AppSpec, CpuFirst, Cx, El, Family, TextStyle, Titlebar, Tx, Waker};
 use smalltalkai::assets;
 use smalltalkai::config::AppConfig;
 use smalltalkai::models::{self, DownloadCancellation};
 use smalltalkai_settings::kit::*;
+use smalltalkai_settings::still::{col, el, row, text};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};

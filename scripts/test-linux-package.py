@@ -3,15 +3,13 @@
 import json
 import os
 from pathlib import Path
-import selectors
 import subprocess
 import tempfile
 import threading
 import time
 import wave
-from urllib.parse import parse_qs, urlparse
-from urllib.request import Request, urlopen
-from urllib.error import HTTPError
+
+from settings_api import Settings
 
 
 def main():
@@ -99,30 +97,8 @@ def main():
         # ExecStop must also succeed after a tray quit has removed capture state.
         subprocess.run(['/usr/bin/smalltalkai', 'shutdown'], cwd=home, env=env,
                        check=True, timeout=10)
-        process = subprocess.Popen([str(root / 'smalltalkai-settings'), '--headless'],
-                                   cwd=home, env=env, stdout=subprocess.PIPE,
-                                   stderr=subprocess.PIPE, text=True)
-        try:
-            with selectors.DefaultSelector() as selector:
-                selector.register(process.stdout, selectors.EVENT_READ)
-                assert selector.select(timeout=30), 'Settings did not announce its URL'
-            parsed = urlparse(process.stdout.readline().strip())
-            origin = f'{parsed.scheme}://{parsed.netloc}'
-            with urlopen(f'{origin}/smalltalkai.png', timeout=10) as icon:
-                assert icon.headers.get_content_type() == 'image/png'
-                launcher_icon = icon.read()
-                assert launcher_icon == Path('/usr/share/icons/hicolor/64x64/apps/smalltalkai.png').read_bytes()
-            with urlopen(f'{origin}/smalltalkai-titlebar.png', timeout=10) as icon:
-                assert icon.headers.get_content_type() == 'image/png'
-                titlebar_icon = icon.read()
-                assert titlebar_icon[:8] == launcher_icon[:8]
-                assert titlebar_icon[20:24] == launcher_icon[20:24]
-                assert 0 < int.from_bytes(titlebar_icon[16:20], 'big') < 64
-            token = parse_qs(parsed.fragment)['token'][0]
-            request = Request(origin + '/api/state', headers={
-                'Origin': origin, 'X-SmallTalkAI-Token': token})
-            with urlopen(request, timeout=20) as response:
-                state = json.load(response)
+        with Settings(env, root, cwd=home) as api:
+            state = api('state')
             assert state['config_path'] == str(home / 'config/smalltalkai/config.json')
             vulkan = str(bundled / 'parakeet-vulkan')
             assert state['config']['speech']['runtime_dir'] == vulkan
@@ -141,24 +117,15 @@ def main():
             (home / 'data/smalltalkai/models/write-test').write_text('user-writable')
             # A stopped portal shell must return an error, never report success
             # or launch a real desktop settings application in this isolated test.
-            action = Request(origin + '/api/platform-action',
-                             data=json.dumps({'action': 'configure_shortcuts'}).encode(),
-                             headers={'Origin': origin, 'X-SmallTalkAI-Token': token,
-                                      'Content-Type': 'application/json'})
-            try:
-                urlopen(action, timeout=15).close()
-                raise AssertionError('Stopped shortcut shell incorrectly reported success')
-            except HTTPError as error:
-                assert error.code >= 400
-                assert b'not running' in error.read(), 'Missing actionable shortcut error'
+            api.refused('platform-action', 'not running', action='configure_shortcuts')
             # Exercise the real Settings -> shell request/result transport with
             # a fake portal responder. No session bus, keyboard or host UI is used.
             shell_data = home / 'data/smalltalkai'
             (shell_data / 'linux-daemon.pid').write_text(str(os.getpid()))
             request_file = shell_data / 'linux-configure-shortcuts.request'
             result_file = shell_data / 'linux-configure-shortcuts.result'
-            for reply, expected_status in [('portal shortcut configuration opened', 200),
-                                            ('error: isolated portal failure', 400)]:
+            for reply, works in [('portal shortcut configuration opened', True),
+                                 ('error: isolated portal failure', False)]:
                 failures = []
                 def respond():
                     deadline = time.monotonic() + 10
@@ -172,26 +139,16 @@ def main():
                 responder = threading.Thread(target=respond)
                 responder.start()
                 try:
-                    with urlopen(action, timeout=15) as response:
-                        assert response.status == expected_status
-                except HTTPError as error:
-                    assert error.code == expected_status
-                    assert b'isolated portal failure' in error.read()
+                    if works:
+                        api('platform-action', action='configure_shortcuts')
+                    else:
+                        api.refused('platform-action', 'isolated portal failure', action='configure_shortcuts')
                 finally:
                     responder.join(timeout=12)
                 assert not failures and not responder.is_alive(), failures
                 assert not result_file.exists(), 'portal result was not consumed'
             (shell_data / 'linux-daemon.pid').unlink()
-            with urlopen(origin, timeout=10) as response:
-                assert b'<html' in response.read().lower()
-        finally:
-            process.terminate()
-            try:
-                process.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.wait(timeout=5)
-    print('PASS installed binaries, dependencies, ABI 6, full paste helper, embedded UI, stable profile and writable models')
+    print('PASS installed binaries, dependencies, ABI 6, full paste helper, stable profile and writable models')
 
 
 if __name__ == '__main__':

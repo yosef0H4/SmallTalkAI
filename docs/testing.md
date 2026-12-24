@@ -11,28 +11,19 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo test --all-targets
 cargo build --bin smalltalkai-settings
-python scripts/test-settings-single-instance.py
 python scripts/test-settings-selection-api.py
 python scripts/test-cleanup-settings-e2e.py
 python scripts/verify-static.py
 python tools/ipc-poc/test_poc.py
 ```
 
-Build the Settings frontend before any Cargo build. Release packaging and the
-full-suite scripts run this automatically. Linux uses `scripts/test-full.sh`
-(with Playwright available). Desktop builds use
+Linux uses `scripts/test-full.sh`. Desktop builds use
 `scripts/package-linux-release.sh fedora` or `arch`; the legacy
 `scripts/build-linux-release.sh` now forwards to that packaging workflow.
 Install with DNF/Pacman before any real desktop run or app restart. Checkout
-binaries are allowed only in isolated tests. During targeted
-development, run `cd web/settings && npm ci && npm run build`. The build writes
-`dist/index.html`, `dist/app.js`, `dist/styles.css`, and a deterministic
-`dist/manifest.json`. `python scripts/verify-settings-frontend.py` checks source
-and output hashes plus the 116 KiB gzipped JS/CSS and 460 KiB total asset budgets.
-The Rust build script independently rejects missing or stale frontend output.
+binaries are allowed only in isolated tests.
 
-On Linux, also run `python scripts/test-linux-static.py`. Run the browser model
-selection regression for Settings changes and the relevant real-device tests
+On Linux, also run `python scripts/test-linux-static.py`. Run the relevant real-device tests
 below for keyboard routing or inference changes. Cross-compile and run Clippy
 for Windows-specific changes when the Windows target toolchain is available.
 
@@ -51,10 +42,6 @@ python scripts\test-settings-selection-api.py
 python scripts\test-cleanup-settings-e2e.py
 python scripts\verify-static.py
 python tools\ipc-poc\test_poc.py
-node scripts\test-settings-model-selection.cjs
-node scripts\test-settings-overhaul.cjs
-node scripts\test-settings-contracts.cjs
-node scripts\test-settings-reader.cjs
 scripts\test-ahk-full.cmd
 ```
 
@@ -66,17 +53,13 @@ unvalidated. They do not block committing changes validated on Linux.
 
 Linux and Windows packages build the same pinned Dawn-enabled ONNX Runtime
 with `scripts/build-dawn-runtime.py`. Linux uses Vulkan and Windows uses D3D12
-for Dawn. The build checks the native adapter query export before staging it.
-The Windows Dawn workflow verifies building and invoking that query on Windows.
-The script sizes `--jobs` from the CPU cores and RAM (about 2.5 GiB per compiler) unless
+for Dawn. The build checks the native adapter query export before staging it. The Windows Dawn workflow verifies building and invoking that query on Windows. The script sizes `--jobs` from the CPU cores and RAM (about 2.5 GiB per compiler) unless
 given, and records a stamp beside the build tree after a successful build. An unchanged
 source revision, patch, generator and library skips configure and compile entirely;
 pass `--rebuild` after a compiler update. An interrupted build leaves no stamp, and the
 next run resumes it. A first build from scratch compiles ONNX Runtime and Dawn and takes
 the longest; later runs take seconds. On Windows it needs Visual Studio 2022 or 2026 with the C++ ATL component
 and picks an install that has it; Git long paths are enabled for its own Git calls only.
-Use `node scripts/test-settings-gpu-devices.cjs` for NVIDIA, AMD, and Intel picker
-fixtures, and verify physical GPU names on a machine with the drivers installed.
 
 The cleanup E2E launches the real `smalltalkai-settings` process against a
 deterministic OpenAI-compatible HTTP server, then exercises bootstrap and
@@ -239,69 +222,29 @@ asynchronous polled Unicode TRANSCRIPT
 state-file reconnect after simulated service restart
 ```
 
-## Browser Settings coverage
+## Settings window
 
-Run `node scripts/test-settings-compact.cjs` to check the compact layout,
-shortcut input width, text-free dictation notices, search scrolling, and the
-the default Classic appearance. Screenshots are written to `artifacts/compact-settings/`.
+`python scripts/test-settings-selection-api.py` runs the real Settings operations
+through `smalltalkai-ctl settings --stdio` in a private profile: reading, changing
+and resetting settings, the first run, and refused changes. Other scripts can use
+the same `Settings` class from `scripts/settings_api.py`.
 
-Run `node scripts/test-settings-layout.cjs` against the compiled Settings assets
-to check for overflow, overlapping controls, clipped button text, shortcut
-alignment, and minimum gaps in action groups and paginated catalogs. It covers
-the minimum and default window sizes and the CSS breakpoints
-with English and Arabic, both themes, and Linux and Windows API fixtures.
-Set `SETTINGS_LAYOUT_BROWSER=webkit` to run the same checks with Playwright
-WebKit installed. Set `SETTINGS_LAYOUT_SCREENSHOTS` to a directory to capture
-the shortcut row and the first distinct failures.
+`cargo test -p smalltalkai-settings` checks the window's own logic, and that every
+setting a page or an area can reset exists.
 
-For Tauri frontend hot reload, point Vite's `SMALLTALKAI_SETTINGS_ORIGIN` at
-the native Settings server's loopback address. Launch the debug Settings window
-with the same explicit `--listen` address and set `SMALLTALKAI_SETTINGS_DEV_ORIGIN`
-to Vite's HTTP loopback origin. Use a temporary config and data directory for previews.
+Build with `--features look` to save a picture of any page without opening a window:
 
-On Windows, build the desktop targets with
-`cargo build -p smalltalkai -p smalltalkai-settings-window --bin smalltalkai-settings --bin smalltalkai-settings-window --bin smalltalkai-capture --bin smalltalkai-ctl`.
-Run `node scripts/test-settings-desktop.cjs` with Playwright and Python
-available. The test opens the native window, restores it on a second launch,
-suspends the page while capture restarts, saves a draft and verifies that
-closing Settings exits its WebView2 processes while capture keeps running.
-It uses a temporary profile without loading inference models.
-
-On Linux, run `xvfb-run -a dbus-run-session -- python3 scripts/test-settings-desktop-linux.py`
-after installing the native package. The test needs `xdotool` and `xwininfo`.
-It opens Settings in a private X11 session, checks that relaunch reuses the same
-window and local API process, and clicks Close to verify that the process and
-API exit. Pass the Settings launcher path to test an isolated build.
-
-`node scripts/test-settings-modules.cjs` checks the empty first install, keyboard routing default, compatible installed choices, download queue and filters, and a narrow Arabic layout using an isolated fixture.
-
-`node scripts/test-settings-shortcut-portal.cjs` checks the visible English and
-Arabic shortcut setup action, pending/error behavior, and 360/1280px screenshots
-in both themes using an isolated HTTP fixture. Installed-package smoke also
-checks the portal desktop identity and real Settings-to-shell request/result
-transport with a fake responder and an unavailable session bus. Native portal
-dialog appearance remains a manual installed-app check.
-
-
-`python scripts/test-settings-single-instance.py` launches the real Settings
-binary concurrently and checks one shared server, authenticated Close from a
-reopened session, immediate reopen during shutdown, crash/stale-session recovery,
-and independent installation isolation. On Linux it also suspends the server to
-verify a slow/unresponsive instance never starts a duplicate. The OS lock remains
-held throughout the server lifetime; its persistent lock file is intentionally
-not deleted. The native Settings window closes its local server when it exits.
-
-Browser automation covers Settings pages, including AI Cleanup, narrow and wide layouts, accessible labels, explicit Save, Reset/Import previews, security headers, offline editing, device/model controls, provider model search/manual IDs, credential-state controls, and download progress. Release validation additionally starts the capture service, downloads a real catalog model through the UI, waits for completion, selects and saves it, and runs the real smoke-audio model test. The routine CI download uses a deterministic local fixture server; the release pass uses the production catalog and model URL.
-
-Provider tests use deterministic loopback fixtures and must never use a developer's saved API key. A real provider test is manual, requires a freshly issued credential supplied through the OS vault or `SMALLTALKAI_AI_API_KEY`, and must verify that a failed or timed-out request delivers the original transcript. Screenshot testing must also verify the visible capture notice, denylist behavior, active-window targeting, and that no image or history survives capture-process exit. Wayland's compositor-owned picker remains a manual desktop check.
-
-For an opt-in quality check against the provider configured in the ignored local `.env`, run:
-
-```powershell
-python scripts\benchmark-cleanup-live.py
+```sh
+smalltalkai-settings --snap out.png --scene SCENE --size 900x640 --scale 1
 ```
 
-The benchmark uses the real debug Settings process and scores several unrelated ASR-error patterns plus a preservation control. It prints provider output for review and is intentionally excluded from deterministic validation because model output and external service availability can vary.
+`SMALLTALKAI_LOOK_AS=android` or `linux` shows it as it looks there. Check light and
+dark, English and Arabic, and the phone size 412x860.
+
+Provider tests use a local server and must never use a saved API key. For an opt-in
+check against the provider in the ignored local `.env`, run
+`python scripts/test-cleanup-live.py`. It prints each answer for review, and is not part of
+the normal validation because answers vary.
 
 ## Linux X11 shortcut E2E
 
@@ -393,12 +336,9 @@ full-smoke.ahk
 
 The typing and paste checks intentionally use only `hello world` in controlled temporary edit boxes. Do not turn them into large keyboard simulations.
 
-When investigating Windows typing latency, run the separate desktop benchmarks:
+When investigating Windows typing latency, run `ahk/tests/instant-typing-latency.ahk` with AutoHotkey v2. It prints the character count and the milliseconds to first and last input in a private native Edit control. It also checks selection replacement, clipboard preservation, and focus loss.
 
-- Run `ahk/tests/instant-typing-latency.ahk` with AutoHotkey v2. It prints the character count and the milliseconds to first and last input in a private native Edit control. It also checks selection replacement, clipboard preservation, and focus loss.
-- Run `node scripts/test-windows-dictation-latency.cjs <portable-runtime-directory>` with Playwright, Python, the local Parakeet fixture model, and VB-CABLE installed. It plays the repository's speech fixture through the virtual audio cable and verifies exact delivery into a real Tauri Settings textarea. It separately checks long mixed-script text and focus loss. Add `--packaged-shell` to compare the shell in the portable runtime with the checkout shell.
-
-Both benchmarks take foreground focus briefly and discard a trial if the test input loses focus.
+It takes the focus briefly and discards a trial if the test input loses it.
 
 ## Manual release checklist
 
@@ -440,31 +380,7 @@ For memory-specific measurements, see `docs/memory-cleanup-validation.md`.
 
 Linux desktop regression: `python scripts/test-linux-language.py --switch-layouts` briefly switches configured KDE English/Arabic layouts, verifies recording-start selection through authenticated capture IPC, tests both real models, unloads the worker, and restores the layout. For NVIDIA verification use `python scripts/test-inference-devices.py --mode both --language both --expect-gpu "NVIDIA GeForce RTX 3050 Ti"`; it requires the native selected-device log and an exact worker PID with NVIDIA VRAM allocation.
 
-Model selection regressions: `python scripts/test-settings-selection-api.py` exercises the real Settings HTTP server's current-format normalization, nullable selections, authenticated read-only discovery, unavailable Wayland, Save, and draft-only reset/import. Build the debug Settings binary first with `cargo build --bin smalltalkai-settings`. `node scripts/test-settings-model-selection.cjs` exercises the browser UI using Playwright; install Playwright or set `NODE_PATH` to the bundled Node packages. It tests searchable mouse/keyboard selection, deterministic matches, preserved None, unavailable files, saved removal guards, download events, Save/Reset/import, and narrow layouts.
-
-The first-run browser suite in `scripts/test-settings-model-setup.cjs` checks both preview waveforms, the transcribed text, and the custom text sent to the selected voice. On 2026-11-24, the packaged Windows Settings test played custom text with Kokoro CPU through the virtual cable and verified that the live waveform returned to idle after playback. Native Linux playback was outside that run.
-
 The Linux language regression also checks silent skipped starts, real shell toggle/stop state and clipboard preservation, and worker PID reuse when English and Arabic share a model. The Windows full smoke checks skipped starts and explicitly selects its installed fixture models; run `scripts\test-full.cmd` when validating on Windows. Windows cross-compilation verifies build compatibility but does not replace native keyboard, AHK, or Vulkan desktop tests; report those checks as unvalidated when no Windows host is available.
-
-
-Settings overhaul browser validation: `node scripts/test-settings-overhaul.cjs`
-covers every page, cross-page drafts, Save/Reset, shortcut capture, delivery
-cycles and app overrides, cleanup testing, credential/OAuth actions against
-local fixtures, metadata search, JSON editing/export, conflicts, offline editing,
-and Linux-specific controls. `node scripts/test-settings-contracts.cjs` checks
-TypeScript contracts against the real Rust API and loads the compiled UI under
-its CSP. These scripts require Node with TypeScript type stripping support
-(Node 24 is tested) and Playwright through `NODE_PATH` or an installation.
-
-For release-asset performance comparisons run `node scripts/benchmark-settings.cjs`
-with `SETTINGS_WEB_ROOT` pointing to baseline assets, then current assets. Use
-`SETTINGS_BENCHMARK_OUTPUT` to retain measurements and
-`SETTINGS_BENCHMARK_BASELINE` on the current pass to enforce startup/interaction
-and heap budgets. Linux Settings-server RSS comparison uses
-`python scripts/benchmark-settings-server.py --baseline PATH --current PATH`.
-These tests use isolated configurations and never modify the running app's
-settings. Browser heap measures only the tab's JavaScript; shared browser engine
-RAM is separate. Background shell/capture code is outside this UI overhaul.
 
 ### Retry and clean clipboard delivery
 
@@ -473,10 +389,6 @@ Historical X11 direct-insertion coverage (retired with portal-only injection): `
 The retry fixture holds Meta/Ctrl on that private display and requires the CLI to wait, then insert exactly once after release. It asserts progress, submission, empty-cache and failure notices. Rust tests also cover arming on press, quick release, duplicate press/release events, and accepting the next deliberate retry. The wrapper removes inherited Wayland/accessibility connections and uses a private runtime directory and D-Bus session. Render the English/Arabic retry notices with `overlay-e2e --offscreen`; live KDE portal timing still requires a user desktop pass.
 
 Rust tests exercise bounded cache replacement, stale/cancelled/empty writes, and schema-10 defaults/explicit option-off. Settings browser regressions exercise shortcut capture and Save/reload of the clean option. Windows full smoke checks delayed Edit consumption, full-format restoration, single-character Unicode publication, marker DWORD values and option-off retention. Native Windows AHK checks require Windows; cross-builds do not replace them.
-
-### UI localization
-
-Run `node scripts/test-settings-localization.cjs` with Playwright available. Set `SETTINGS_VISUAL_REVIEW=1` to retain English/Arabic light/dark captures at 360/768/1280px, including RTL, draft language changes, dropdowns, search, and mixed identifiers. The suite also checks 200% zoom. Run `cargo run --bin overlay-e2e -- --offscreen` for isolated PNG rendering with the production Pango/Cairo font, bidi, measurement and drawing paths under `artifacts/localization/offscreen`. For an explicitly requested desktop check, run `cargo run --bin overlay-e2e` inside KDE Wayland with Spectacle to capture the production overlay's Arabic loading/ready/unloaded, multiline, mixed-direction, and recording states under `artifacts/localization/native`. These are screenshots of a real compositor surface, not browser approximations. Inspect joining, clipping, alignment, waveform order, and font fallback. Native Windows/AHK validation still requires `scripts\test-full.cmd` on Windows.
 
 ### Windows tooltip
 
@@ -542,19 +454,9 @@ insertion is tested separately by the private X11 `test-linux-paste.py` suite.
 
 ## Clipboard buffer diagnostics
 
-Run `node scripts/test-settings-clipboard-notices.cjs` with Playwright available. It checks the default-off flag, Linux visibility, Windows hiding, English/Arabic search, and Save/reopen persistence. Screenshots are retained under `artifacts/linux-release/clipboard-buffer-notices/`.
-
 The private Wayland cache suite also checks ordered buffering/ready phase events; Rust tests check bounded event retention and fast-transcript delivery waiting for shortcut release. `overlay-e2e --offscreen` renders the buffer notices in English and Arabic without opening a host window.
 
 ### Shortcut reminders
-
-`node scripts/test-settings-shortcut-reminders.cjs` checks default-on reminders,
-draft/Save/reopen behavior, independent Show shortcuts, shortcut recording, the
-KDE-assigned shortcut row, Arabic search and narrow/wide screenshots. The
-production offscreen renderer (`target/debug/overlay-e2e --offscreen`) also
-captures reminders during recording, transcription, typing, paste and warnings
-in both languages, plus disabled reminders and manual display. Neither test
-opens a desktop window, captures audio or touches the host clipboard.
 
 `python scripts/test-shortcut-reminders.py` exercises the real Linux and control
 CLIs and Settings HTTP action against an authenticated loopback capture fixture.
@@ -576,24 +478,11 @@ also capture the four assigned shortcut example at native tooltip dimensions.
 
 `cargo test --workspace --all-targets` includes the reader contracts, framed worker protocol, generation cancellation, provider/OCR validation and downloader fixture-server tests. The downloader tests exercise successful atomic activation, checksum rejection, cancellation and archive-path validation without public network or desktop access.
 
-`node scripts/test-settings-reading.cjs` runs headless Playwright against an isolated HTTP fixture. It covers download/cancel controls, reader draft persistence across page changes, Save/reopen, unchanged dictation models and English/Arabic layouts at 360/768/1280px in both themes. Screenshots go to ignored `artifacts/combined-app/settings/`.
-
-`python scripts/test-optional-assets-api.py` exercises the actual authenticated Settings endpoints in a temporary profile. `python scripts/test-reader-workers.py` communicates only through worker stdin/stdout: speech PCM is captured in memory without playback, and OCR uses committed fixture images. It does not use the microphone, clipboard, portals or host input. Optional real speech checks require explicit model/runtime arguments; no assets are installed into the host profile by these tests.
-
-`node scripts/test-settings-auto-selection.cjs` verifies immediate selection updates after a completed install, preservation of unsaved choices, and a Save racing an install. Merely refreshing the catalog does not assign anything.
-
-`node scripts/test-settings-paddle-catalog.cjs` checks the full supported OCR catalog, shared runtime gating/names, pagination, language/version searches, installed-only selection and the preserved Arabic/English recommendation. Set `SETTINGS_VISUAL_REVIEW=1` for English/Arabic screenshots in both themes at 360/768/1280px. Long language lists show three names and a count; the help control exposes the complete supported list.
-
-`python scripts/test-paddle-catalog.py --runtime-cache PATH_TO_VERIFIED_TEST_ASSETS` downloads every supported Paddle model into a private profile and runs each through the real GPU OCR worker. The optional cache must contain genuine verified NVIDIA runtime downloads from another isolated test profile; it does not fabricate receipts. Images are rendered offscreen with Pango, including script-specific text and a numeral round trip. No host clipboard, screenshot portal, input or audio device is used. The harness verifies GPU allocation for each worker and that model changes never leave multiple OCR workers resident. It requires about 1 GB of model/detector downloads and suitable local fonts. Results are written under ignored `artifacts/paddle-catalog/profile`; `--reuse` repeats execution without redownloading already verified assets.
-
-`python scripts/test-nvidia-fresh-install.py --profile artifacts/runtime-download-fix/fresh-gpu-profile` downloads the pinned NVIDIA runtime dependencies and Supertonic/Paddle models through the real Settings API into an empty isolated profile, verifies automatic assignments, then runs English/Arabic WAV rendering and OCR on the GPU. It checks that native libraries came from those downloads. Allow about 1.8 GB of downloads; no host clipboard, microphone or audio output is used. `python scripts/test-stt-fresh-download.py` independently downloads a Vulkan runtime and recognition model and transcribes the public WAV in a private null audio session, checking worker reuse. Both support `--bin-dir` for packaged binaries and `--reuse` for a repeat run; a reused run is not fresh-install evidence.
-
 `python scripts/test-reader-service.py` exercises the real media CLI and a private reader controller; it requires built binaries and local model/runtime assets. `python scripts/test-reader-live.py` additionally requires PipeWire, WirePlumber, a private D-Bus session and GPU assets, and uses a private null sink rather than host playback. Consult each script's `--help` for asset paths and prerequisites. `python scripts/test-linux-selection-copy.py` uses a private Xvfb and D-Bus session to exercise selection reads; its source lists its desktop test dependencies and required built helper. These harnesses do not replace a manual installed-desktop pass. Native Windows runtime checks require a Windows host; cross-compilation alone does not validate them.
 
 ### Speech preparation and shared Abort
 
 Run `python3 scripts/test-tts-pronunciation.py` for file-only GPU pronunciation probes when the documented local models are available. It never plays audio; recognizer output is diagnostic, especially for Arabic. The private live-reader harness also exercises capture/control Cancel against active reading and verifies Cancel does not start an absent reader. Rust coverage includes one shared tray Abort action and rejection of late OCR clipboard commits.
-
 
 ## RemoteDesktop default delivery
 
@@ -634,20 +523,6 @@ does not establish compatibility with a specific commercial game or Proton.
 
 ## Recorded actions
 
-`node scripts/test-settings-recorded-actions.cjs` covers timing trim, paired
-keys, focused capture, Esc stop, cancellation, save/reload, and responsive layout.
-`cargo test -p reader-core recorded_action::tests` verifies replay ordering,
-cancellation releases, and bounded validation. Reader controller tests cover
-one-page backpressure, capture ownership, bounded recovery, and settling only
-after the recorded action completes. `node scripts/test-settings-provider-routes.cjs`
-checks saved connections, independent language credentials, fallback, and reload.
-The Windows native suite includes `ahk/tests/action-replay-smoke.ahk`.
-On Windows, `cargo test -p smalltalkai-reader background_page_turns_only_address_saved_windows`
-creates two hidden windows and checks that Read Along sends recorded Space, plain
-Space and click events only to the saved window. It also checks that disabling
-background page turns waits for foreground focus, and that the saved crop and
-click position scale after moving and resizing the selected window.
-
 Before a desktop handoff, record a short repeated-key action and a modifier
 chord, then test Stop and target focus changes in an isolated target window.
 Check prefetch both enabled and disabled, including mixed local/remote OCR and
@@ -658,8 +533,7 @@ compositor playback are not established by browser or fake-backend tests.
 Read-along streaming: `cargo test -p smalltalkai-reader chunk_stream::tests` verifies early
 first-chunk delivery, FIFO metadata, and cancellation of a full producer queue.
 `cargo test -p reader-core text_prep::tests` covers literal English/Arabic
-exclusions, case folding, phrases and word boundaries. Run
-`node scripts/test-settings-exclusions.cjs` for saved list/clear/RTL layout.
+exclusions, case folding, phrases and word boundaries.
 The native desktop pass `python scripts/test-read-along-desktop.py --repeat-read-along`
 repeats the saved area while audio is active and checks fresh text without input.
 
@@ -698,7 +572,3 @@ explicit closes and zero live sessions. The unchanged installed binary provides
 a differential baseline via `SMALLTALKAI_TEST_READERD=/usr/lib/smalltalkai/smalltalkai-reader`.
 Run the existing `scripts/test-portal-input-e2e.py` private KWin pass to check
 normal Unicode input, cancellation, macros, pointer use and clipboard recovery.
-
-`node scripts/test-settings-reader.cjs` checks the "Text, images and audio" box on the General
-page: opening text, pictures and recordings, recording into the box, reading, and saving or
-copying the result. It uses the isolated fixture and loads no model.

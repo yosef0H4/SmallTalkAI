@@ -1,10 +1,11 @@
 //! The Models page: which model each feature uses, and the list of models to choose from.
 use crate::kit::*;
-use crate::pages::{fill, named, options, rule};
+use crate::pages::{area_box, fill, named, options, rule};
 use crate::platform::phone;
 use crate::state::{at, App, Dialog};
+use crate::still::{col, row};
 use crate::words::{self, fold, language, matches, own_name, t, with};
-use rune::{col, row, El, Tx};
+use rune::{El, Tx};
 use serde_json::{json, Map, Value};
 use std::sync::LazyLock;
 
@@ -449,6 +450,16 @@ fn page(s: &App, feature: &'static str) -> El {
         actions(s, feature),
     ])
 }
+pub const STT_KEYS: &[&str] = &[
+    "speech.selection_mode",
+    "speech.fallback_language",
+    "speech.single_model_filename",
+    "speech.language_models",
+    "speech.remote_languages",
+    "speech.provider",
+];
+pub const TTS_KEYS: &[&str] = &["reading.speech.selection", "reading.speech.provider"];
+pub const OCR_KEYS: &[&str] = &["reading.ocr.selection", "reading.ocr.provider"];
 /// The upper part: one model for everything, or one for each language.
 fn chosen(s: &App, feature: &'static str) -> El {
     let now = mode(s, feature).to_owned();
@@ -588,7 +599,12 @@ fn chosen(s: &App, feature: &'static str) -> El {
         ));
     }
     body.push(bar(buttons));
-    group(&title, "", body)
+    let keys = match feature {
+        "stt" => STT_KEYS,
+        "tts" => TTS_KEYS,
+        _ => OCR_KEYS,
+    };
+    area_box(s, table_id, &title, "", keys.to_vec(), body)
 }
 fn change(s: &mut App, tx: &mut Tx, feature: &'static str, table: &str) {
     let all = rows(s, feature);

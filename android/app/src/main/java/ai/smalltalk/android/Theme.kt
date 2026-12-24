@@ -33,7 +33,7 @@ data class Palette(
         private fun c(hex: Long) = (0xFF000000 or hex).toInt()
         val light = Palette(false, face = c(0xDAD6D0), hi = c(0xFFFEFA), lt = c(0xE9E6E1), sh = c(0x8E8A8C), dk = c(0x1D1C26),
             field = c(0xFFFDF6), ink = c(0x17161F), off = c(0x807C82), blue = c(0x22508A), thumb = c(0xB4C9E4),
-            tip = c(0xFFF1BF), tipEdge = c(0x1D1C26), redInk = c(0x9E343E))
+            tip = c(0xFFFFFF), tipEdge = c(0x1D1C26), redInk = c(0x9E343E))
         val dark = Palette(true, face = c(0x383746), hi = c(0x6D6B80), lt = c(0x494859), sh = c(0x242330), dk = c(0x101018),
             field = c(0x1F1E2A), ink = c(0xF7F3EA), off = c(0x8E8B9A), blue = c(0x3B7AB8), thumb = c(0xA9C6E6),
             tip = c(0x383746), tipEdge = c(0x6D6B80), redInk = c(0xF0A0A6))

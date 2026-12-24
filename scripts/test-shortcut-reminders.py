@@ -9,8 +9,8 @@ import socketserver
 import subprocess
 import tempfile
 import threading
-from urllib.parse import parse_qs, urlparse
-from urllib.request import Request, urlopen
+
+from settings_api import Settings
 
 ROOT = Path(__file__).resolve().parents[1]
 TOKEN = 'isolated-shortcut-reminder-token'
@@ -30,7 +30,7 @@ class CaptureFixture(socketserver.StreamRequestHandler):
 
 
 def main():
-    binary = ROOT / 'target/debug'
+    binary = Path(os.environ.get('CARGO_TARGET_DIR', ROOT / 'target')) / 'debug'
     with tempfile.TemporaryDirectory(prefix='stt-shortcuts-') as temporary, socketserver.ThreadingTCPServer(('127.0.0.1', 0), CaptureFixture) as fixture:
         threading.Thread(target=fixture.serve_forever, daemon=True).start()
         folder = Path(temporary)
@@ -48,18 +48,11 @@ def main():
         for command in ['show-shortcuts', 'refresh-shortcuts']:
             result = subprocess.run([str(binary / 'smalltalkai-ctl'), '--state-file', str(state), '--token', TOKEN, command], env=env, capture_output=True, text=True, check=True)
             assert 'status\tok' in result.stdout, result.stdout
-        settings = subprocess.Popen([str(binary / 'smalltalkai-settings'), '--headless', '--state-file', str(state), '--service-token', TOKEN], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         try:
-            url = urlparse(settings.stdout.readline().strip())
-            token = parse_qs(url.fragment)['token'][0]
-            headers = {'Origin': f'{url.scheme}://{url.netloc}', 'X-SmallTalkAI-Token': token, 'Content-Type': 'application/json'}
-            request = Request(f'{url.scheme}://{url.netloc}/api/platform-action', data=json.dumps({'action': 'show_shortcuts'}).encode(), headers=headers)
-            with urlopen(request, timeout=5) as response:
-                assert response.status == 200
+            with Settings(env, binary, state, TOKEN) as api:
+                api('platform-action', action='show_shortcuts')
             assert commands == ['show_shortcuts', 'show_shortcuts', 'refresh_shortcuts', 'show_shortcuts'], commands
         finally:
-            settings.terminate()
-            settings.wait(timeout=5)
             fixture.shutdown()
     print('PASS real shortcut CLI and Settings transport; no recording, cancellation or delivery commands')
 

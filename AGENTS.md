@@ -10,7 +10,7 @@ Launch the installed `smalltalkai` command or packaged user service. Do not
 register services, launchers, or desktop shortcuts pointing at `target/`,
 `dist/`, or another checkout build directory.
 
-Build outputs may still be used for isolated Rust, API, Playwright, offscreen,
+Build outputs may still be used for isolated Rust, API, offscreen,
 and private-desktop tests. Preserve user settings and models during package
 upgrades. Building a package does not authorize publishing a GitHub release.
 
@@ -35,8 +35,7 @@ the next cycle will rebuild them.
 
 Apply the same cleanup after a failed or interrupted cycle once build and test
 processes have stopped. Before handoff, verify the target directories are
-removed or empty. Preserve installed binaries, tracked frontend `dist/` assets,
-user settings, and models. Keep only the latest generated package for each
+removed or empty. Preserve installed binaries, user settings, and models. Keep only the latest generated package for each
 platform and package format in the package output directory.
 
 ## Hard architecture boundaries
@@ -49,18 +48,29 @@ and worker timeout rules across platforms. Keep platform-specific delivery in
 its adapter, including Android's native text insertion and the desktop typing
 and paste modes.
 
-Use the shared Settings app, model catalog, and model-assignment controls on
-Android. Keep the Android keyboard native in Kotlin, with the WebView scoped
-to Settings.
+Settings is one Rust window (`settings/`, drawn with Rune) for Windows, Linux
+and Android. A new setting shows on every platform; `settings/src/platform.rs`
+lists what a platform leaves out. Do not write lists of what a platform may show.
+Kotlin is only for what Android requires: the keyboard, services and tiles.
+There is no JavaScript in this project, and no web page.
 
-Add desktop strings to
-`web/settings/src/lib/locales/desktop.{en,ar}.json` and regenerate the AHK
-adapter with `node web/settings/tools/locales.mjs`. Check both entry points
-when changing a shortcut, tray action, Settings workflow, or status message.
+Settings conventions:
+
+- Give each `section` its keys in `AREAS`, so its own "Reset" works. A test checks them.
+- Build elements with `crate::still`, not directly with `rune`: nothing fades.
+- On a phone, controls are taller and pages are reached from the bottom.
+- Use plain words in English and Arabic. Say CPU and GPU, and show the device's name.
+- Language detection may be automatic. Devices, engines and models are chosen by the user;
+  a phone starts with the CPU.
+
+Strings are in `assets/locales/`: `{en,ar}.json` for Settings and
+`desktop.{en,ar}.json` for the desktop shell. After changing them, run
+`python scripts/locales.py`, which regenerates the AHK adapter. Check both entry
+points when changing a shortcut, tray action, Settings workflow, or status message.
 Keep OS-specific windowing, input, and packaging in their existing adapters.
 
 ```text
-AHK owns tray, GUI, hotkeys, startup registration, target-window safety,
+AHK owns tray, hotkeys, startup registration, target-window safety,
 text transforms, final typing, clipboard-preserving paste delivery, and app reload.
 
 smalltalkai-capture owns CPAL audio, the fast Win32 overlay, shell IPC, downloads,
@@ -108,14 +118,6 @@ AHK helper response files can briefly produce Windows sharing violation error 32
 
 Paste delivery must preserve the complete clipboard, not only text. Keep the `ClipboardAll()` backup, guarded restore, clipboard sequence-number check, and the non-text clipboard-format E2E assertion.
 
-When editing `ahk\lib\SettingsGui.ahk`, use the console-first preview harness after every small batch:
-
-```bat
-python scripts\run-settings-preview.py
-```
-
-Read `artifacts\gui-loop\report.txt` and require `RESULT: PASS` before continuing. The preview harness exists specifically to catch AHK GUI syntax/runtime errors without modal popups.
-
 ## Required pre-commit validation
 
 Before committing code changes, run the validation appropriate to the current
@@ -132,14 +134,7 @@ python scripts/verify-static.py
 python tools/ipc-poc/test_poc.py
 ```
 
-For frontend changes, first run `npm ci` and `npm run build` in `web/settings`.
-Commit generated `dist/` assets with their sources; Cargo rejects stale assets.
-
-On Linux, also run `python scripts/test-linux-static.py`. For Settings changes,
-run `node scripts/test-settings-model-selection.cjs`,
-`node scripts/test-settings-overhaul.cjs`, and
-`node scripts/test-settings-contracts.cjs` with Playwright available.
-For keyboard routing or inference changes, run the applicable real-device tests
+On Linux, also run `python scripts/test-linux-static.py`. For keyboard routing or inference changes, run the applicable real-device tests
 documented in `docs/testing.md`.
 
 On Windows, run the complete native suite:
@@ -157,9 +152,6 @@ python scripts\test-settings-selection-api.py
 python scripts\test-cleanup-settings-e2e.py
 python scripts\verify-static.py
 python tools\ipc-poc\test_poc.py
-node scripts\test-settings-model-selection.cjs
-node scripts\test-settings-overhaul.cjs
-node scripts\test-settings-contracts.cjs
 scripts\test-ahk-full.cmd
 ```
 
@@ -197,12 +189,6 @@ Run only AHK validation and runtime smoke tests:
 scripts\test-ahk-full.cmd
 ```
 
-Run only the isolated settings GUI preview harness:
-
-```bat
-python scripts\run-settings-preview.py
-```
-
 ## AutoHotkey suite coverage
 
 The AHK runner validates every entry point with:
@@ -217,7 +203,6 @@ It then runs:
 
 ```text
 ahk\tests\hotkeys-manual.ahk
-ahk\tests\settings-smoke.ahk
 ahk\tests\typing-smoke.ahk
 ahk\tests\text-transform-smoke.ahk
 ahk\tests\tabprotocol-retry-smoke.ahk
@@ -242,7 +227,7 @@ restoration of a custom non-text clipboard object format
 
 Do not expand the typing test into a large keyboard simulation. `hello world` is deliberately enough to exercise the normal path without causing unnecessary input activity.
 
-For settings-window visual or layout work, also use `ahk\tests\settings-preview.ahk` through `python scripts\run-settings-preview.py`. That preview loop validates first, exercises the settings callbacks in test mode, and writes `artifacts\gui-loop\report.txt` plus the captured `default-*`, `compact-*`, `wide-*`, and `final-general.png` screenshots.
+For Settings layout work, save pictures without opening a window; see `docs/testing.md`.
 
 ## Rust suite coverage
 

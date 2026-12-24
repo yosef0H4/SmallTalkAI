@@ -13,7 +13,7 @@ for 31 languages, including Arabic. Automatic text-language routing has a genera
 fallback and optional language overrides. Local OCR uses the bilingual Arabic/
 English PaddleOCR model with a CPU or CUDA ONNX runtime. These inference runtimes and models are optional downloads; the package includes the compressed fastText language-identification model (CC BY-SA 3.0) for automatic text routing. No Python interpreter is needed.
 No source checkout, Cargo, Node.js or Python is needed to run the installed app.
-Settings opens in a Tauri window using the package's WebKitGTK dependency. A working ALSA/PipeWire audio setup is needed for dictation and playback. GPU inference uses the selected runtime and a compatible installed graphics driver. CPU inference is also available inside the runtimes.
+Settings opens in its own window. A working ALSA/PipeWire audio setup is needed for dictation and playback. GPU inference uses the selected runtime and a compatible installed graphics driver. CPU inference is also available inside the runtimes.
 
 ## Install
 
@@ -135,14 +135,14 @@ scripts/package-linux-release.sh all
 ```
 
 The containers install their own build dependencies, build with the locked Cargo
-and npm dependencies and compile the full paste helper. Optional runtime downloads are verified when installed. The Fedora and Arch binaries are built separately
+dependencies and compile the full paste helper. Optional runtime downloads are verified when installed. The Fedora and Arch binaries are built separately
 against each distribution's libraries. Output goes to the ignored
 `artifacts/linux-release/` directory; nothing is installed on the host and
 nothing is uploaded to GitHub. The matching source archive, build information
 and checksums are retained beside the packages.
 
 `python3 scripts/test-linux-package.py` is an installed-package smoke test for
-an isolated container. It checks the embedded Settings server, shared-library
+an isolated container. It checks the Settings operations, shared-library
 closure, an empty optional-runtime state, paste-helper features and writable user model paths
 without accessing a microphone, clipboard or graphical session. Container
 smoke tests do not replace a real desktop dictation test on each distribution.

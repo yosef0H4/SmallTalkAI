@@ -4,8 +4,9 @@ use crate::models;
 use crate::pages::{caption, dial, flow, half, pick, section};
 use crate::platform::{phone, shown};
 use crate::state::App;
+use crate::still::{col, el, row};
 use crate::words::{language, t};
-use rune::{col, el, row, El};
+use rune::El;
 use serde_json::{json, Value};
 use smalltalkai::subtitles::RECOMMENDED;
 
@@ -104,8 +105,8 @@ pub fn page(s: &App) -> El {
                     move |s, _| change(s, "subtitles-lock", json!({"locked":moving})),
                 ),
             ]),
-            section("win.subs_listen", "speaker", listen(s, &source)),
-            section("win.model", "chip", model(s, file)),
+            section(s, "win.subs_listen", "speaker", listen(s, &source)),
+            section(s, "win.model", "chip", model(s, file)),
         ],
     )
 }
@@ -232,6 +233,7 @@ pub fn look(s: &App) -> El {
         [
             preview(s),
             section(
+                s,
                 "win.look",
                 "",
                 [
@@ -262,6 +264,7 @@ pub fn look(s: &App) -> El {
                 ],
             ),
             section(
+                s,
                 "win.subs_place",
                 "",
                 [

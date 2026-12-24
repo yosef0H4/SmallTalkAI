@@ -1,81 +1,62 @@
 #!/usr/bin/env python3
-"""Run the real debug Settings cleanup path using the ignored local .env."""
-
-import json
+"""Score real cleanup answers from the provider in the ignored local .env."""
 import os
 from pathlib import Path
-import subprocess
 import tempfile
-from urllib.parse import parse_qs, urlparse
-from urllib.request import Request, urlopen
-from urllib.error import HTTPError
 
+from settings_api import ROOT, Settings, private
 
-ROOT = Path(__file__).resolve().parents[1]
-
-
-def request_json(url, token, method="GET", body=None):
-    encoded = None if body is None else json.dumps(body).encode()
-    request = Request(url, data=encoded, method=method)
-    request.add_header("X-SmallTalkAI-Token", token)
-    request.add_header("Origin", urlparse(url).scheme + "://" + urlparse(url).netloc)
-    if encoded is not None:
-        request.add_header("Content-Type", "application/json")
-    try:
-        with urlopen(request, timeout=150) as response:
-            return json.load(response)
-    except HTTPError as error:
-        detail = error.read().decode("utf-8", errors="replace")
-        raise RuntimeError(f"Settings returned HTTP {error.code}: {detail}") from error
+CASES = (
+    {
+        "name": "semantic near-sound",
+        "input": "I need to sea whether the backup finished",
+        "required": ("see whether",),
+        "forbidden": ("sea whether",),
+    },
+    {
+        "name": "verb near-sound",
+        "input": "Please right the changes to the configuration file",
+        "required": ("write the changes",),
+        "forbidden": ("right the changes",),
+    },
+    {
+        "name": "grammar and homophone",
+        "input": "There planning to update they're application tomorrow",
+        "required": ("they're planning", "their application"),
+        "forbidden": ("there planning", "they're application"),
+    },
+    {
+        "name": "compound recognition",
+        "input": "Open the source cold repository and review the latest pool request",
+        "required": ("source code repository", "pull request"),
+        "forbidden": ("source cold", "pool request"),
+    },
+    {
+        "name": "preserve plausible wording",
+        "input": "The blue folder is beside the monitor",
+        "required": ("blue folder", "beside the monitor"),
+        "forbidden": (),
+    },
+)
 
 
 def main():
-    binary = ROOT / "target" / "debug" / (
-        "smalltalkai-settings.exe" if os.name == "nt" else "smalltalkai-settings"
-    )
     if not (ROOT / ".env").is_file():
         raise SystemExit(".env is missing; copy .env.example and fill it first")
-    with tempfile.TemporaryDirectory(prefix="smalltalkai-cleanup-live-") as temp:
-        env = os.environ.copy()
-        env["SMALLTALKAI_CONFIG"] = str(Path(temp) / "config.json")
-        for name in ("SMALLTALKAI_AI_API_KEY", "SMALLTALKAI_AI_BASE_URL", "SMALLTALKAI_AI_MODEL"):
-            env.pop(name, None)
-        process = subprocess.Popen(
-            [str(binary), "--headless"],
-            cwd=ROOT,
-            env=env,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-        )
-        try:
-            launch = urlparse(process.stdout.readline().strip())
-            origin = f"{launch.scheme}://{launch.netloc}"
-            token = parse_qs(launch.fragment)["token"][0]
-            state = request_json(origin + "/api/state", token)
-            compatible = state["config"]["cleanup"]["openai_compatible"]
-            if not compatible["base_url"] or not compatible["model"]:
-                raise RuntimeError("debug Settings did not load the URL and model from .env")
-            result = request_json(
-                origin + "/api/cleanup-action",
-                token,
-                "POST",
-                {
-                    "action": "test",
-                    "config": state["config"],
-                    "transcript": "uh hello jason no sorry Jayson comma this is a live test",
-                },
-            )
-            print(
-                "PASS: live Settings cleanup E2E "
-                f"model={result['result']['model']} latency_ms={result['result']['latency_ms']}"
-            )
-        finally:
-            process.terminate()
-            try:
-                process.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                process.kill()
+    for name in ("SMALLTALKAI_AI_API_KEY", "SMALLTALKAI_AI_BASE_URL", "SMALLTALKAI_AI_MODEL"):
+        os.environ.pop(name, None)
+    passed = 0
+    with tempfile.TemporaryDirectory(prefix="smalltalkai-cleanup-live-") as temp, Settings(private(Path(temp))) as api:
+        for case in CASES:
+            answer = api("cleanup-action", action="test", transcript=case["input"])
+            answer = answer.get("result", answer)
+            folded = answer["text"].casefold()
+            ok = all(value in folded for value in case["required"]) and not any(value in folded for value in case["forbidden"])
+            passed += ok
+            print(f"{'PASS' if ok else 'FAIL'}: {case['name']} ({answer['latency_ms']} ms)")
+            print(f"  input:  {case['input']}\n  output: {answer['text']}")
+    print(f"SCORE: {passed}/{len(CASES)}")
+    raise SystemExit(passed != len(CASES))
 
 
 if __name__ == "__main__":

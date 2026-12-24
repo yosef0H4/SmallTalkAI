@@ -33,15 +33,15 @@ smalltalkai-capture.exe
     ├── optional bounded, in-memory screen context capture
     └── lazy supervision of smalltalkai-infer.exe
 
-smalltalkai-settings.exe → smalltalkai-settings-window.exe
-    Settings launcher and on-demand native Settings process
-    ├── the Tauri window and authenticated loopback server share one process
-    ├── one OS-locked desktop session per installation; reopening focuses its window
-    ├── serves the bundled Svelte/TypeScript UI to the native window
-    ├── edits canonical nested config.json with explicit Save
+smalltalkai-settings.exe
+    on-demand Settings window, drawn with Rune; no web page and no server
+    ├── the same window code runs on Windows, Linux and Android
+    ├── opening it again brings the open window to the front
+    ├── calls `src/settings.rs` directly; `smalltalkai-ctl settings` calls the same code
+    ├── writes each change to config.json at once; every area and page can be reset
     ├── streams capture/model events to the window
     ├── starts model refresh, download, selection, and test workflows
-    ├── configures/tests AI cleanup and owns short-lived OAuth callbacks
+    ├── configures and tests AI cleanup
     ├── stores provider credentials only in the operating-system vault
     └── exits when the desktop window closes
 
@@ -61,7 +61,7 @@ smalltalkai-infer.exe
 | Tray icon/menu | AHK shell | `A_TrayMenu`, menu object APIs, `TraySetIcon()`. |
 | Linux global shortcuts | `smalltalkai-linux` | Automatic backend selection uses GlobalShortcuts on Wayland, native X11 passive grabs on X11, and documented compositor commands when no Wayland portal exists. KDE Plasma on Fedora Wayland is the only real-hardware-tested Linux environment; other desktops remain experimental. |
 | Linux dictation output | `smalltalkai-linux` + local reader controller | Action-only delivery settings. The controller serializes RemoteDesktop EIS typing, shortcuts and clicks with persistent grants, bounded cancellation and KDE foreground checks. Clipboard transactions preserve full formats. No legacy injector fallback; HTTP inference never exposes desktop input. |
-| Settings UI | `smalltalkai-settings` and `smalltalkai-settings-window` | A shared Tauri window on Windows and Linux with the embedded Svelte/TypeScript UI. Node is a build-time dependency only. |
+| Settings UI | `smalltalkai-settings` (`settings/`) | One Rust window for Windows, Linux and Android. `settings/src/platform.rs` lists what a platform leaves out; everything else is shown everywhere. |
 | User hotkeys | AHK shell | Runtime `Hotkey()` bindings; CapsLock custom combination path. |
 | Final typing | AHK shell | Bounded `SendText()` chunks for Instant and variable-paced character sends for paced typing. The foreground window is checked between sends. |
 | Service PID supervision | AHK shell | PID from `Run()`; graceful request then `ProcessWaitClose()` and exact-PID `ProcessClose()` fallback. |
@@ -240,7 +240,9 @@ The shell passes its window to `smalltalkai-capture` with `--shell-window`. Capt
 
 ## Keyboard hook
 
-Programs that register for raw keyboard input, including many Tauri windows, make Windows stop calling every keyboard hook while they have the focus. `KeyboardHookGuard` installs AutoHotkey's hook again after each window switch, once no key is down. The Settings window filters device events so that it never causes this.
+Programs that register for raw keyboard input, including many Tauri apps, make Windows stop calling every keyboard hook while they have the focus. `KeyboardHookGuard` installs AutoHotkey's hook again after each window switch. A new hook believes that every key is up, which would end a held recording and type the repeats of its key, so the guard waits while the current hook knows about a held key. The one exception is a hook that has gone silent for 3 seconds after a switch: it will never see that key come up.
+
+CapsLock and the other key of a shortcut can arrive in either order, a few milliseconds apart. If CapsLock comes first, `IsDown()` asks the hook itself, so the other key is never typed. If CapsLock comes last, Windows repeats only CapsLock and the other key's hotkey never runs again; `CapsArrived()` then starts the shortcut when the other key went down at most 100 ms earlier and both are still held 100 ms later. Where there is a text cursor, the letter that was typed is removed.
 
 ## Helper subprocess completion
 
@@ -291,7 +293,7 @@ Automatic local Paddle OCR uses CPU. Explicit GPU mode uses the selected CUDA or
 
 KDE read-along binds the visible window from KWin stacking order, restricted to the current desktop/activity. Keyboard page turns use a persistent keyboard-only RemoteDesktop session with a private restore token; authorization happens before narration. Focus loss or minimization waits for the exact window to return without stealing focus, and explicit Pause blocks new key presses. Empty OCR frames are recaptured briefly before a final error; unchanged text retains bounded configured key retries. Region-click actions retain the guarded ydotool path.
 
-The General page has one box for text, pictures and audio (`web/settings/src/components/Converter.svelte`). Files opened there go to `/api/reader-ocr` or `/api/reader-transcribe` and are deleted after use. Text and WAV files are written only by an explicit save, into Downloads, and never replace a file.
+The General page has one box for text, pictures and audio (`text_page` in `settings/src/pages.rs`). Files opened there go through the `reader-ocr` and `reader-transcribe` operations. Text and WAV files are written only by an explicit save, into Downloads, and never replace a file.
 
 `reader_core::launch` decides which speech or OCR worker to start, with which arguments, and how text is cut into spoken units. `smalltalkai-tts --plan` answers the same questions as JSON for the Android app, which runs the same worker programs. Rules for cutting, joining and summarising live dictation chunks are in `src/infer/chunks.rs` and are shared too.
 

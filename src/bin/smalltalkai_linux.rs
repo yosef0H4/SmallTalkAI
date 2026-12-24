@@ -91,11 +91,7 @@ enum LinuxCommand {
     Shutdown,
     Status,
     Launch,
-    Settings {
-        /// Serve the local Settings API without opening a window.
-        #[arg(long, hide = true)]
-        headless: bool,
-    },
+    Settings,
     ConfigureShortcuts,
     CycleDelivery,
     ToggleCleanup,
@@ -197,7 +193,7 @@ fn main() -> Result<()> {
         LinuxCommand::Shutdown => shutdown(),
         LinuxCommand::Status => status(),
         LinuxCommand::Launch => launch(),
-        LinuxCommand::Settings { headless } => settings(headless),
+        LinuxCommand::Settings => settings(),
         LinuxCommand::ConfigureShortcuts => configure_shortcuts(),
         LinuxCommand::CycleDelivery => toggle_linux_delivery_mode(),
         LinuxCommand::ToggleCleanup => toggle_linux_cleanup(),
@@ -249,7 +245,6 @@ struct OwnedChild(Child);
 
 impl OwnedChild {
     fn wait_for(&mut self, timeout: Duration) -> std::io::Result<Option<ExitStatus>> {
-        #[cfg(target_os = "linux")]
         #[cfg(target_os = "linux")]
         let exit = wait::exit_of(&self.0);
         let deadline = Instant::now() + timeout;
@@ -358,7 +353,6 @@ fn daemon(config: Option<PathBuf>) -> Result<()> {
             Ok(None) => {}
             result => break result,
         }
-        #[cfg(target_os = "linux")]
         #[cfg(target_os = "linux")]
         match &exit {
             Some(exit) => wait::readable(&[exit.as_fd(), stop_requested.as_fd()], None),
@@ -778,7 +772,7 @@ impl ksni::Tray for LinuxTray {
     }
 
     fn activate(&mut self, _x: i32, _y: i32) {
-        if let Err(error) = settings(false) {
+        if let Err(error) = settings() {
             eprintln!("[{APP}] tray settings action failed: {error:#}");
         }
     }
@@ -848,7 +842,7 @@ fn activate_tray_action(action: &str) -> Result<()> {
             smalltalkai::reader::action(action, "").map(drop)
         }
         "abort" => cancel(false),
-        "settings" => settings(false),
+        "settings" => settings(),
         "unload" => unload_all_models(),
         "subtitles" => subtitles(Switch::Toggle),
         "subtitles_lock" => lock_subtitles(Switch::Toggle),
@@ -1345,20 +1339,15 @@ fn print_shortcut_commands() -> Result<()> {
     Ok(())
 }
 
-fn settings(headless: bool) -> Result<()> {
+fn settings() -> Result<()> {
     ensure_dirs()?;
     let executable = find_exe("smalltalkai-settings")?;
     let mut command = ProcessCommand::new(executable);
     command.arg("--state-file").arg(state_file());
-    if headless {
-        let status = command.arg("--headless").status()?;
-        anyhow::ensure!(status.success(), "Settings exited with {status}");
-    } else {
-        let mut child = command.spawn().context("starting SmallTalkAI Settings")?;
-        std::thread::spawn(move || {
-            let _ = child.wait();
-        });
-    }
+    let mut child = command.spawn().context("starting SmallTalkAI Settings")?;
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
     Ok(())
 }
 
@@ -1373,7 +1362,7 @@ fn launch() -> Result<()> {
         let deadline = Instant::now() + Duration::from_secs(10);
         while Instant::now() < deadline {
             if service_request(ShellCommand::Ping, Duration::from_secs(1)).is_ok() {
-                return settings(false);
+                return settings();
             }
             std::thread::sleep(Duration::from_millis(25));
         }
@@ -1381,7 +1370,7 @@ fn launch() -> Result<()> {
     }
     #[cfg(not(target_os = "linux"))]
     {
-        settings(false)
+        settings()
     }
 }
 

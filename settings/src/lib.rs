@@ -7,16 +7,16 @@ mod models;
 mod pages;
 mod platform;
 mod state;
+pub mod still;
 mod subtitles;
 mod words;
 
 use kit::*;
 use platform::{phone, shown};
-use rune::{
-    col, el, row, AppSpec, CloseResponse, CpuFirst, Cx, El, Key, KeyEvent, Shape, Titlebar, Tx,
-};
+use rune::{AppSpec, CloseResponse, CpuFirst, Cx, El, Key, KeyEvent, Shape, Titlebar, Tx};
 use serde_json::json;
 use state::{Act, App, Dialog};
+use still::{col, el, row};
 use words::t;
 
 const APP_ID: &str = "ai.smalltalk.settings";

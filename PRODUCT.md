@@ -3,22 +3,26 @@
 <!-- impeccable:product-schema 1 -->
 
 ## Platform
-web
+adaptive
 
 ## Stack
-Svelte, strict TypeScript, and Vite for browser Settings; Rust serves embedded static assets. Windows uses an AutoHotkey shell; Linux has a Rust shell. Node is a development/build dependency only.
+Rust. The windows are drawn with Rune (MIT): `settings/` for Settings on every platform and `showcase/memory-demo/`. Windows has an AutoHotkey v2 shell, Linux a Rust shell, and Android a small Kotlin app for the keyboard, services and tiles. No JavaScript and no web page.
 
 ## Product Purpose
-Lightweight desktop dictation. Users install speech models, select one model or assign models to configured keyboard languages, and dictate into their current application.
+Dictation, reading aloud, text from pictures, and live subtitles, all on the user's own device. It should be the fastest and lightest way to do these things.
 
 ## Operating Context
-Windows and Linux. Settings is an occasional task in the native Settings window, served by a disposable authenticated loopback process. Dictation and inference remain separate processes.
+Windows, Linux and Android. Settings is opened now and then; dictation, reading and subtitles run without it. Models run in separate processes that end when idle.
 
 ## Capabilities and Constraints
-Explicit Save drafts; schema 10; nullable None assignments; separate installer; physical Vulkan GPU selection; optional AI cleanup and screen context. Preserve model routing, worker isolation, clipboard safety, platform shortcuts, and existing assignments.
+One `config.json` that people can edit by hand. Each change applies at once; every area, page, and the whole app can be reset. API keys stay in the system's vault or the Android Keystore. Settings and features are shared, and a platform only lists what it leaves out. The server is started from the command line. Preserve model routing, worker isolation, clipboard safety and platform shortcuts.
 
 ## Product Principles
-Keep resident RAM and idle work low. Make common settings visible and fast to change. Use minimal text and clear icons without losing accessible names. Preserve behavior during the visual overhaul.
+- Fast and light: little memory, nothing running while idle.
+- Plain words in English and Arabic.
+- The user chooses devices, engines and models. Only the language may be detected.
+- Say which device and engine something runs on, by its real name.
+- On a phone, everything important is within reach of the thumb.
 
 ## Evidence on Hand
-Rust tests, authenticated Settings API tests, deterministic browser fixtures, real Linux English/Arabic and GPU tests. Native Windows runtime validation requires a Windows host. No invented performance claims.
+Rust tests, Settings operation tests, AutoHotkey tests, and Linux English/Arabic and GPU tests. No invented performance claims.

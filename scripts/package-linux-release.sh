@@ -103,6 +103,7 @@ build_one() {
     --security-opt label=disable \
     -v "$package:$package_mount:ro" \
     -v "$snapshot/scripts/test-linux-package.py:/test-linux-package.py:ro" \
+    -v "$snapshot/scripts/settings_api.py:/settings_api.py:ro" \
     --entrypoint /usr/bin/bash "$smoke_image" -lc "$smoke_command"
 
   local image_id toolchain package_hash

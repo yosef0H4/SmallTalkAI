@@ -1,9 +1,10 @@
 //! The classic controls every page is built from. Everything is drawn on whole pixels.
 use crate::state::App;
+use crate::still::{col, el, row, text};
 use crate::words::{arabic, t};
 use rune::{
-    col, el, row, text, text_input, Align, Color, Cursor, Direction, Drag, El, Family, IntoTextStr,
-    Key, KeyEvent, Pixels, ScrollPos, ScrollSpec, Shape, Side, TextEdit, TextStyle, Tx,
+    text_input, Align, Color, Cursor, Direction, Drag, El, Family, IntoTextStr, Key, KeyEvent,
+    Pixels, ScrollPos, ScrollSpec, Shape, Side, TextEdit, TextStyle, Tx,
 };
 use serde_json::Value;
 use std::cell::{Cell, RefCell};
@@ -412,6 +413,32 @@ pub fn button<S: Press>(
         face.disabled(true)
     }
 }
+/// The low button in the line around a group.
+pub fn low_button<S: Press>(
+    s: &S,
+    id: &str,
+    (words, name): (&str, &str),
+    on: bool,
+    f: impl Fn(&mut S, &mut Tx) + 'static,
+) -> El {
+    let th = theme();
+    let down = on && s.held() == Some(id);
+    let face = row()
+        .h(tall(20.0))
+        .px(if narrow() { 14.0 } else { 10.0 })
+        .shrink_by(0.0)
+        .center()
+        .child(bevel(
+            if down { Edge::Pressed } else { Edge::Raised },
+            th.face,
+        ))
+        .child(line(words, ink(on)));
+    if on {
+        pressable(id, name, face.focus_ring(1.0, -4.0, th.ink), f)
+    } else {
+        face.role("button").label(name.to_owned()).disabled(true)
+    }
+}
 /// The square buttons of title bars and number boxes.
 pub fn tiny<S: Press>(
     s: &S,
@@ -438,7 +465,12 @@ pub fn tiny<S: Press>(
 
 /// An etched box with its name in the line, and an optional picture beside the contents.
 pub fn group(name: &str, art: &str, body: impl IntoIterator<Item = El>) -> El {
+    titled(name, art, None, body)
+}
+/// A group with a small button at the end of its line.
+pub fn titled(name: &str, art: &str, button: Option<El>, body: impl IntoIterator<Item = El>) -> El {
     let th = theme();
+    let head = if button.is_some() { tall(20.0) } else { 17.0 };
     let mut inside = row()
         .w_full()
         .grow(1.0)
@@ -456,7 +488,8 @@ pub fn group(name: &str, art: &str, body: impl IntoIterator<Item = El>) -> El {
         .shrink_by(0.0)
         .child(under(move |w, h| {
             let mut shape = Shape::new();
-            let (top, height) = (8.0, h - 8.0);
+            let middle = (head / 2.0).floor();
+            let (top, height) = (middle, h - middle);
             for (o, c) in [(1.0, th.hi), (0.0, th.sh)] {
                 shape = shape
                     .rect([o, top + o, w - 1.0, 1.0], c)
@@ -468,10 +501,14 @@ pub fn group(name: &str, art: &str, body: impl IntoIterator<Item = El>) -> El {
         }))
         .child(
             row()
-                .h(17.0)
+                .w_full()
+                .h(head)
                 .px(8.0)
                 .shrink_by(0.0)
-                .child(row().px(4.0).fill(th.face).child(line(name, th.ink))),
+                .items_center()
+                .child(row().px(4.0).fill(th.face).child(line(name, th.ink)))
+                .child(el().grow(1.0))
+                .children(button),
         )
         .child(inside.child(col().grow(1.0).min_w(0.0).gap(8.0).children(body)))
 }

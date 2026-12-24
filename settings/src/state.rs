@@ -12,6 +12,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::LazyLock;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -147,6 +148,39 @@ pub struct App {
     pub sampled: bool,
     /// The model choice being edited, saved by OK.
     pub draft: Value,
+}
+
+static DEFAULTS: LazyLock<Value> =
+    LazyLock::new(|| serde_json::to_value(AppConfig::default()).unwrap_or_default());
+/// Marks a setting that every reading voice has its own copy of.
+const VOICE: &str = "voice.";
+fn voice_default(key: &str) -> Value {
+    if key == "speed_percent" {
+        Value::Null
+    } else {
+        json!(true)
+    }
+}
+/// Whether two settings mean the same: 1 is 1.0, and nothing is an empty list.
+fn same(one: &Value, other: &Value) -> bool {
+    let empty = |value: &Value| match value {
+        Value::Null => true,
+        Value::Array(list) => list.is_empty(),
+        Value::Object(map) => map.is_empty(),
+        Value::String(text) => text.is_empty(),
+        _ => false,
+    };
+    match (one, other) {
+        (Value::Number(a), Value::Number(b)) => a.as_f64() == b.as_f64(),
+        (Value::Array(a), Value::Array(b)) => {
+            a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same(a, b))
+        }
+        (Value::Object(a), Value::Object(b)) => a
+            .keys()
+            .chain(b.keys())
+            .all(|key| same(&one[key.as_str()], &other[key.as_str()])),
+        (one, other) => one == other || (empty(one) && empty(other)),
+    }
 }
 
 pub fn at<'a>(root: &'a Value, path: &str) -> &'a Value {
@@ -349,10 +383,42 @@ impl App {
             serde_json::from_value(self.get("general.ui_language").clone()).unwrap_or_default();
         words::set_arabic(smalltalkai::localization::state(language)["locale"] == "ar");
     }
+    /// Where `key` is kept: once for the general voice, and once for each language's own.
+    pub fn voice_paths(&self, key: &str) -> Vec<String> {
+        const BASE: &str = "reading.speech.selection";
+        let languages = self.get("reading.speech.selection.languages").as_object();
+        let mut paths = vec![format!("{BASE}.single.{key}")];
+        paths.extend(
+            languages
+                .into_iter()
+                .flat_map(|all| all.keys())
+                .map(|language| format!("{BASE}.languages.{language}.{key}")),
+        );
+        paths
+    }
+    /// Whether any of `keys` is not what a new installation has.
+    pub fn changed(&self, keys: &[&str]) -> bool {
+        keys.iter().any(|key| match key.strip_prefix(VOICE) {
+            Some(voice) => self
+                .voice_paths(voice)
+                .iter()
+                .any(|path| !same(self.get(path), &voice_default(voice))),
+            None => !same(self.get(key), at(&DEFAULTS, key)),
+        })
+    }
     pub fn reset(&mut self, keys: &[&str]) {
-        let defaults = serde_json::to_value(AppConfig::default()).unwrap_or_default();
-        for key in keys {
-            put(&mut self.config, key, at(&defaults, key).clone());
+        let (voice, keys): (Vec<&str>, Vec<&str>) =
+            keys.iter().partition(|key| key.starts_with(VOICE));
+        for key in voice {
+            let key = key.trim_start_matches(VOICE);
+            let changes = self.voice_paths(key).into_iter();
+            self.set_all(changes.map(|path| (path, voice_default(key))).collect());
+        }
+        if keys.is_empty() {
+            return;
+        }
+        for key in &keys {
+            put(&mut self.config, key, at(&DEFAULTS, key).clone());
         }
         self.follow_language();
         self.unsaved += 1;

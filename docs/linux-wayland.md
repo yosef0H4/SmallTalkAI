@@ -53,36 +53,8 @@ action or Clipboard rather than an alternative input backend.
 
 ## Runtime layout
 
-Put the Linux Parakeet runtime somewhere like:
-
-```text
-external/parakeet-runtime/parakeet-linux/
-  bin/libparakeet.so
-  # or lib/libparakeet.so, libparakeet.so, parakeet.so
-
-external/parakeet-runtime/models/
-  tdt_ctc-110m-f16.gguf
-```
-
-The default Linux config points there. You can also use absolute paths in
-`~/.config/smalltalkai/config.json`:
-
-```json
-{
-  "schema_version": 5,
-  "general": { "enabled": true, "recording_mode": "toggle", "record_hotkey": "CapsLock+S" },
-  "audio": { "preferred_device_id": "", "gain": 1.0 },
-  "speech": {
-    "inference_device": "auto",
-    "runtime_dir": "external/parakeet-runtime/parakeet-linux",
-    "model_dir": "external/parakeet-runtime/models",
-    "selected_model_filename": "tdt_ctc-110m-f16.gguf"
-  },
-  "output": { "delivery_mode": "paste_ctrl_v", "trailing_space": true },
-  "diagnostics": { "log_level": "normal" }
-}
-```
-
+Settings downloads the engine and the models. To use your own files, set
+`speech.runtime_dir` and `speech.model_dir` in `~/.config/smalltalkai/config.json`.
 The complete canonical nested schema is documented in `docs/configuration.md`.
 Desktop settings still own Linux shortcut assignment.
 

@@ -103,6 +103,70 @@ if DllCall("GetPropW", "ptr", hintHwnd, "str", "SmallTalkAIShortcutHold", "ptr")
     Fail("shortcut hint should clear if the key was released without an up callback")
 capsController.ConfigureHint("None", "preserve_tap", "")
 
+; A window switch must not replace the hook while it sees a held key.
+class TestGuard extends KeyboardHookGuard {
+    __New() {
+        this.waits := 0
+        this.switchedWhileHeld := false
+        this.renewTimer := NoTimer
+        this.lateTimer := NoTimer
+        this.renewed := 0
+        this.quiet := 0
+    }
+    Reinstall() {
+        this.renewed += 1
+    }
+    QuietFor() => this.quiet
+}
+NoTimer() {
+}
+; Marked so that AutoHotkey counts it as a real key, which hotkeys and programs ignore.
+PressTestKey(up) => DllCall("keybd_event", "UChar", 0x87, "UChar", 0, "UInt", up ? 2 : 0, "UPtr", 0xFFC3D44E)
+InstallKeybdHook(true, true)
+guard := TestGuard()
+PressTestKey(false)
+Sleep(50)
+if !guard.HookKeyDown()
+    Fail("the hook should know about the held test key")
+guard.waits := 1000
+guard.quiet := 60000
+guard.Renew()
+if guard.renewed
+    Fail("the hook was replaced while a key was held")
+guard.ForegroundChanged()
+guard.quiet := 500
+guard.Renew()
+if guard.renewed
+    Fail("a window switch ended a shortcut that is still held")
+guard.quiet := 4000
+guard.Renew()
+if guard.renewed != 1
+    Fail("a hook that went silent with a key down should be replaced")
+PressTestKey(true)
+Sleep(50)
+guard.waits := 0
+guard.Renew()
+if guard.renewed != 2
+    Fail("the hook should be replaced once no key is down")
+
+; A key pressed together with CapsLock can arrive before the CapsLock callback has run.
+class QuickCapsController extends CapsLockTapController {
+    IsDown() => true
+}
+earlyCaps := QuickCapsController(logger)
+earlyManager := HotkeyManager(Down, Up, logger, earlyCaps)
+earlyManager.Configure("CapsLock+F23", true, "preserve_tap")
+beforeDown := DownCount
+if !earlyManager.CapsContext()
+    Fail("a quick chord should not type its key")
+earlyManager.HandleDown()
+earlyCaps.HandleCapsDown()
+if DownCount != beforeDown + 1 || !earlyCaps.capsConsumed
+    Fail("a quick chord should start once and leave CapsLock alone")
+earlyManager.HandleUp()
+earlyCaps.HandleCapsUp()
+earlyManager.DisableBindings()
+
 screenshotNotice := Map(
     "kind", "notice",
     "session_id", 42,

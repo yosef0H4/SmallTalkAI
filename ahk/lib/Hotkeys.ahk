@@ -2,9 +2,12 @@
 ; has the focus, Windows stops calling every keyboard hook until a hook is installed again.
 ; Installing ours again after each window switch keeps the shortcuts working there, and costs
 ; nothing between switches.
+; A new hook believes that every key is up. While a shortcut is held, that would end the recording
+; and type the repeats of its key, so the hook is only replaced between key presses.
 class KeyboardHookGuard {
     __New() {
         this.waits := 0
+        this.switchedWhileHeld := false
         this.renewTimer := ObjBindMethod(this, "Renew")
         this.lateTimer := ObjBindMethod(this, "Renew")
         this.callback := CallbackCreate(ObjBindMethod(this, "ForegroundChanged"), , 7)
@@ -13,24 +16,50 @@ class KeyboardHookGuard {
     }
 
     ForegroundChanged(*) {
+        if this.HookKeyDown()
+            this.switchedWhileHeld := true
         SetTimer(this.renewTimer, -30)
         ; A program can show its window first and register for input afterwards.
         SetTimer(this.lateTimer, -1500)
     }
 
     Renew() {
-        ; A key that is down belongs to the current hook, which has to see it come up.
-        if this.waits < 50 && this.AnyKeyDown() {
+        ; Nothing may be pressed between this check and the new hook.
+        Critical()
+        if this.MustWait() {
             this.waits += 1
             SetTimer(this.renewTimer, -200)
             return
         }
         this.waits := 0
-        InstallKeybdHook(true, true)
+        this.switchedWhileHeld := false
+        this.Reinstall()
     }
 
-    AnyKeyDown() {
+    MustWait() {
+        if this.HookKeyDown()
+            ; A held key repeats, so the hook keeps hearing it. Silence after a switch means that the
+            ; new window silenced the hook, which then never sees the key come up.
+            return !(this.switchedWhileHeld && this.QuietFor() > 3000)
+        ; The hook missed this key, so it is not part of a shortcut. Do not wait for it forever.
+        return this.waits < 50 && this.WindowsKeyDown()
+    }
+
+    Reinstall() => InstallKeybdHook(true, true)
+
+    QuietFor() => A_TimeIdleKeyboard
+
+    ; Only the hook knows about keys that it hides from Windows, such as those of a shortcut.
+    HookKeyDown() {
         Loop 247 { ; Every key code after the mouse buttons.
+            if GetKeyState(Format("vk{:02X}", A_Index + 7), "P")
+                return true
+        }
+        return false
+    }
+
+    WindowsKeyDown() {
+        Loop 247 {
             if DllCall("user32\GetAsyncKeyState", "Int", A_Index + 7, "Short") & 0x8000
                 return true
         }
@@ -251,6 +280,9 @@ class CapsLockTapController {
         }
     }
 
+    ; The hook knows about CapsLock before its own callback has run, so a quick second key counts too.
+    IsDown() => this.capsPending || GetKeyState("CapsLock", "P")
+
     Consume() {
         this.capsConsumed := true
     }
@@ -365,7 +397,7 @@ class HotkeyManager {
     }
 
     CapsContext(*) {
-        return this.recording || this.capsController.capsPending
+        return this.recording || this.capsController.IsDown()
     }
 
     WaitForKeyRelease(*) {
@@ -379,9 +411,11 @@ class HotkeyManager {
     }
 
     HandleDown(*) {
-        if !this.enabled || this.recording || !HotkeySpec.RequiredModifiersDown(this.spec, this.capsController.capsPending)
+        if !this.enabled || this.recording || !HotkeySpec.RequiredModifiersDown(this.spec, this.capsController.IsDown())
             return
         this.recording := true
+        if this.spec["uses_capslock"]
+            this.capsController.HandleCapsDown()
         if this.capsController.capsPending
             this.capsController.Consume()
         this.onDown.Call()

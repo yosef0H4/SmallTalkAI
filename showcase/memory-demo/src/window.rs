@@ -422,6 +422,7 @@ fn setup(s: &Demo) -> El {
             ),
         ]),
     };
+    let cpu = smalltalkai::modules::cpu_name().map_or("CPU".into(), |name| format!("{name} · CPU"));
     let labeled =
         |name: &str, control: El| labeled(name, true, row().grow(1.0).min_w(0.0).child(control));
     group(
@@ -434,7 +435,7 @@ fn setup(s: &Demo) -> El {
                 bar([
                     pick(
                         "cpu",
-                        "Processor",
+                        &cpu,
                         !gpu,
                         Setup {
                             gpu: false,
@@ -443,7 +444,7 @@ fn setup(s: &Demo) -> El {
                     ),
                     pick(
                         "gpu",
-                        "Graphics card",
+                        "GPU",
                         gpu,
                         Setup {
                             gpu: true,

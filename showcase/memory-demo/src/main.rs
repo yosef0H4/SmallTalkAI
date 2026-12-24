@@ -29,6 +29,11 @@ fn main() -> anyhow::Result<()> {
 fn print(setup: host::Setup) -> anyhow::Result<()> {
     use host::Step;
     use std::sync::atomic::Ordering;
+    let files = host::worker(setup.gpu)?;
+    anyhow::ensure!(
+        files.model_path.is_file() && smalltalkai::modules::runtime_ready(Some(&files.runtime_dir)),
+        "The model or its engine is missing. Open the demo and press Download first."
+    );
     let worker = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
     let mut host = host::Host::start(setup, worker.clone())?;
     let show = |name: &str, text: String, pid: u32| {

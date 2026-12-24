@@ -592,7 +592,7 @@ pub fn inventory(config: &AppConfig) -> Value {
 }
 
 /// Processor model as people know it, such as "Intel Core i7-12700H".
-fn cpu_name() -> Option<String> {
+pub fn cpu_name() -> Option<String> {
     #[cfg(target_arch = "x86_64")]
     {
         use std::arch::x86_64::__cpuid;

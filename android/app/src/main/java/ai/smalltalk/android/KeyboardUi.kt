@@ -183,24 +183,24 @@ class KeyboardUi(private val context: Context, val palette: Palette, private val
         layoutDirection = if (strings.arabic) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
     }
 
-    private fun sideIcon(hand: String) = when (hand) {
-        "left" -> R.drawable.key_hand_left
-        "right" -> R.drawable.key_hand_right
-        else -> R.drawable.key_full
-    }
-    private fun sideLabel(hand: String) = when (hand) {
-        "left" -> "android.key.handLeft"
-        "right" -> "android.key.handRight"
-        else -> "android.key.handFull"
+    /** One on each side of the display, where the thumb of that hand is. On the side in use it leads back. */
+    private val sides = listOf("left", "right").map { side ->
+        side to icon(R.drawable.key_full, "android.key.handFull", 1f).apply {
+            touch = object : KeyTouch {
+                override fun up(key: KeyView, event: MotionEvent, cancelled: Boolean) {
+                    if (cancelled) return
+                    prefs.hand = if (prefs.hand == side) "full" else side
+                    arrange(moved = true)
+                }
+            }
+        }
     }
 
-    private fun sideKey(hand: String) = icon(sideIcon(hand), sideLabel(hand), 1f).apply {
-        touch = object : KeyTouch {
-            override fun up(key: KeyView, event: MotionEvent, cancelled: Boolean) {
-                if (cancelled) return
-                prefs.hand = hand
-                arrange(moved = true)
-            }
+    private fun showSides() {
+        for ((side, key) in sides) when {
+            prefs.hand == side -> key.showIcon(R.drawable.key_full, strings.t("android.key.handFull"))
+            side == "left" -> key.showIcon(R.drawable.key_hand_left, strings.t("android.key.handLeft"))
+            else -> key.showIcon(R.drawable.key_hand_right, strings.t("android.key.handRight"))
         }
     }
 
@@ -239,11 +239,11 @@ class KeyboardUi(private val context: Context, val palette: Palette, private val
         body.removeAllViews()
         statusLine.removeAllViews()
         val full = hand == "full"
+        showSides()
         if (full) {
             row(44f, listOf(copy, cut, paste, selectAll, undo, redo, settings).map { it to 1f })
             row(62f, listOf(shift to 1f, again to 1f, talk to 4f, delete to 1f))
-            val side = sideKey(prefs.handSide)
-            row(52f, listOf(back to 1f, side to 1f, language to 1f, space to 3f, enter to 1f))
+            row(52f, listOf(back to 1f, language to 1f, space to 4f, enter to 1f))
             body.addView(keys, LinearLayout.LayoutParams(0, -2, 1f))
         } else {
             // Seven columns beside each other would be too narrow for a thumb, which needs about 9 mm.
@@ -254,15 +254,9 @@ class KeyboardUi(private val context: Context, val palette: Palette, private val
             else side(46f, language to 1f, undo to 1f, redo to 1f, delete to 2f)
             side(62f, again to 1f, talk to 3f, shift to 1f)
             side(54f, space to 3f, back to 1f, enter to 1f)
-            val rest = LinearLayout(context).apply {
-                orientation = LinearLayout.VERTICAL
-                for (other in listOf(if (left) "right" else "left", "full")) addView(sideKey(other).apply { background = null },
-                    LinearLayout.LayoutParams(-1, 0, 1f))
-            }
             val wide = LinearLayout.LayoutParams(minOf(dp(330f), (context.resources.displayMetrics.widthPixels * 0.8f).toInt()), -2)
-            val narrow = LinearLayout.LayoutParams(0, -1, 1f)
-            if (left) { body.addView(keys, wide); body.addView(rest, narrow) }
-            else { body.addView(rest, narrow); body.addView(keys, wide) }
+            body.gravity = if (left) Gravity.LEFT else Gravity.RIGHT
+            body.addView(keys, wide)
         }
         // The box on the display is pressed too.
         val line = listOf(status to LinearLayout.LayoutParams(0, -1, 1f).apply { marginStart = dp(10f); marginEnd = dp(if (left != strings.arabic && !full) 10f else 0f) },
@@ -301,7 +295,10 @@ class KeyboardUi(private val context: Context, val palette: Palette, private val
     val enter = icon(R.drawable.key_enter, "android.key.enter", 1.1f, palette.titleInk, palette.go)
 
     init {
-        root.addView(display, LinearLayout.LayoutParams(-1, dp(76f)).apply { setMargins(dp(2f), 0, dp(2f), dp(4f)) })
+        val top = LinearLayout(context)
+        for (view in listOf(sides[0].second, display, sides[1].second)) top.addView(view, (if (view === display) LinearLayout.LayoutParams(0, -1, 1f)
+            else LinearLayout.LayoutParams(dp(44f), -1)).apply { setMargins(dp(2f), 0, dp(2f), 0) })
+        root.addView(top, LinearLayout.LayoutParams(-1, dp(76f)).apply { bottomMargin = dp(4f) })
         root.addView(body, LinearLayout.LayoutParams(-1, -2))
         arrange()
         root.overlay.add(slide)

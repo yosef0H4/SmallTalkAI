@@ -63,9 +63,7 @@ class Prefs(private val context: Context) {
         get() = sp.getString("android.talk_mode", "both") ?: "both"
         set(v) = sp.edit().putString("android.talk_mode", v).apply()
     /** The side the keys are on: "left", "right", or "full" for the whole width. */
-    var hand: String get() = sp.getString("android.hand", "full") ?: "full"; set(v) = sp.edit().putString("android.hand", v).apply().also { if (v != "full") sp.edit().putString("android.hand_side", v).apply() }
-    /** The side used last. */
-    val handSide: String get() = sp.getString("android.hand_side", "right") ?: "right"
+    var hand: String get() = sp.getString("android.hand", "full") ?: "full"; set(v) = sp.edit().putString("android.hand", v).apply()
     var haptics: Boolean get() = bool("android.haptics", true); set(v) = put("android.haptics", v)
     var moveByWords: Boolean get() = bool("android.move_words", true); set(v) = put("android.move_words", v)
     var deleteWords: Boolean get() = bool("android.delete_words", true); set(v) = put("android.delete_words", v)

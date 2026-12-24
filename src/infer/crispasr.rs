@@ -139,9 +139,6 @@ impl CrispAsr {
         threads: Option<usize>,
     ) -> Result<Self> {
         let path = library_path(runtime);
-        let engine = crate::models::crispasr_backend(model)
-            .map(CString::new)
-            .transpose()?;
         let model = CString::new(model.to_string_lossy().as_bytes())?;
         let language = CString::new(language)?;
         let backend = if use_gpu { gpu_backend(runtime)? } else { None };
@@ -224,9 +221,8 @@ impl CrispAsr {
             }
             let session = NonNull::new(open(
                 model.as_ptr(),
-                engine
-                    .as_ref()
-                    .map_or(std::ptr::null(), |name| name.as_ptr()),
+                // It recognises the engine from the file.
+                std::ptr::null(),
                 &params,
             ))
             .context("CrispASR could not open the model")?;
@@ -259,27 +255,7 @@ impl CrispAsr {
 
     #[cfg(not(target_os = "android"))]
     pub fn transcribe_wav(&self, path: &Path) -> Result<String> {
-        let mut wav = hound::WavReader::open(path).context("opening WAV for Cohere")?;
-        let spec = wav.spec();
-        anyhow::ensure!(
-            spec.channels > 0 && spec.sample_rate > 0,
-            "invalid WAV format"
-        );
-        let pcm: Vec<f32> = match spec.sample_format {
-            hound::SampleFormat::Float => wav.samples::<f32>().collect::<Result<_, _>>()?,
-            hound::SampleFormat::Int => {
-                let scale = 2_f32.powi(i32::from(spec.bits_per_sample) - 1);
-                wav.samples::<i32>()
-                    .map(|sample| sample.map(|value| value as f32 / scale))
-                    .collect::<Result<_, _>>()?
-            }
-        };
-        let mono = downmix_interleaved(&pcm, spec.channels.into());
-        if spec.sample_rate == SAMPLE_RATE {
-            return self.transcribe(&mono);
-        }
-        let samples = LinearResampler::new(spec.sample_rate, SAMPLE_RATE).process(&mono);
-        self.transcribe(&samples)
+        self.transcribe(&read_wav(path)?)
     }
 
     fn transcribe(&self, pcm: &[f32]) -> Result<String> {
@@ -310,6 +286,31 @@ impl CrispAsr {
             Ok(segments.join(" "))
         }
     }
+}
+
+/// A recording as 16 kHz mono sound.
+#[cfg(not(target_os = "android"))]
+pub fn read_wav(path: &Path) -> Result<Vec<f32>> {
+    let mut wav = hound::WavReader::open(path).context("opening the WAV file")?;
+    let spec = wav.spec();
+    anyhow::ensure!(
+        spec.channels > 0 && spec.sample_rate > 0,
+        "invalid WAV format"
+    );
+    let pcm: Vec<f32> = match spec.sample_format {
+        hound::SampleFormat::Float => wav.samples::<f32>().collect::<Result<_, _>>()?,
+        hound::SampleFormat::Int => {
+            let scale = 2_f32.powi(i32::from(spec.bits_per_sample) - 1);
+            wav.samples::<i32>()
+                .map(|sample| sample.map(|value| value as f32 / scale))
+                .collect::<Result<_, _>>()?
+        }
+    };
+    let mono = downmix_interleaved(&pcm, spec.channels.into());
+    if spec.sample_rate == SAMPLE_RATE {
+        return Ok(mono);
+    }
+    Ok(LinearResampler::new(spec.sample_rate, SAMPLE_RATE).process(&mono))
 }
 
 impl Drop for CrispAsr {

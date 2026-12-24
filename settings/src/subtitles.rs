@@ -1,11 +1,11 @@
 //! The Subtitles page: turning them on, what they listen to, and how they look.
 use crate::kit::*;
 use crate::models;
-use crate::pages::{caption, dial, flow, half, pick, section};
+use crate::pages::{dial, flow, pick, section};
 use crate::platform::{phone, shown};
 use crate::state::App;
 use crate::still::{col, el, row};
-use crate::words::{language, t};
+use crate::words::t;
 use rune::El;
 use serde_json::{json, Value};
 use smalltalkai::subtitles::RECOMMENDED;
@@ -106,7 +106,7 @@ pub fn page(s: &App) -> El {
                 ),
             ]),
             section(s, "win.subs_listen", "speaker", listen(s, &source)),
-            section(s, "win.model", "chip", model(s, file)),
+            section(s, "win.subs_model", "chip", model(s, &file)),
         ],
     )
 }
@@ -161,69 +161,22 @@ fn listen(s: &App, source: &str) -> Vec<El> {
     }
     parts
 }
-fn model(s: &App, file: String) -> Vec<El> {
-    let languages = models::languages_known(s, &file);
-    let (places, place) = models::places_for_subtitles(s, &file);
-    let used = file.clone();
-    let mut tongues = vec![choice("auto", t("win.detect_language"))];
-    tongues.extend(
-        languages
-            .iter()
-            .map(|code| choice(code.as_str(), language(code))),
-    );
-    let mut parts = vec![combo(
-        s,
-        "subtitles.model",
-        &t("win.model"),
-        &json!(file),
-        models::for_subtitles(s, &file),
-        true,
-        |s, value, _| {
-            // The recommended model is the default, so a better one later is used by itself.
-            let own = value
-                .as_str()
-                .filter(|file| *file != RECOMMENDED)
-                .map(str::to_owned);
-            s.set_all(vec![
-                ("subtitles.model".into(), json!(own)),
-                ("subtitles.runtime".into(), Value::Null),
-                ("subtitles.language".into(), json!("auto")),
-            ]);
-        },
-    )];
-    parts.extend(models::get_row(s, &file));
-    parts.push(faint(t("win.subs_model_help")));
-    parts.push(half(
-        ["win.language", "win.runs_on"],
-        col()
-            .w_full()
-            .gap(4.0)
-            .child(caption("win.language"))
-            .child(combo(
-                s,
-                "subtitles.language",
-                &t("win.language"),
-                s.get("subtitles.language"),
-                tongues,
-                languages.len() > 1,
-                |s, value, _| s.set("subtitles.language", value),
-            )),
-        col()
-            .w_full()
-            .gap(4.0)
-            .child(caption("win.runs_on"))
-            .child(combo(
-                s,
-                "subtitles.device",
-                &t("win.runs_on"),
-                &json!(place),
-                places,
-                true,
-                move |s, value, _| {
-                    models::run_subtitles_on(s, &used, value.as_str().unwrap_or_default())
-                },
-            )),
-    ));
+/// Which model writes them. Choosing one is on the Models page, like for everything else.
+fn model(s: &App, file: &str) -> Vec<El> {
+    let (name, place) = models::subtitles_summary(s);
+    let mut parts = vec![
+        note(name),
+        faint(place),
+        bar([button(
+            s,
+            "subs-models",
+            &t("win.subs_choose"),
+            "",
+            true,
+            |s, _| s.go(4, Some(3)),
+        )]),
+    ];
+    parts.extend(models::get_row(s, file));
     parts
 }
 

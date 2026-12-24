@@ -287,11 +287,28 @@ impl WorkerSupervisor {
         samples: &[i16],
         mode: reader_core::processing::ProcessingMode,
     ) -> Result<String> {
+        let kind = if mode == reader_core::processing::ProcessingMode::OneShot {
+            MessageType::TranscribePcmOneShot
+        } else {
+            MessageType::TranscribePcm
+        };
+        self.send_pcm(kind, session_id, samples)
+    }
+
+    /// Gives a streaming model the next sound and returns the words it adds. `ends` ends the line.
+    pub fn stream_pcm(&mut self, session_id: u64, samples: &[i16], ends: bool) -> Result<String> {
+        let kind = if ends {
+            MessageType::StreamPcmEnd
+        } else {
+            MessageType::StreamPcm
+        };
+        self.send_pcm(kind, session_id, samples)
+    }
+
+    fn send_pcm(&mut self, kind: MessageType, session_id: u64, samples: &[i16]) -> Result<String> {
         self.ensure_worker()?;
         let mut request = Frame::transcribe_pcm(session_id, 16_000, samples);
-        if mode == reader_core::processing::ProcessingMode::OneShot {
-            request.kind = MessageType::TranscribePcmOneShot;
-        }
+        request.kind = kind;
         let audio = Duration::from_secs_f64(samples.len() as f64 / 16_000.0);
         let (frame, guard) = self
             .exchange(Phase::Transcribing, audio, |worker| {

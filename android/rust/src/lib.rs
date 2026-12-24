@@ -16,6 +16,7 @@ use smalltalkai::infer::chunks::{
 };
 use smalltalkai::infer::crispasr::CrispAsr;
 use smalltalkai::infer::parakeet_native::ParakeetNative;
+use smalltalkai::infer::sherpa::Sherpa;
 use std::path::Path;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -26,12 +27,14 @@ rune::android_main!(smalltalkai_settings::start);
 enum Engine {
     CrispAsr(CrispAsr),
     Parakeet(ParakeetNative),
+    Sherpa(Sherpa),
 }
 impl Engine {
     fn transcribe(&self, samples: &[i16]) -> anyhow::Result<String> {
         match self {
             Self::CrispAsr(engine) => engine.transcribe_pcm16_16k(samples),
             Self::Parakeet(engine) => engine.transcribe_pcm16_16k(samples),
+            Self::Sherpa(engine) => engine.transcribe_pcm16_16k(samples),
         }
     }
 }
@@ -197,24 +200,26 @@ pub extern "system" fn Java_ai_smalltalk_android_Native_load(
     *engine = None;
     let runtime_path = Path::new(&library_dir);
     let model_path = Path::new(&model);
+    let filename = model_path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default();
+    let threads = usize::try_from(threads).ok().filter(|&threads| threads > 0);
     let load_crispasr = || {
-        CrispAsr::load(
-            runtime_path,
-            model_path,
-            use_gpu != 0,
-            &language,
-            usize::try_from(threads).ok().filter(|&threads| threads > 0),
-        )
-        .map(Engine::CrispAsr)
+        CrispAsr::load(runtime_path, model_path, use_gpu != 0, &language, threads)
+            .map(Engine::CrispAsr)
     };
     let loaded = if parakeet != 0 {
         ParakeetNative::load(runtime_path, model_path).map(Engine::Parakeet)
+    } else if smalltalkai::models::model_engine(filename) == "sherpa" {
+        Sherpa::load(runtime_path, model_path).map(Engine::Sherpa)
     } else {
         load_crispasr()
     };
     match loaded {
         Ok(loaded) => {
             *engine = Some(loaded);
+            subtitles::prepare(smalltalkai::models::streams(filename));
             std::ptr::null_mut()
         }
         Err(error) => new_string(&mut env, &format!("{error:#}")),
@@ -326,10 +331,8 @@ pub extern "system" fn Java_ai_smalltalk_android_Native_transcribe(
                 transcribe_from(&samples, start, |chunk| engine.transcribe_pcm16_16k(chunk))
             }
         }),
-        Engine::Parakeet(engine) if one_shot != 0 => engine.transcribe_pcm16_16k(&samples),
-        Engine::Parakeet(engine) => {
-            transcribe_from(&samples, start, |chunk| engine.transcribe_pcm16_16k(chunk))
-        }
+        engine if one_shot != 0 => engine.transcribe(&samples),
+        engine => transcribe_from(&samples, start, |chunk| engine.transcribe(chunk)),
     };
     match result {
         Ok(text) => new_string(&mut env, &text),
@@ -347,12 +350,7 @@ pub extern "system" fn Java_ai_smalltalk_android_Native_warmUp(
     let engine = ENGINE.lock().unwrap_or_else(|poison| poison.into_inner());
     let round = round.max(0) as usize;
     let more = match engine.as_ref() {
-        Some(Engine::CrispAsr(engine)) => {
-            warm_up(round, |silence| engine.transcribe_pcm16_16k(silence))
-        }
-        Some(Engine::Parakeet(engine)) => {
-            warm_up(round, |silence| engine.transcribe_pcm16_16k(silence))
-        }
+        Some(engine) => warm_up(round, |silence| engine.transcribe(silence)),
         None => Ok(false),
     };
     jboolean::from(more.unwrap_or(false))

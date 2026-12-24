@@ -9,6 +9,7 @@ mod platform;
 mod state;
 pub mod still;
 mod subtitles;
+mod window;
 mod words;
 
 use kit::*;
@@ -21,6 +22,7 @@ use words::t;
 
 const APP_ID: &str = "ai.smalltalk.settings";
 const TAB: f32 = 25.0;
+const SIZE: (f32, f32) = (900.0, 640.0);
 
 /// Opens the window, and returns when it is closed.
 pub fn start() {
@@ -37,23 +39,32 @@ pub fn start() {
             _ => {}
         }
     }
-    if !rune::is_headless() && !rune::single_instance(APP_ID) {
+    // A build for taking pictures can run beside the installed app.
+    let first = cfg!(feature = "look") || rune::is_headless() || rune::single_instance(APP_ID);
+    if !first {
         return;
     }
     let fonts = interface_fonts();
     let family = if fonts.is_empty() { "" } else { "Tahoma" };
     let spec = AppSpec {
-        min_size: Some((900.0, 640.0)),
+        min_size: Some(SIZE),
         fonts: Vec::leak(fonts),
         families: (family, family),
         scenes: SCENES,
         setup: Some(App::start),
         poll: Some(|s, _, tx| s.poll(tx)),
         on_key: Some(on_key),
-        ..AppSpec::without_init("SmallTalkAI", (900.0, 640.0), view)
+        ..AppSpec::without_init("SmallTalkAI", SIZE, view)
     };
     rune::App::new_with(spec, move || App::new(state_file, token))
-        .cpu_first(CpuFirst::Only)
+        // The CPU keeps memory low on a computer. A phone has several times as many pixels to
+        // move under a finger, so there the GPU draws.
+        .cpu_first(if cfg!(target_os = "android") {
+            CpuFirst::Auto
+        } else {
+            CpuFirst::Only
+        })
+        .on_window(window::set_main)
         .titlebar(Titlebar::new(TITLE).controls(false).own_frame(true))
         .app_id(APP_ID)
         .on_close_request(|s, _| {
@@ -87,7 +98,7 @@ fn on_key(s: &mut App, event: &KeyEvent, tx: &mut Tx) -> bool {
     match &event.key {
         Key::Escape if s.open.is_some() => s.open = None,
         Key::Escape if s.dialog.is_some() => s.close_dialog(tx),
-        Key::Command('f') if s.dialog.is_none() => tx.focus("find", true),
+        Key::Command('f') if s.dialog.is_none() || window::separate() => tx.focus("find", true),
         Key::Tab if event.mods.ctrl && s.dialog.is_none() => {
             let count = pages::PAGES[s.page].tabs.len();
             let step = if event.mods.shift { count - 1 } else { 1 };
@@ -102,7 +113,13 @@ fn on_key(s: &mut App, event: &KeyEvent, tx: &mut Tx) -> bool {
     true
 }
 
-fn view(s: &App, cx: &mut Cx<App>) -> El {
+/// A larger window shows everything larger, in steps that keep the drawings sharp.
+fn zoom((width, height): (f32, f32)) -> f32 {
+    let room = (width / SIZE.0).min(height / SIZE.1);
+    ((room * 4.0).floor() / 4.0).clamp(1.0, 3.0)
+}
+/// Sets the colours, and how wide an open list is.
+fn prepare(s: &App, cx: &mut Cx<App>) {
     let dark = match s.str("general.ui_theme") {
         "dark" => true,
         "light" => false,
@@ -112,20 +129,31 @@ fn view(s: &App, cx: &mut Cx<App>) -> El {
     if let Some([width, _]) = s.open.as_deref().and_then(|id| cx.layout_size(id)) {
         s.popup_width.set(width);
     }
+}
+fn view(s: &App, cx: &mut Cx<App>) -> El {
+    if !phone() {
+        // The size is given as it looks with the zoom that is set now.
+        let ((w, h), before) = (cx.window_size(), s.zoom.get());
+        s.zoom.set(zoom((w * before, h * before)));
+        cx.zoom(s.zoom.get());
+    }
+    prepare(s, cx);
     let th = theme();
     let (w, h) = cx.window_size();
     set_narrow(w < 640.0);
+    set_room(h);
     // Same pages, arranged for where fingers reach: at the side of a window, at the bottom of a
     // phone. Phones also draw under the status bar, and the keyboard covers the lower part.
     let [top, right, bottom, left] = cx.safe_area();
-    let bottom = bottom.max(cx.keyboard_inset());
+    let typing = cx.keyboard_inset();
+    let bottom = bottom.max(typing);
+    let navigation = narrow() && typing <= 0.0;
     let body = if narrow() {
         col()
             .w_full()
             .grow(1.0)
             .min_h(0.0)
-            .px(4.0)
-            .gap(6.0)
+            .child(finder(s))
             .child(problem(s))
             .child(if s.typed("find").trim().is_empty() {
                 sheet(s)
@@ -164,12 +192,13 @@ fn view(s: &App, cx: &mut Cx<App>) -> El {
                 .min_h(0.0)
                 .pl(left)
                 .pr(right)
-                .pb(bottom)
+                .pb(if navigation { 0.0 } else { bottom })
                 .child(title(s))
                 .child(body)
-                .child(if narrow() { reach(s) } else { footer(s) }),
+                .children(navigation.then(|| reach(s).pb(6.0 + bottom)))
+                .children((!narrow()).then(|| footer(s))),
         );
-    if let Some(dialog) = pages::dialog(s) {
+    if let Some(dialog) = (!window::separate()).then(|| pages::dialog(s)).flatten() {
         window = window.child(
             if narrow() {
                 col().justify_end().items_center()
@@ -183,20 +212,7 @@ fn view(s: &App, cx: &mut Cx<App>) -> El {
             .child(dialog.modal_tx(false, |s: &mut App, tx: &mut Tx| s.close_dialog(tx))),
         );
     }
-    if let Some(popup) = take_popup() {
-        window = window.child(if narrow() {
-            col()
-                .absolute(0.0, 0.0)
-                .size(w, h)
-                .pt(top)
-                .pb(bottom)
-                .justify_end()
-                .child(popup)
-        } else {
-            popup
-        });
-    }
-    window.instant_changes()
+    window.children(take_popup()).instant_changes()
 }
 
 fn title(s: &App) -> El {
@@ -213,9 +229,18 @@ fn destination(s: &App, i: usize) -> El {
     let mut label = row()
         .h(18.0)
         .max_w_full()
-        .px(if narrow() { 3.0 } else { 7.0 })
+        .px(if narrow() { 1.0 } else { 7.0 })
         .center()
-        .child(line(name.clone(), if on { WHITE } else { th.ink }));
+        .child({
+            let color = if on { WHITE } else { th.ink };
+            let words = line(name.clone(), color);
+            // Six names share the width of a phone.
+            if narrow() {
+                words.font(small_font())
+            } else {
+                words
+            }
+        });
     if on {
         label = label.fill(th.blue).child(outline(WHITE));
     }
@@ -239,42 +264,97 @@ fn destination(s: &App, i: usize) -> El {
         .focus_ring(1.0, -4.0, th.off)
         .on_press(move |s: &mut App| s.go(i, None))
 }
-/// The bottom of a phone: search, and the pages in a row.
+/// The top of a phone: search, and the button that resets the page.
+fn finder(s: &App) -> El {
+    row()
+        .w_full()
+        .shrink_by(0.0)
+        .px(8.0)
+        .pt(6.0)
+        .pb(2.0)
+        .gap(6.0)
+        .items_center()
+        .child(live_field(s, "find", &t("win.find"), |_, _, _| {}))
+        .child(if s.typed("find").is_empty() {
+            reset(s)
+        } else {
+            button(s, "find-clear", &t("win.clear"), "", true, |s, _| {
+                s.edit("find").replace_text("")
+            })
+        })
+}
+/// The bottom of a phone, for moving around: the parts of this page, then all pages. Darker than
+/// the page, so it does not look like more of it.
 fn reach(s: &App) -> El {
+    let th = theme();
+    let page = s.page;
+    let many = pages::PAGES[page]
+        .tabs
+        .iter()
+        .filter(|tab| shown(tab.0))
+        .count()
+        > 3;
+    let parts: Vec<El> = pages::PAGES[page]
+        .tabs
+        .iter()
+        .enumerate()
+        .filter(|(_, tab)| shown(tab.0))
+        .map(|(i, tab)| {
+            let on = s.tabs[page] == i;
+            let name = t(tab.0);
+            row()
+                .key(format!("tab:{page}:{i}"))
+                .h(40.0)
+                .grow(1.0)
+                .min_w(0.0)
+                .px(if many { 1.0 } else { 4.0 })
+                .center()
+                .child(if on {
+                    bevel(Edge::Pressed, th.blue)
+                } else {
+                    bevel(Edge::Raised, th.face)
+                })
+                .child({
+                    let words = line(name.clone(), if on { WHITE } else { th.ink });
+                    if many {
+                        words.font(small_font())
+                    } else {
+                        words
+                    }
+                })
+                .role("tab")
+                .label(name)
+                .a11y_selected(on)
+                .focusable(true)
+                .focus_ring(1.0, -4.0, th.off)
+                .on_press(move |s: &mut App| s.go(page, Some(i)))
+        })
+        .collect();
     let pages = (0..pages::PAGES.len()).map(|i| {
         destination(s, i)
             .grow(1.0)
             .flex_basis(0.0)
             .min_w(0.0)
-            .h(68.0)
+            .h(62.0)
     });
     col()
         .w_full()
         .shrink_by(0.0)
         .px(4.0)
-        .py(6.0)
-        .gap(6.0)
+        .pt(8.0)
+        .gap(4.0)
         .child(
-            row()
+            el().absolute(0.0, 0.0)
                 .w_full()
-                .gap(6.0)
-                .items_center()
-                .child(live_field(s, "find", &t("win.find"), |_, _, _| {}))
-                .child(if s.typed("find").is_empty() {
-                    reset(s)
-                } else {
-                    button(s, "find-clear", &t("win.clear"), "", true, |s, _| {
-                        s.edit("find").replace_text("")
-                    })
+                .h_full()
+                .shape_with(move |[w, h], _| {
+                    Shape::new()
+                        .rect([0.0, 0.0, w, h], th.bar)
+                        .rect([0.0, 0.0, w, 1.0], th.dk)
                 }),
         )
-        .child(
-            row()
-                .w_full()
-                .padding(2.0)
-                .child(bevel(Edge::Sunken, theme().field))
-                .children(pages),
-        )
+        .children((parts.len() > 1).then(|| row().w_full().gap(3.0).children(parts)))
+        .child(row().w_full().children(pages))
 }
 /// What went wrong, in full: a phone has no pointer to show the rest of a cut line.
 fn problem(s: &App) -> El {
@@ -294,7 +374,7 @@ fn problem(s: &App) -> El {
         .role("alert")
 }
 fn results(s: &App) -> El {
-    let list = col().w_full().min_h_frac(1.0).justify_end().child(found(s));
+    let list = found(s);
     col()
         .w_full()
         .grow(1.0)
@@ -375,10 +455,18 @@ fn outline(color: rune::Color) -> El {
 fn sheet(s: &App) -> El {
     let th = theme();
     let page = s.page;
-    // On a phone the tabs hang under the sheet, wide enough for a finger.
-    let hang = narrow();
-    let height = if hang { 40.0 } else { TAB };
-    let mut tabs = row().pl(if hang { 0.0 } else { 2.0 }).items_start();
+    let tab = s.tabs[page];
+    let content = (pages::PAGES[page].tabs[tab].1)(s);
+    let body = col()
+        .key(format!("sheet:{page}:{tab}"))
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0);
+    // On a phone the page has the whole width, and `reach` has the tabs.
+    if narrow() {
+        return body.padding(8.0).child(content);
+    }
+    let mut tabs = row().pl(2.0).items_start();
     for (i, (name, ..)) in pages::PAGES[page]
         .tabs
         .iter()
@@ -393,20 +481,7 @@ fn sheet(s: &App) -> El {
             .w_full()
             .h_full()
             .shape_with(move |[w, h], _| {
-                let shape = Shape::new();
-                if hang {
-                    return shape
-                        .rect([1.0, 0.0, w - 2.0, h - 1.0], th.face)
-                        .rect([0.0, 0.0, 1.0, h - 2.0], th.hi)
-                        .rect([1.0, 0.0, 1.0, h - 2.0], th.lt)
-                        .rect([2.0, h - 1.0, w - 4.0, 1.0], th.dk)
-                        .rect([2.0, h - 2.0, w - 4.0, 1.0], th.sh)
-                        .rect([1.0, h - 2.0, 1.0, 1.0], th.dk)
-                        .rect([w - 2.0, h - 2.0, 1.0, 1.0], th.dk)
-                        .rect([w - 1.0, 0.0, 1.0, h - 2.0], th.dk)
-                        .rect([w - 2.0, 0.0, 1.0, h - 2.0], th.sh);
-                }
-                shape
+                Shape::new()
                     .rect([1.0, 1.0, w - 2.0, h - 1.0], th.face)
                     .rect([2.0, 0.0, w - 4.0, 1.0], th.hi)
                     .rect([1.0, 1.0, 1.0, 1.0], th.hi)
@@ -427,32 +502,24 @@ fn sheet(s: &App) -> El {
             .focusable(true)
             .focus_ring(1.0, -4.0, th.off)
             .on_press(move |s: &mut App| s.go(page, Some(i)));
-        let tab = match (hang, on) {
-            (true, true) => tab.h(height + 2.0).grow(1.0).px(4.0),
-            (true, false) => tab.h(height - 2.0).mt(2.0).grow(1.0).px(4.0),
-            (false, true) => tab.h(height + 2.0).px(15.0).ml(-2.0).pb(2.0),
-            (false, false) => tab.h(height - 2.0).mt(2.0).px(13.0),
+        let tab = if on {
+            tab.h(TAB + 2.0).px(15.0).ml(-2.0).pb(2.0)
+        } else {
+            tab.h(TAB - 2.0).mt(2.0).px(13.0)
         };
         tabs = tabs.child(tab);
     }
-    let tab = s.tabs[page];
-    let content = (pages::PAGES[page].tabs[tab].1)(s);
-    let body = col()
-        .key(format!("sheet:{page}:{tab}"))
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .padding(if hang { 8.0 } else { 14.0 })
+    let body = body
+        .padding(14.0)
         .child(bevel(Edge::Raised, th.face))
         .child(content);
-    let all = col().grow(1.0).min_w(0.0).min_h(0.0);
-    if hang {
-        all.w_full()
-            .child(body)
-            .child(tabs.w_full().h(height).shrink_by(0.0).mt(-2.0))
-    } else {
-        all.pt(height).child(body).child(tabs.absolute(0.0, 0.0))
-    }
+    col()
+        .grow(1.0)
+        .min_w(0.0)
+        .min_h(0.0)
+        .pt(TAB)
+        .child(body)
+        .child(tabs.absolute(0.0, 0.0))
 }
 
 fn reset(s: &App) -> El {
@@ -535,6 +602,7 @@ macro_rules! scenes {
         ("add-app", |s: &mut App| { s.page = 1; s.tabs[1] = 1; s.dialog = Some(Dialog::AddApp); }),
         ("page-keys", |s: &mut App| { s.page = 2; s.tabs[2] = 1; s.dialog = Some(Dialog::PageKeys { events: Vec::new() }); }),
         ("combo", |s: &mut App| { s.dialog = None; s.page = 1; s.open = Some("output.delivery_mode".into()); }),
+        ("list-top", |s: &mut App| { s.dialog = None; s.page = 3; s.open = Some("subtitles.source".into()); }),
         ("search", |s: &mut App| { s.dialog = None; s.edit("find").replace_text("key"); }),
         ("reset-all", |s: &mut App| { s.dialog = Some(Dialog::Confirm { title: words::t("win.factory_reset"), body: words::t("system.factory_reset_confirm"), yes: words::t("win.factory_reset_yes"), act: Act::FactoryReset }); }),
     ] };
@@ -544,6 +612,6 @@ static SCENES: &[(&str, fn(&mut App))] = scenes![
     "dictation" 1 0 "paste" 1 1 "cleanup" 1 2
     "read" 2 0 "along" 2 1 "selection" 2 2 "speech" 2 3
     "subtitles" 3 0 "subtitles-look" 3 1
-    "models" 4 0 "voices" 4 1 "images" 4 2
+    "models" 4 0 "voices" 4 1 "images" 4 2 "subtitles-model" 4 3
     "engine" 5 0 "api" 5 1
 ];

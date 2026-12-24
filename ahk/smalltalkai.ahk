@@ -562,8 +562,17 @@ class SmallTalkAIShell {
             manager.DisableBindings()
         this.ReaderAction("shutdown")
         this.lastDeliveryText := ""
+        ; Closing the app closes Settings too. A reload or a sign-out does not need it.
+        if reason = "Menu" || reason = "Exit" || reason = "Close"
+            this.CloseSettings()
         this.ipc.Stop()
         this.supervisor.Shutdown()
+    }
+
+    CloseSettings() {
+        for id in WinGetList("ahk_exe " . this.settingsExe) {
+            try WinClose("ahk_id " . id)
+        }
     }
 
     OnError(error, mode) {

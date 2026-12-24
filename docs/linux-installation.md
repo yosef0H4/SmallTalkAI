@@ -61,7 +61,7 @@ graphical login:
 systemctl --user enable smalltalkai-linux.service
 ```
 
-Choose **Close SmallTalkAI** in the tray to stop the app. It stays closed until
+Choose **Exit SmallTalkAI** in the tray to stop the app. It stays closed until
 you open it again or log in to a new desktop session. Closing the Settings
 window leaves the tray and dictation running.
 

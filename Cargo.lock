@@ -4574,6 +4574,7 @@ dependencies = [
  "serde_json",
  "smalltalkai",
  "symphonia",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]

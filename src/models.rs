@@ -40,8 +40,6 @@ struct CrispAsrModel {
     url: String,
     sha256: String,
     tokenizer: Option<ModelCompanion>,
-    /// CrispASR's name for the engine, for the models it does not recognise by itself.
-    backend: Option<String>,
 }
 
 #[derive(serde::Deserialize)]
@@ -60,6 +58,39 @@ static CRISPASR_MODELS: LazyLock<Vec<CrispAsrModel>> = LazyLock::new(|| {
         .expect("validated CrispASR model catalog")
 });
 
+/// Models of several files, which come in one archive.
+static SHERPA_MODELS: LazyLock<Vec<CrispAsrModel>> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("../assets/catalog/sherpa-models.json"))
+        .expect("validated Sherpa model catalog")
+});
+/// What the encoder's file is called in the archive.
+const ENCODER: &str = "encoder.int8.onnx";
+/// The other files in the archive, and what their names end with beside the encoder.
+const PARTS: [(&str, &str); 3] = [
+    ("decoder.onnx", "decoder.onnx"),
+    ("joiner.int8.onnx", "joiner.onnx"),
+    ("tokens.txt", "tokens.txt"),
+];
+
+fn sherpa_model(filename: &str) -> Option<&'static CrispAsrModel> {
+    SHERPA_MODELS.iter().find(|model| model.file == filename)
+}
+
+/// The files that a model needs beside its own.
+pub fn parts(model: &Path) -> Vec<PathBuf> {
+    let filename = model
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default();
+    if sherpa_model(filename).is_some() {
+        PARTS.map(|(_, end)| model.with_extension(end)).into()
+    } else if crispasr_model(filename).is_some_and(|model| model.tokenizer.is_some()) {
+        vec![tokenizer_path(model)]
+    } else {
+        Vec::new()
+    }
+}
+
 fn crispasr_model(filename: &str) -> Option<&'static CrispAsrModel> {
     COHERE_MODELS
         .iter()
@@ -68,22 +99,28 @@ fn crispasr_model(filename: &str) -> Option<&'static CrispAsrModel> {
 }
 
 pub(crate) fn is_model_filename(filename: &str) -> bool {
-    filename.ends_with(".gguf") || crispasr_model(filename).is_some()
+    filename.ends_with(".gguf")
+        || crispasr_model(filename).is_some()
+        || sherpa_model(filename).is_some()
 }
 
 fn tokenizer_path(model_path: &Path) -> PathBuf {
     model_path.with_extension("gguf.tokenizer.bin")
 }
 
-pub fn crispasr_backend(model: &Path) -> Option<&'static str> {
-    crispasr_model(model.file_name()?.to_str()?)?
-        .backend
-        .as_deref()
+/// Whether the model writes each word as it is spoken, so that it hears sound only once.
+pub fn streams(filename: &str) -> bool {
+    sherpa_model(filename).is_some()
+        || ["realtime_eou", "nemotron-3.5-asr-streaming"]
+            .iter()
+            .any(|family| filename.starts_with(family))
 }
 
 pub fn model_engine(filename: &str) -> &'static str {
     if crispasr_model(filename).is_some() {
         "crispasr"
+    } else if sherpa_model(filename).is_some() {
+        "sherpa"
     } else {
         "parakeet"
     }
@@ -125,6 +162,7 @@ pub fn pinned_model_sha256(filename: &str) -> Option<&'static str> {
         ENGLISH_PARAKEET_MODEL => Some(ENGLISH_Q8_SHA256),
         LEMURA_ARABIC_MODEL => Some(ARABIC_Q8_SHA256),
         _ => crispasr_model(filename)
+            .or_else(|| sherpa_model(filename))
             .or_else(|| PARAKEET_MODELS.iter().find(|model| model.file == filename))
             .map(|model| model.sha256.as_str()),
     }
@@ -158,6 +196,7 @@ pub fn catalog() -> Vec<ModelSpec> {
         .iter()
         .chain(COHERE_MODELS.iter())
         .chain(CRISPASR_MODELS.iter())
+        .chain(SHERPA_MODELS.iter())
         .chain(std::iter::once(lemura))
         .map(|model| ModelSpec {
             family: model.family.clone(),
@@ -302,9 +341,7 @@ pub fn installed_model_files(config: &AppConfig) -> Vec<String> {
             let file = entry.file_name().to_string_lossy().into_owned();
             if is_model_filename(&file)
                 && entry.path().is_file()
-                && crispasr_model(&file)
-                    .and_then(|model| model.tokenizer.as_ref())
-                    .is_none_or(|_| tokenizer_path(&entry.path()).is_file())
+                && parts(&entry.path()).iter().all(|part| part.is_file())
             {
                 files.push(file);
             }
@@ -421,7 +458,7 @@ where
             |_, _| {},
         )?;
     }
-    if target.is_file() {
+    if target.is_file() && parts(&target).iter().all(|part| part.is_file()) {
         let mut state = cancellation
             .0
             .lock()
@@ -434,6 +471,20 @@ where
         .download_url
         .as_deref()
         .context("this locally installed model has no published download source")?;
+    if sherpa_model(filename).is_some() {
+        let archive = target.with_extension("tar.bz2");
+        download_from_url(
+            url,
+            &archive,
+            pinned_model_sha256(filename),
+            cancellation,
+            false,
+            on_progress,
+        )?;
+        let unpacked = unpack(&archive, &target, cancellation);
+        let _ = fs::remove_file(&archive);
+        return unpacked.map(|()| target);
+    }
     download_from_url(
         url,
         &target,
@@ -442,6 +493,34 @@ where
         true,
         on_progress,
     )
+}
+
+/// Takes the model's files out of its archive. The model counts as installed once all are there.
+fn unpack(archive: &Path, target: &Path, cancellation: &DownloadCancellation) -> Result<()> {
+    let folder = target.parent().context("the model has no folder")?;
+    let staged = tempfile::tempdir_in(folder)?;
+    let mut tar = tar::Archive::new(bzip2::read::BzDecoder::new(fs::File::open(archive)?));
+    let names = || PARTS.iter().map(|(name, _)| *name).chain([ENCODER]);
+    for entry in tar.entries()? {
+        anyhow::ensure!(!cancellation.is_cancelled(), "download canceled");
+        let mut entry = entry?;
+        let path = entry.path()?.into_owned();
+        let name = names().find(|name| path.file_name().is_some_and(|file| file == *name));
+        if let Some(name) = name {
+            entry.unpack(staged.path().join(name))?;
+        }
+    }
+    for name in names() {
+        anyhow::ensure!(
+            staged.path().join(name).is_file(),
+            "{name} is missing from the model"
+        );
+    }
+    anyhow::ensure!(!cancellation.finish(), "download canceled");
+    for (name, end) in PARTS {
+        replace_file_atomic(&staged.path().join(name), &target.with_extension(end))?;
+    }
+    replace_file_atomic(&staged.path().join(ENCODER), target)
 }
 
 fn download_from_url(
@@ -517,10 +596,9 @@ fn remove_model_from(
     }
     anyhow::ensure!(!path.is_dir(), "model path is a directory");
     let mut files = vec![path.clone()];
-    if crispasr_model(filename).is_some_and(|model| model.tokenizer.is_some()) {
-        let companion = tokenizer_path(&path);
-        anyhow::ensure!(!companion.is_dir(), "model tokenizer path is a directory");
-        files.push(companion);
+    for part in parts(&path) {
+        anyhow::ensure!(!part.is_dir(), "a part of the model is a directory");
+        files.push(part);
     }
     crate::assets::remove_downloads(
         files,
@@ -786,6 +864,46 @@ mod tests {
         remove_model_from(&mut config, moonshine, |_| Ok(())).unwrap();
         assert_eq!(installed_model_files(&config), [whisper]);
         assert!(!companion.exists());
+    }
+    #[test]
+    fn a_model_of_several_files_is_unpacked_and_removed_as_one() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut config = AppConfig::default();
+        config.speech.model_dir = temp.path().display().to_string();
+        let file = SHERPA_MODELS[0].file.as_str();
+        let target = temp.path().join(file);
+        let archive = temp.path().join("model.tar.bz2");
+        let write = |names: &[&str]| {
+            let level = bzip2::Compression::fast();
+            let file = fs::File::create(&archive).unwrap();
+            let mut tar = tar::Builder::new(bzip2::write::BzEncoder::new(file, level));
+            for name in names {
+                let mut header = tar::Header::new_gnu();
+                header.set_size(1);
+                header.set_mode(0o644);
+                tar.append_data(&mut header, format!("model/{name}"), &b"x"[..])
+                    .unwrap();
+            }
+            tar.into_inner().unwrap().finish().unwrap();
+        };
+        write(&[ENCODER, "decoder.onnx"]);
+        assert!(unpack(&archive, &target, &DownloadCancellation::default()).is_err());
+        assert!(installed_model_files(&config).is_empty());
+
+        write(&[
+            ENCODER,
+            "decoder.onnx",
+            "joiner.int8.onnx",
+            "tokens.txt",
+            "README.md",
+        ]);
+        unpack(&archive, &target, &DownloadCancellation::default()).unwrap();
+        fs::remove_file(&archive).unwrap();
+        assert_eq!(installed_model_files(&config), [file]);
+        assert_eq!(model_engine(file), "sherpa");
+        assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 4);
+        remove_model_from(&mut config, file, |_| Ok(())).unwrap();
+        assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 0);
     }
     #[test]
     fn installed_non_selected_model_can_be_removed() {

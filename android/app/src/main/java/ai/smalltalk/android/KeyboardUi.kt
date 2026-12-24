@@ -37,14 +37,14 @@ class KeyView(context: Context, private val palette: Palette, fill: Int, private
     private val gap = dp(10)
 
     /** The label is for a screen reader, and with [caption] it is written beside the icon too. */
-    fun showIcon(resource: Int, label: String, color: Int = palette.ink, art: Boolean = false, caption: Boolean = false) {
+    fun showIcon(resource: Int, label: String, color: Int = palette.ink, caption: Boolean = false) {
         contentDescription = label
         val written = if (caption) label else ""
         if (resource == glyphId && color == glyphColor && written == this.caption) return
         glyphId = resource
         glyphColor = color
         this.caption = written
-        glyph = if (art) Art(context, resource, palette) else Glyph(context, resource, color)
+        glyph = Glyph(context, resource, color)
         setTextColor(color)
         invalidate()
     }
@@ -328,7 +328,7 @@ class KeyboardUi(private val context: Context, val palette: Palette, private val
 
     fun setTalking(active: Boolean, hint: String, usable: Boolean) {
         if (active) talk.showIcon(R.drawable.key_stop, hint, palette.onBlue, caption = true)
-        else talk.showIcon(R.drawable.art_mic, hint, if (usable) palette.ink else palette.off, art = true, caption = true)
+        else talk.showIcon(R.drawable.key_record, hint, if (usable) palette.ink else palette.off, caption = true)
         talk.setToggled(active)
     }
 }

@@ -16,6 +16,6 @@ The colours and controls live in `settings/src/kit.rs`; use them instead of draw
 - Nothing fades, blurs or slides. A change is there at once. Build elements with `crate::still`.
 - The tooltip is white in the light theme and dark in the dark theme. It shows the status, or the sound bars `▁▂▃▅▃▂▁` when there is no status.
 - Each area has a title in its frame and its own "Reset", grey while nothing in it was changed.
-- One window. Dialogs are only for a choice that must be finished.
+- One main window. Dialogs are only for a choice that must be finished; on a computer each is a real window that can be moved, on a phone it covers the page. A maximized window makes everything larger.
 - The app's icon is small and only in the title bar.
 - Light and dark, English and Arabic (right to left), and a phone layout with pages at the bottom and taller controls. Check all of them.

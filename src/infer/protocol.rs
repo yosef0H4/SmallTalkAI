@@ -24,6 +24,9 @@ pub enum MessageType {
     TranscribePcmOneShot = 14,
     SetLanguage = 15,
     SetLanguageAck = 16,
+    /// The next sound for a streaming model, and the same for the last sound of a line.
+    StreamPcm = 17,
+    StreamPcmEnd = 18,
 }
 
 impl TryFrom<u16> for MessageType {
@@ -46,6 +49,8 @@ impl TryFrom<u16> for MessageType {
             14 => Ok(Self::TranscribePcmOneShot),
             15 => Ok(Self::SetLanguage),
             16 => Ok(Self::SetLanguageAck),
+            17 => Ok(Self::StreamPcm),
+            18 => Ok(Self::StreamPcmEnd),
             _ => bail!("unknown inference message type {value}"),
         }
     }
@@ -93,7 +98,10 @@ impl Frame {
         anyhow::ensure!(
             matches!(
                 self.kind,
-                MessageType::TranscribePcm | MessageType::TranscribePcmOneShot
+                MessageType::TranscribePcm
+                    | MessageType::TranscribePcmOneShot
+                    | MessageType::StreamPcm
+                    | MessageType::StreamPcmEnd
             ),
             "frame is not PCM"
         );

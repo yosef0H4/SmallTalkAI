@@ -123,15 +123,7 @@ pub const PAGES: [Page; 6] = [
             (
                 "win.subtitles",
                 subtitles::page,
-                &[
-                    "subtitles.source",
-                    "subtitles.app",
-                    "subtitles.model",
-                    "subtitles.language",
-                    "subtitles.device",
-                    "subtitles.runtime",
-                    "subtitles.graphics_card",
-                ],
+                &["subtitles.source", "subtitles.app"],
             ),
             (
                 "win.look",
@@ -155,6 +147,7 @@ pub const PAGES: [Page; 6] = [
             ("win.dictation", models::dictation, models::STT_KEYS),
             ("win.read_aloud", models::voices, models::TTS_KEYS),
             ("win.image_text", models::images, models::OCR_KEYS),
+            ("win.subtitles", models::subtitles, models::SUBS_KEYS),
         ],
     },
     Page {
@@ -349,6 +342,7 @@ const NAMES: &[(usize, usize, &[&str])] = &[
     ),
     (4, 1, &["win.voices", "win.engines"]),
     (4, 2, &["win.image_model", "win.engines"]),
+    (4, 3, &["win.subs_model", "win.engines"]),
     (
         5,
         0,
@@ -543,16 +537,6 @@ const AREAS: &[(&str, &[&str])] = &[
     ("win.log", &["diagnostics"]),
     ("win.subs_listen", &["subtitles.source", "subtitles.app"]),
     (
-        "win.model",
-        &[
-            "subtitles.model",
-            "subtitles.language",
-            "subtitles.device",
-            "subtitles.runtime",
-            "subtitles.graphics_card",
-        ],
-    ),
-    (
         "win.look",
         &[
             "subtitles.text_size",
@@ -660,6 +644,7 @@ fn toggle(s: &App, path: &'static str, name: &str, on: bool) -> El {
 }
 pub fn options(list: &[(&str, &str)]) -> Vec<Choice> {
     list.iter()
+        .filter(|(_, name)| shown(name))
         .map(|(value, name)| choice(*value, t(name)))
         .collect()
 }
@@ -1319,6 +1304,11 @@ fn look_page(s: &App) -> El {
             ],
             true,
         ),
+        if shown("win.caps_tap") {
+            faint(t("win.caps_hint"))
+        } else {
+            nothing()
+        },
     ];
     flow(
         s,
@@ -2646,7 +2636,6 @@ pub fn dialog(s: &App) -> Option<El> {
             crate::kit::dialog(
                 s,
                 title,
-                430.0,
                 [row()
                     .w_full()
                     .gap(14.0)
@@ -2694,7 +2683,6 @@ fn add_app(s: &App, how: &str, modes: Vec<Choice>, save: fn(&mut App, String, Va
     crate::kit::dialog(
         s,
         &t("win.add_app_title"),
-        440.0,
         [
             note(t("win.app_help")),
             named(
@@ -2817,7 +2805,7 @@ fn shortcut_dialog(s: &App, path: &str, waiting: bool, problem: &str) -> El {
             }
         })
     };
-    crate::kit::dialog(s, &name, 400.0, body, [go, cancel(s)])
+    crate::kit::dialog(s, &name, body, [go, cancel(s)])
 }
 
 /// Everything someone presses to turn the page, with its timing.
@@ -2875,7 +2863,6 @@ fn page_keys(s: &App, events: &[Value]) -> El {
     crate::kit::dialog(
         s,
         &t("win.turn_recorded"),
-        400.0,
         [note(t("win.press_page_keys")), well],
         [
             button(s, "dialog:ok", &t("win.ok"), "", done, |s, tx| {
@@ -2954,7 +2941,6 @@ fn cycle(s: &App) -> El {
     crate::kit::dialog(
         s,
         &t("win.cycle_title"),
-        380.0,
         body,
         [button(s, "dialog:ok", &t("win.ok"), "", true, |s, tx| {
             s.close_dialog(tx)

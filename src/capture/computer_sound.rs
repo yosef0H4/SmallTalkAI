@@ -45,10 +45,12 @@ mod platform {
     use super::*;
     use anyhow::{bail, Context};
     use std::mem::ManuallyDrop;
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
     use std::sync::mpsc;
     use std::thread::JoinHandle;
     use std::time::{Duration, Instant};
     use windows::core::{implement, Interface, Ref, HRESULT};
+    use windows::Win32::Foundation::HANDLE;
     use windows::Win32::Media::Audio::*;
     use windows::Win32::System::Com::StructuredStorage::{
         PROPVARIANT, PROPVARIANT_0, PROPVARIANT_0_0, PROPVARIANT_0_0_0,
@@ -57,14 +59,18 @@ mod platform {
         CoCreateInstance, CoInitializeEx, CoUninitialize, BLOB, CLSCTX_ALL, COINIT_MULTITHREADED,
     };
     use windows::Win32::System::Variant::VT_BLOB;
-    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE, WAIT_OBJECT_0};
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
         TH32CS_SNAPPROCESS,
     };
+    use windows_sys::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 
-    /// Reading in larger steps keeps this thread asleep most of the time.
-    const EVERY: Duration = Duration::from_millis(100);
+    /// Windows keeps only 30 ms of this kind of sound, whatever length is asked for, and drops
+    /// the rest. It signals every 10 ms, so this thread follows that.
+    const SIGNAL: u32 = 50;
+    /// What the subtitles get at once.
+    const PACKET: usize = 16 * 80;
     const LOOK_FOR_APP: Duration = Duration::from_secs(3);
 
     pub struct Stream {
@@ -111,7 +117,8 @@ mod platform {
                         .transpose()?;
                     let _ = ready_tx.send(Ok(()));
                     let mut looked = Instant::now();
-                    while stopped.recv_timeout(EVERY) == Err(mpsc::RecvTimeoutError::Timeout) {
+                    let mut samples = Vec::new();
+                    while stopped.try_recv() == Err(mpsc::TryRecvError::Empty) {
                         if let Some(app) = app.as_ref().filter(|_| looked.elapsed() >= LOOK_FOR_APP)
                         {
                             looked = Instant::now();
@@ -122,8 +129,20 @@ mod platform {
                                 open = now.map(|id| Loopback::open(id, true)).transpose()?;
                             }
                         }
-                        if let Some(open) = &open {
-                            open.read(&tx)?;
+                        let Some(open) = &open else {
+                            std::thread::sleep(Duration::from_millis(SIGNAL.into()));
+                            continue;
+                        };
+                        let quiet = !open.wait();
+                        open.read(&mut samples)?;
+                        if samples.len() >= PACKET || (quiet && !samples.is_empty()) {
+                            let packet = std::mem::take(&mut samples);
+                            if tx
+                                .try_send(packet)
+                                .is_err_and(|error| error.is_disconnected())
+                            {
+                                bail!("nobody listens");
+                            }
                         }
                     }
                     Ok(())
@@ -158,6 +177,7 @@ mod platform {
     struct Loopback {
         client: IAudioClient,
         capture: IAudioCaptureClient,
+        signal: OwnedHandle,
     }
     impl Loopback {
         /// Only this process and its children, or everything but them.
@@ -216,24 +236,37 @@ mod platform {
                 wBitsPerSample: 16,
                 cbSize: 0,
             };
-            const ONE_SECOND: i64 = 10_000_000;
             unsafe {
+                let signal = CreateEventW(std::ptr::null(), 0, 0, std::ptr::null());
+                anyhow::ensure!(!signal.is_null(), std::io::Error::last_os_error());
+                let signal = OwnedHandle::from_raw_handle(signal);
                 client.Initialize(
                     AUDCLNT_SHAREMODE_SHARED,
-                    AUDCLNT_STREAMFLAGS_LOOPBACK | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,
-                    ONE_SECOND,
+                    AUDCLNT_STREAMFLAGS_LOOPBACK
+                        | AUDCLNT_STREAMFLAGS_EVENTCALLBACK
+                        | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,
+                    0,
                     0,
                     &format,
                     None,
                 )?;
+                client.SetEventHandle(HANDLE(signal.as_raw_handle()))?;
                 let capture = client.GetService()?;
                 client.Start()?;
-                Ok(Self { client, capture })
+                Ok(Self {
+                    client,
+                    capture,
+                    signal,
+                })
             }
         }
 
-        fn read(&self, tx: &Sender<Vec<i16>>) -> Result<()> {
-            let mut samples = Vec::new();
+        /// Sleeps until there is sound. Returns false when none came for a while.
+        fn wait(&self) -> bool {
+            unsafe { WaitForSingleObject(self.signal.as_raw_handle(), SIGNAL) == WAIT_OBJECT_0 }
+        }
+
+        fn read(&self, samples: &mut Vec<i16>) -> Result<()> {
             unsafe {
                 while self.capture.GetNextPacketSize()? > 0 {
                     let (mut data, mut frames, mut flags) = (std::ptr::null_mut(), 0, 0);
@@ -251,13 +284,6 @@ mod platform {
                     }
                     self.capture.ReleaseBuffer(frames)?;
                 }
-            }
-            if !samples.is_empty()
-                && tx
-                    .try_send(samples)
-                    .is_err_and(|error| error.is_disconnected())
-            {
-                bail!("nobody listens");
             }
             Ok(())
         }

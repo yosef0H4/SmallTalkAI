@@ -1,5 +1,8 @@
 <!-- Drawn in android/tools/icons.py. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="24dp" android:height="24dp" android:viewportWidth="16" android:viewportHeight="16">
-    <path android:fillColor="#ffffff" android:pathData="M12 3h1v1h-1zM3 3h1v1h-1zM2 4h2v1h-2zM12 4h2v1h-2zM1 5h14v1h-14zM0 6h16v2h-16zM1 8h14v1h-14zM2 9h2v1h-2zM12 9h2v1h-2zM12 10h1v1h-1zM3 10h1v1h-1z" />
+    android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
+    <group>
+        <path android:strokeColor="#ffffff" android:strokeWidth="1.8" android:strokeLineCap="square" android:strokeLineJoin="miter" android:pathData="M3 12h18" />
+        <path android:strokeColor="#ffffff" android:strokeWidth="1.8" android:strokeLineCap="square" android:strokeLineJoin="miter" android:pathData="M7.5 7.5L3 12l4.5 4.5M16.5 7.5L21 12l-4.5 4.5" />
+    </group>
 </vector>

@@ -64,7 +64,7 @@ impl Subtitles {
             config: Box::new(config.clone()),
             worker,
             window: Arc::clone(&window),
-            live: Live::default(),
+            live: Live::new(streams(config)),
             shown: Caption::default(),
             session: 0,
         };
@@ -149,6 +149,10 @@ fn worker_config(config: &AppConfig) -> Result<WorkerConfig> {
     Ok(worker)
 }
 
+fn streams(config: &AppConfig) -> bool {
+    crate::models::streams(super::model(config))
+}
+
 /// What needs another recording when it changes.
 fn sound(config: &AppConfig) -> (&SubtitlesConfig, &str) {
     (&config.subtitles, &config.audio.preferred_device_id)
@@ -164,12 +168,7 @@ struct Running {
 }
 impl Running {
     fn run(mut self, commands: &Receiver<Command>, news: &impl Fn(News)) -> Result<()> {
-        self.status(&tr("subtitles.loading"));
-        self.worker
-            .warm_up(|| {})
-            .context(tr("subtitles.model_failed"))?;
-        self.status(&tr("subtitles.listening"));
-        let mut status_until = Some(Instant::now() + Duration::from_secs(2));
+        let mut status_until = Some(self.load()?);
 
         let (mut handle, mut samples) = self.listen();
         let mut tried = Instant::now();
@@ -194,7 +193,10 @@ impl Running {
                             let ((old, old_microphone), (new, microphone)) = (sound(&self.config), sound(&next));
                             (old.source, &old.app, old_microphone) != (new.source, &new.app, microphone)
                         };
-                        let language = next.subtitles.language != self.config.subtitles.language;
+                        let heard = |config: &AppConfig| {
+                            (super::model(config).to_owned(), config.subtitles.language.clone())
+                        };
+                        let changed = heard(&next) != heard(&self.config);
                         self.config = next;
                         // An unchanged configuration leaves the running worker alone.
                         self.worker.replace_config(worker_config(&self.config)?)?;
@@ -203,8 +205,13 @@ impl Running {
                             drop(handle.take());
                             (handle, samples) = self.listen();
                         }
-                        if listen || language {
-                            self.live = Live::default();
+                        if changed {
+                            self.live = Live::new(streams(&self.config));
+                            status_until = Some(self.load()?);
+                            // Nobody wants to read what was said meanwhile.
+                            samples.try_iter().for_each(drop);
+                        } else if listen {
+                            self.live = Live::new(streams(&self.config));
                         }
                     }
                     Ok(Command::SoundChanged) => {
@@ -243,7 +250,22 @@ impl Running {
                 self.live.push(&vec![0; missing.min(16_000 * 5)]);
                 last_sound = Instant::now();
             }
-            if let Some(pcm) = self.live.take_pass() {
+            let mut failed = None;
+            if self.live.streams() {
+                while let Some((pcm, ends)) = self.live.take_piece() {
+                    self.session += 1;
+                    match self.worker.stream_pcm(self.session, &pcm, ends) {
+                        Ok(text) => {
+                            failures = 0;
+                            self.live.wrote(&text);
+                        }
+                        Err(error) => {
+                            failed = Some(error);
+                            break;
+                        }
+                    }
+                }
+            } else if let Some(pcm) = self.live.take_pass() {
                 self.session += 1;
                 // The time to load a model again says nothing about its speed.
                 let loaded = nonzero_pid(&self.worker.pid_tracker()).is_some();
@@ -263,18 +285,19 @@ impl Running {
                             "subtitle pass"
                         );
                     }
-                    Err(error) => {
-                        failures += 1;
-                        if failures == 3 {
-                            return Err(error).context(tr("subtitles.model_failed"));
-                        }
-                        tracing::warn!(%error, "subtitle pass failed");
-                        self.live.failed();
-                    }
+                    Err(error) => failed = Some(error),
                 }
-                if self.live.take_behind() && !std::mem::replace(&mut warned, true) {
-                    news(News::Warning(tr("subtitles.slow")));
+            }
+            if let Some(error) = failed {
+                failures += 1;
+                if failures == 3 {
+                    return Err(error).context(tr("subtitles.model_failed"));
                 }
+                tracing::warn!(%error, "subtitle pass failed");
+                self.live.failed();
+            }
+            if self.live.take_behind() && !std::mem::replace(&mut warned, true) {
+                news(News::Warning(tr("subtitles.slow")));
             }
             let caption = self.live.caption();
             if status_until.is_some_and(|until| Instant::now() >= until || !caption.is_empty()) {
@@ -286,6 +309,22 @@ impl Running {
             }
             self.worker.shutdown_if_idle(false)?;
         }
+    }
+
+    /// Gets the chosen model ready, and tells until when to show that it is.
+    fn load(&mut self) -> Result<Instant> {
+        self.status(&tr("subtitles.loading"));
+        let mut load = || {
+            self.worker.warm_up(|| {})?;
+            if self.live.streams() {
+                // The first piece on a graphics card takes seconds, so nobody waits for this one.
+                self.worker.stream_pcm(0, &[0; 32_000], true)?;
+            }
+            anyhow::Ok(())
+        };
+        load().with_context(|| tr("subtitles.model_failed"))?;
+        self.status(&tr("subtitles.listening"));
+        Ok(Instant::now() + Duration::from_secs(2))
     }
 
     fn status(&mut self, text: &str) {

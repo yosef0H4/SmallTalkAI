@@ -3,6 +3,7 @@ package ai.smalltalk.android
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Canvas
+import android.graphics.Paint
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.text.TextUtils
@@ -94,11 +95,15 @@ class PushButton(context: Context, private val palette: Palette, icon: Int = 0, 
     }
 }
 
-/** The box of a checkbox. [point] is the size of one point of its tick, in pixels. */
+/** The box of a checkbox. [point] is an eleventh of its inside, in pixels. */
 class Tick(context: Context, private val palette: Palette, private val point: Int) : Flat() {
     private val unit = context.line
     private val edges = Edges(palette, unit)
     private val side = point * 11 + 4 * unit
+    private val mark = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        strokeWidth = point * 1.7f
+        strokeCap = Paint.Cap.SQUARE
+    }
     var on = false
         set(value) { field = value; invalidateSelf() }
     private var usable = true
@@ -116,8 +121,11 @@ class Tick(context: Context, private val palette: Palette, private val point: In
         val x = bounds.left
         val y = bounds.top + (bounds.height() - side) / 2
         edges.sunken(canvas, x, y, x + side, y + side, if (usable && !held) palette.field else palette.face)
-        val inner = 2 * unit + point
-        if (on) edges.pixels(canvas, Edges.TICK, x + inner, y + inner + point / 2, point, if (usable) palette.ink else palette.off)
+        if (!on) return
+        mark.color = if (usable) palette.ink else palette.off
+        val at = { across: Float, down: Float -> (x + 2 * unit + across * point) to (y + 2 * unit + down * point) }
+        val (a, b, c) = Triple(at(2f, 5.4f), at(4.4f, 7.8f), at(9f, 3.2f))
+        canvas.drawLines(floatArrayOf(a.first, a.second, b.first, b.second, b.first, b.second, c.first, c.second), mark)
     }
 }
 

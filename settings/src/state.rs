@@ -70,6 +70,20 @@ pub enum Dialog {
         act: Act,
     },
 }
+impl Dialog {
+    pub fn width(&self) -> f32 {
+        match self {
+            Self::Welcome => 500.0,
+            Self::Assign { .. } => 520.0,
+            Self::AddLanguage { .. } => 360.0,
+            Self::Engines { .. } => 600.0,
+            Self::AddApp | Self::AddOverride => 440.0,
+            Self::Shortcut { .. } | Self::PageKeys { .. } => 400.0,
+            Self::Cycle => 380.0,
+            Self::Confirm { .. } => 430.0,
+        }
+    }
+}
 #[derive(Clone, Copy, PartialEq)]
 pub enum Act {
     Exit,
@@ -120,12 +134,20 @@ pub struct App {
     pub typing: Option<String>,
     pub open: Option<String>,
     pub popup_width: Cell<f32>,
+    /// How much larger everything is drawn. It grows with the window.
+    pub zoom: Cell<f32>,
     pub lit: Option<usize>,
     pub drag: Option<(String, f64)>,
     pub down: Option<String>,
+    /// How far each list is scrolled, how far it can be, and the height that shows.
     pub scroll: HashMap<String, [f32; 3]>,
+    /// Where each scroll bar's thumb is drawn.
+    pub thumbs: RefCell<HashMap<String, rune::Live<[f32; 4]>>>,
     picked: HashMap<&'static str, String>,
     pub dialog: Option<Dialog>,
+    /// The window showing `dialog`, and how many there have been.
+    pub window: Option<crate::window::Open>,
+    pub windows: usize,
     pub status: (String, bool),
     pub busy: BTreeSet<&'static str>,
     pub only_installed: bool,
@@ -252,12 +274,16 @@ impl App {
             typing: None,
             open: None,
             popup_width: Cell::new(200.0),
+            zoom: Cell::new(1.0),
             lit: None,
             drag: None,
             down: None,
             scroll: HashMap::new(),
+            thumbs: RefCell::default(),
             picked: HashMap::new(),
             dialog: None,
+            window: None,
+            windows: 0,
             status: (String::new(), false),
             busy: BTreeSet::new(),
             only_installed: false,
@@ -805,6 +831,8 @@ impl App {
     }
     /// Lets go of the microphone before the window closes.
     pub fn leave(&mut self) {
+        self.dialog = None;
+        crate::window::close(self);
         if let Some(recording) = self.recording.take() {
             recording.stop.store(true, Ordering::Relaxed);
             let _ = self.backend.call(
@@ -828,6 +856,7 @@ impl App {
         if self.working() && !rune::is_headless() {
             self.check_assets();
         }
+        crate::window::sync(self, tx);
         changed
     }
 }

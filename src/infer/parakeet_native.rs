@@ -5,17 +5,24 @@ use std::path::{Path, PathBuf};
 use std::ptr::null_mut;
 
 type Ctx = *mut c_void;
+type Stream = *mut c_void;
 
 pub struct ParakeetNative {
     api: Api,
     ctx: Ctx,
+    /// The line a streaming model is in the middle of.
+    stream: Stream,
 }
 
 impl ParakeetNative {
     pub fn load(runtime_dir: &Path, model_path: &Path) -> Result<Self> {
         let api = Api::load(runtime_dir)?;
         let ctx = create_context(&api, model_path)?;
-        Ok(Self { api, ctx })
+        Ok(Self {
+            api,
+            ctx,
+            stream: null_mut(),
+        })
     }
 
     pub fn transcribe_wav(&self, path: &Path) -> Result<String> {
@@ -23,7 +30,8 @@ impl ParakeetNative {
         let path = CString::new(path.to_string_lossy().as_bytes())
             .context("audio path contains an interior NUL byte")?;
         let ptr = unsafe { (self.api.transcribe_path)(self.ctx, path.as_ptr(), 0) };
-        self.take_string(ptr, "parakeet_capi_transcribe_path")
+        let text = self.take_string(ptr, "parakeet_capi_transcribe_path")?;
+        Ok(text.trim().to_owned())
     }
 
     pub fn transcribe_pcm16_16k(&self, samples: &[i16]) -> Result<String> {
@@ -31,7 +39,52 @@ impl ParakeetNative {
         let ptr = unsafe {
             (self.api.transcribe_pcm)(self.ctx, pcm.as_ptr(), pcm.len() as c_int, 16_000, 0)
         };
-        self.take_string(ptr, "parakeet_capi_transcribe_pcm")
+        let text = self.take_string(ptr, "parakeet_capi_transcribe_pcm")?;
+        Ok(text.trim().to_owned())
+    }
+
+    /// Gives a streaming model the next sound of a line and returns the words it adds, with
+    /// their spaces. `ends` brings the last ones, and the next call starts a new line.
+    pub fn stream_pcm16_16k(
+        &mut self,
+        samples: &[i16],
+        ends: bool,
+        language: &str,
+    ) -> Result<String> {
+        if self.stream.is_null() {
+            let language = CString::new(language)?;
+            self.stream = unsafe { (self.api.stream_begin)(self.ctx, language.as_ptr()) };
+            if self.stream.is_null() {
+                self.take_string(null_mut(), "parakeet_capi_stream_begin_lang")?;
+            }
+        }
+        let pcm: Vec<f32> = samples
+            .iter()
+            .map(|&sample| f32::from(sample) / 32768.0)
+            .collect();
+        let mut events = 0;
+        let ptr = unsafe {
+            (self.api.stream_feed)(self.stream, pcm.as_ptr(), pcm.len() as c_int, &mut events)
+        };
+        let fed = self.take_string(ptr, "parakeet_capi_stream_feed");
+        let text = match fed {
+            Ok(text) if ends => {
+                let ptr = unsafe { (self.api.stream_finalize)(self.stream) };
+                self.take_string(ptr, "parakeet_capi_stream_finalize")
+                    .map(|last| text + &last)
+            }
+            fed => fed,
+        };
+        if ends || text.is_err() {
+            self.end_stream();
+        }
+        text
+    }
+
+    fn end_stream(&mut self) {
+        // The library accepts null.
+        unsafe { (self.api.stream_free)(self.stream) };
+        self.stream = null_mut();
     }
 
     fn take_string(&self, ptr: *mut c_char, operation: &str) -> Result<String> {
@@ -48,8 +101,31 @@ impl ParakeetNative {
             .to_string_lossy()
             .into_owned();
         unsafe { (self.api.free_string)(ptr) };
-        Ok(text.trim().to_owned())
+        Ok(without_language_marks(text))
     }
+}
+
+/// Multilingual models end sentences with the language they heard, such as `<en-US>`.
+fn without_language_marks(mut text: String) -> String {
+    let mut from = 0;
+    while let Some(start) = text[from..].find('<').map(|at| from + at) {
+        let Some(end) = text[start..].find('>').map(|at| start + at) else {
+            break;
+        };
+        let inside = &text[start + 1..end];
+        let marks = (2..=10).contains(&inside.len())
+            && inside
+                .chars()
+                .all(|letter| letter.is_ascii_alphabetic() || letter == '-');
+        if marks {
+            let space = usize::from(text[..start].ends_with(' '));
+            text.replace_range(start - space..=end, "");
+            from = start - space;
+        } else {
+            from = start + 1;
+        }
+    }
+    text
 }
 
 // Offline decoding still needs right context at a recording boundary. In
@@ -67,7 +143,14 @@ fn pcm_with_end_context(samples: &[i16]) -> Vec<f32> {
 
 #[cfg(test)]
 mod end_context_tests {
-    use super::pcm_with_end_context;
+    use super::{pcm_with_end_context, without_language_marks};
+    #[test]
+    fn language_marks_are_not_part_of_the_text() {
+        let clean = |text: &str| without_language_marks(text.to_owned());
+        assert_eq!(clean(" so cool. <en-US> It's"), " so cool. It's");
+        assert_eq!(clean("<ar-AR>"), "");
+        assert_eq!(clean("1 < 2 > 1 <"), "1 < 2 > 1 <");
+    }
     #[test]
     fn end_context_keeps_the_complete_original_audio_and_empty_input_empty() {
         let input = [i16::MIN, 0, i16::MAX, 1234];
@@ -83,6 +166,7 @@ mod end_context_tests {
 
 impl Drop for ParakeetNative {
     fn drop(&mut self) {
+        self.end_stream();
         if !self.ctx.is_null() {
             unsafe { (self.api.free)(self.ctx) };
             self.ctx = null_mut();
@@ -96,6 +180,10 @@ struct Api {
     free: unsafe extern "C" fn(Ctx),
     transcribe_path: unsafe extern "C" fn(Ctx, *const c_char, c_int) -> *mut c_char,
     transcribe_pcm: unsafe extern "C" fn(Ctx, *const c_float, c_int, c_int, c_int) -> *mut c_char,
+    stream_begin: unsafe extern "C" fn(Ctx, *const c_char) -> Stream,
+    stream_feed: unsafe extern "C" fn(Stream, *const c_float, c_int, *mut c_int) -> *mut c_char,
+    stream_finalize: unsafe extern "C" fn(Stream) -> *mut c_char,
+    stream_free: unsafe extern "C" fn(Stream),
     free_string: unsafe extern "C" fn(*mut c_char),
     last_error: unsafe extern "C" fn(Ctx) -> *const c_char,
 }
@@ -130,6 +218,10 @@ impl Api {
                 free: sym(&lib, b"parakeet_capi_free\0")?,
                 transcribe_path: sym(&lib, b"parakeet_capi_transcribe_path\0")?,
                 transcribe_pcm: sym(&lib, b"parakeet_capi_transcribe_pcm\0")?,
+                stream_begin: sym(&lib, b"parakeet_capi_stream_begin_lang\0")?,
+                stream_feed: sym(&lib, b"parakeet_capi_stream_feed\0")?,
+                stream_finalize: sym(&lib, b"parakeet_capi_stream_finalize\0")?,
+                stream_free: sym(&lib, b"parakeet_capi_stream_free\0")?,
                 free_string: sym(&lib, b"parakeet_capi_free_string\0")?,
                 last_error: sym(&lib, b"parakeet_capi_last_error\0")?,
                 _lib: lib,

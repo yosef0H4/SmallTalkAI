@@ -1,6 +1,6 @@
 {
   "notice.dictationLanguageFallback": "No model for {requested}. Using {fallback}.",
-  "settings.exit_warning": "SmallTalkAI will close and stop listening and reading.",
+  "settings.exit_warning": "The whole app stops, not just this window: voice typing, reading and subtitles.",
   "notice.recordingChunk": "Part {number}",
   "capture.previewBusy": "Finish talking first, then test the microphone.",
   "overlay.screenContext": "Screen",
@@ -49,7 +49,7 @@
   "menu.start": "Start talking",
   "menu.stop": "Stop talking",
   "menu.settings": "Settings",
-  "menu.close": "Close SmallTalkAI",
+  "menu.close": "Exit SmallTalkAI",
   "menu.disable": "Turn shortcuts off",
   "menu.enable": "Turn shortcuts on",
   "menu.reloadSettings": "Load settings again",

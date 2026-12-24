@@ -1,25 +1,5 @@
 [
   {
-    "file": "x-asr-zh-en-q4_k.gguf",
-    "family": "X-ASR",
-    "backend": "xasr",
-    "quant": "q4_k",
-    "size_mb": 93,
-    "languages": ["Chinese (zh)", "English (en)"],
-    "url": "https://huggingface.co/cstr/x-asr-zh-en-GGUF/resolve/acb1a95eac809719a2c86d1048471f96fc6444ad/x-asr-zh-en-q4_k.gguf",
-    "sha256": "3300f743cf34f686004cf600a1ea206c7eee50ecaa01e95b4aff418876f613c8"
-  },
-  {
-    "file": "x-asr-zh-en-q8_0.gguf",
-    "family": "X-ASR",
-    "backend": "xasr",
-    "quant": "q8_0",
-    "size_mb": 168,
-    "languages": ["Chinese (zh)", "English (en)"],
-    "url": "https://huggingface.co/cstr/x-asr-zh-en-GGUF/resolve/acb1a95eac809719a2c86d1048471f96fc6444ad/x-asr-zh-en-q8_0.gguf",
-    "sha256": "1ca120084a1517cf02d96e44cdd9a9544f0c887f6d0149c9f85d151be6833a61"
-  },
-  {
     "file": "ggml-tiny-q5_1.bin",
     "family": "Whisper Tiny",
     "quant": "q5_1",

@@ -22,14 +22,28 @@ and so do calls. Choose the microphone for those.
 
 ## Model
 
-Any voice typing model works. The one marked "Try first" is X-ASR, a small English and Chinese
-model that runs well on the CPU. The CPU is also the starting choice for every model; the GPU is
-there for those who want it.
+Any voice typing model works. The CPU is the starting choice for every model; the GPU is there
+for those who want it. Two are marked with a star, and both write each word as it is spoken:
 
-Models that were not made for live text work too. `src/subtitles/live.rs` lets the model hear the
+- X-ASR Streaming (134 MB), the first choice: English and Chinese, with punctuation, on the CPU.
+  The 480 ms version writes a little later and needs about half the work.
+- Nemotron 3.5 Streaming (718 MB): many languages, with punctuation. Best on a GPU.
+
+Parakeet Realtime EOU also works this way: English, no punctuation.
+
+`models::streams` lists them. X-ASR runs on Sherpa ONNX (`src/infer/sherpa.rs`), the engine that
+also reads aloud. Its download is one archive of four files, which `models.rs` keeps together.
+Streaming models hear each piece of sound once, 80 ms or longer, and answer
+with the new words.
+
+Models that were not made for live text work too. For them `src/subtitles/live.rs` lets the model hear the
 current line again and again. A word is settled once two passes in a row agree on it, and a pause
 ends the line. The model rests at least three times as long as it works, so a slow model updates
-less often instead of falling behind. If it still cannot keep up, the app says so.
+less often. If any model still falls behind, old sound is skipped so that the text stays with
+what is being said now, and the app says so once.
+
+Windows keeps only 30 ms of the computer's sound for us, so `computer_sound.rs` collects it at
+every signal, each 10 ms. Reading it less often loses sound without any error.
 
 Nothing runs while nobody talks. After the usual idle time the model is put away, and the next
 words load it again without being lost.

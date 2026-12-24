@@ -2178,7 +2178,7 @@ fn install_desktop_entries(exe: &Path) -> Result<()> {
     )?;
     fs::write(
         applications.join("smalltalkai-stop.desktop"),
-        format!("[Desktop Entry]\nType=Application\nName=Close SmallTalkAI\nExec={} shutdown\nTerminal=false\nCategories=Utility;AudioVideo;\n", exe.display()),
+        format!("[Desktop Entry]\nType=Application\nName=Exit SmallTalkAI\nExec={} shutdown\nTerminal=false\nCategories=Utility;AudioVideo;\n", exe.display()),
     )?;
     Ok(())
 }
@@ -3000,7 +3000,7 @@ mod tests {
                 "Settings",
                 "Unload all models",
                 "|",
-                "Close SmallTalkAI"
+                "Exit SmallTalkAI"
             ]
         );
         assert!(matches!(labels[0], "Start recording" | "Stop recording"));

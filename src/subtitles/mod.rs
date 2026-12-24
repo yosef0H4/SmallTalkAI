@@ -21,8 +21,10 @@ use crate::config::{AppConfig, InferenceDevice};
 use anyhow::{Context, Result};
 use std::path::PathBuf;
 
-/// A small English and Chinese model made for running all the time.
-pub const RECOMMENDED: &str = "x-asr-zh-en-q8_0.gguf";
+/// A small English and Chinese model that writes each word as it is spoken, with punctuation.
+pub const RECOMMENDED: &str = "x-asr-160ms-int8.onnx";
+/// Also word by word, with many languages, and four times larger.
+pub const LARGER: &str = "nemotron-3.5-asr-streaming-0.6b-q4_k.gguf";
 /// Models up to this size keep up on two threads.
 const SMALL_MODEL: u64 = 400 * 1024 * 1024;
 

@@ -5,7 +5,7 @@ A dictation keyboard, a floating reader, and Settings.
 - `rust/` is the bridge for the keyboard. It compiles the desktop's own sources with `#[path]`, so a change in `src/infer` or `src/common` also changes the phone.
 - `app/` is the native Kotlin app. Speech and OCR run in the desktop workers, packaged as `libsmalltalkai-tts.so` and `libsmalltalkai-ocr.so`.
 - Settings is native too: `SetupActivity.kt` is the window and one class for each page fills it. `Theme.kt` and `Controls.kt` draw the Windows 95 look for every window, the keyboard and the floating reader.
-- The icons are made from the desktop's pixel art by `tools/icons.py`.
+- The one-colour icons are drawn in `tools/icons.py`.
 - The strings, prompts and catalogs come from `../assets/`. `app/src/main/locales/` only adds what a phone needs.
 - `config.json` in the app's private folder holds all settings: the desktop's sections and `android`. Settings can export and import it. API keys are separate, encrypted with a key from the phone's keystore.
 

@@ -2,9 +2,10 @@ use anyhow::{Context, Result};
 use clap::Parser;
 use smalltalkai::config::{InferenceDevice, LogLevel};
 use smalltalkai::infer::chunks::{transcribe_pcm_chunks, warm_up, SAMPLE_RATE};
-use smalltalkai::infer::crispasr::CrispAsr;
+use smalltalkai::infer::crispasr::{read_wav, CrispAsr};
 use smalltalkai::infer::parakeet_native::ParakeetNative;
 use smalltalkai::infer::protocol::{read_frame, write_frame, Frame, MessageType};
+use smalltalkai::infer::sherpa::Sherpa;
 use std::io::{stdin, stdout, BufReader};
 use std::path::PathBuf;
 
@@ -121,6 +122,29 @@ fn main() -> Result<()> {
                 })();
                 write_result(&mut output, session_id, response)?;
             }
+            MessageType::StreamPcm | MessageType::StreamPcmEnd => {
+                let ends = frame.kind == MessageType::StreamPcmEnd;
+                let response = (|| -> Result<String> {
+                    let (_, samples) = frame.decode_pcm()?;
+                    ensure_engine(&mut engine, &args)?;
+                    let started = std::time::Instant::now();
+                    let text = match engine.as_mut() {
+                        Some(Engine::Parakeet(engine)) => {
+                            engine.stream_pcm16_16k(&samples, ends, &args.language)?
+                        }
+                        Some(Engine::Sherpa(engine)) => engine.stream_pcm16_16k(&samples, ends)?,
+                        _ => anyhow::bail!("this model cannot stream"),
+                    };
+                    tracing::debug!(
+                        audio_ms = samples.len() / 16,
+                        elapsed_ms = started.elapsed().as_millis() as u64,
+                        ends,
+                        "stream piece"
+                    );
+                    Ok(text)
+                })();
+                write_result(&mut output, frame.session_id, response)?;
+            }
             MessageType::TranscribeWav => {
                 let session_id = frame.session_id;
                 let response = (|| -> Result<String> {
@@ -183,6 +207,7 @@ fn apply_inference_device(device: &InferenceDevice) {
 enum Engine {
     Parakeet(ParakeetNative),
     CrispAsr(CrispAsr),
+    Sherpa(Sherpa),
 }
 
 impl Engine {
@@ -190,6 +215,7 @@ impl Engine {
         match self {
             Self::Parakeet(engine) => engine.transcribe_pcm16_16k(samples),
             Self::CrispAsr(engine) => engine.transcribe_pcm16_16k(samples),
+            Self::Sherpa(engine) => engine.transcribe_pcm16_16k(samples),
         }
     }
 
@@ -197,6 +223,7 @@ impl Engine {
         match self {
             Self::Parakeet(engine) => engine.transcribe_wav(path),
             Self::CrispAsr(engine) => engine.transcribe_wav(path),
+            Self::Sherpa(engine) => engine.transcribe(read_wav(path)?),
         }
     }
 }
@@ -209,25 +236,26 @@ fn ensure_engine(engine: &mut Option<Engine>, args: &Args) -> Result<()> {
             .file_name()
             .and_then(|name| name.to_str())
             .unwrap_or_default();
-        *engine = Some(
-            if smalltalkai::models::model_engine(filename) == "crispasr" {
-                Engine::CrispAsr(
-                    CrispAsr::load(
-                        &args.runtime_dir,
-                        &args.model_path,
-                        args.inference_device != InferenceDevice::Cpu,
-                        &args.language,
-                        args.threads,
-                    )
-                    .context("loading CrispASR model")?,
+        *engine = Some(match smalltalkai::models::model_engine(filename) {
+            "crispasr" => Engine::CrispAsr(
+                CrispAsr::load(
+                    &args.runtime_dir,
+                    &args.model_path,
+                    args.inference_device != InferenceDevice::Cpu,
+                    &args.language,
+                    args.threads,
                 )
-            } else {
-                Engine::Parakeet(
-                    ParakeetNative::load(&args.runtime_dir, &args.model_path)
-                        .context("loading Parakeet model")?,
-                )
-            },
-        );
+                .context("loading CrispASR model")?,
+            ),
+            "sherpa" => Engine::Sherpa(
+                Sherpa::load(&args.runtime_dir, &args.model_path)
+                    .context("loading Sherpa model")?,
+            ),
+            _ => Engine::Parakeet(
+                ParakeetNative::load(&args.runtime_dir, &args.model_path)
+                    .context("loading Parakeet model")?,
+            ),
+        });
         tracing::info!(model = %args.model_path.display(), "model load end");
     }
     Ok(())

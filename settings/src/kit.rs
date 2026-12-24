@@ -4,7 +4,7 @@ use crate::still::{col, el, row, text};
 use crate::words::{arabic, t};
 use rune::{
     text_input, Align, Color, Cursor, Direction, Drag, El, Family, IntoTextStr, Key, KeyEvent,
-    Pixels, ScrollPos, ScrollSpec, Shape, Side, TextEdit, TextStyle, Tx,
+    Live, OverscrollBehavior, Pixels, ScrollPos, ScrollSpec, Shape, Side, TextEdit, TextStyle, Tx,
 };
 use serde_json::Value;
 use std::cell::{Cell, RefCell};
@@ -36,6 +36,8 @@ pub struct Theme {
     pub off: Color,
     pub blue: Color,
     pub thumb: Color,
+    /// Behind the navigation of a phone.
+    pub bar: Color,
     pub dark: bool,
 }
 pub const LIGHT: Theme = Theme {
@@ -49,6 +51,7 @@ pub const LIGHT: Theme = Theme {
     off: hx(0x6F6B72),
     blue: hx(0x22508A),
     thumb: hx(0xB4C9E4),
+    bar: hx(0xB2ADA8),
     dark: false,
 };
 pub const DARK: Theme = Theme {
@@ -62,12 +65,14 @@ pub const DARK: Theme = Theme {
     off: hx(0xA19EAD),
     blue: hx(0x3B7AB8),
     thumb: hx(0xA9C6E6),
+    bar: hx(0x22212C),
     dark: true,
 };
 pub const WHITE: Color = hx(0xFFFDF6);
 
 thread_local! {
     static NARROW: Cell<bool> = const { Cell::new(false) };
+    static ROOM: Cell<f32> = const { Cell::new(0.0) };
     static THEME: Cell<Theme> = const { Cell::new(LIGHT) };
     static POPUP: RefCell<Option<El>> = const { RefCell::new(None) };
     static ART: RefCell<HashMap<String, Pixels>> = RefCell::new(HashMap::new());
@@ -78,6 +83,10 @@ pub fn narrow() -> bool {
 }
 pub fn set_narrow(on: bool) {
     NARROW.with(|cell| cell.set(on));
+}
+/// The height of the window being drawn. A list cannot be taller.
+pub fn set_room(height: f32) {
+    ROOM.with(|cell| cell.set(height));
 }
 /// How tall fields and buttons are: enough for a finger on a phone.
 pub fn tall(height: f32) -> f32 {
@@ -145,6 +154,10 @@ fn font(bold: bool) -> TextStyle {
         if bold { 700.0 } else { 400.0 },
     )
     .family(Family::Sans)
+}
+/// For the names under the pictures on a phone.
+pub fn small_font() -> TextStyle {
+    TextStyle::new(12.5, 400.0).family(Family::Sans)
 }
 /// One line of text, cut with "…" where it does not fit.
 pub fn line(words: impl IntoTextStr, color: Color) -> El {
@@ -581,8 +594,10 @@ pub fn check(
                 .color(color)
                 .wrap()
                 .min_w(0.0)
+                .shrink()
                 .pt(1.0),
         )
+        .max_w_full()
         .role("checkbox")
         .label(name.to_owned())
         .a11y_selected(value);
@@ -796,10 +811,41 @@ fn scrolled(id: &str) -> El {
         .min_h(0.0)
         .h_full()
         .scroll(ScrollSpec::default())
-        .on_scroll_offset_state(move |s: &mut App, at: ScrollPos, _: &mut Tx| {
-            s.scroll
-                .insert(own.clone(), [at.offset[1], at.max[1], at.viewport[1]]);
+        .overscroll_behavior(OverscrollBehavior::None)
+        .on_scroll_offset_state(move |s: &mut App, at: ScrollPos, tx: &mut Tx| {
+            let max = at.max[1].max(0.0);
+            let now = [at.offset[1].clamp(0.0, max), max, at.viewport[1]];
+            let before = s.scroll.insert(own.clone(), now).unwrap_or_default();
+            thumb_at(s, &own).set(thumb_place(now));
+            // Only the thumb moves while scrolling. Building the page again each time is slow.
+            if before[1..] == now[1..] {
+                tx.live_only();
+            }
         })
+}
+const ARROW: f32 = 16.0;
+/// How long the thumb of a scroll bar is on a track of length `h`.
+fn thumb_length(h: f32, [_, max, view]: [f32; 3]) -> f32 {
+    (h * view / (view + max).max(1.0)).max(18.0).min(h).round()
+}
+/// Where the thumb is drawn on its track.
+fn thumb_place(at: [f32; 3]) -> [f32; 4] {
+    let [offset, max, view] = at;
+    let h = (view - 2.0 * ARROW).max(0.0);
+    let thumb = thumb_length(h, at);
+    let y = if max > 0.5 {
+        ((h - thumb) * offset / max).round()
+    } else {
+        0.0
+    };
+    [0.0, y, ARROW, thumb]
+}
+fn thumb_at(s: &App, id: &str) -> Live<[f32; 4]> {
+    s.thumbs
+        .borrow_mut()
+        .entry(id.to_owned())
+        .or_insert_with(|| Live::new([0.0; 4]))
+        .clone()
 }
 /// Contents that scroll when the window is too small for them.
 pub fn scroller(s: &App, id: &str, child: El) -> El {
@@ -817,8 +863,8 @@ pub fn scroller(s: &App, id: &str, child: El) -> El {
 }
 fn scrollbar(s: &App, id: &str) -> El {
     let th = theme();
-    let [offset, max, view] = s.scroll.get(id).copied().unwrap_or_default();
-    let on = max > 0.5;
+    let at = s.scroll.get(id).copied().unwrap_or_default();
+    let on = at[1] > 0.5;
     let step = |name: &str, art: Bits, by: f32| {
         let (id, key) = (id.to_owned(), format!("{id}:{name}"));
         tiny(
@@ -834,13 +880,6 @@ fn scrollbar(s: &App, id: &str) -> El {
         )
     };
     let own = id.to_owned();
-    let measure = move |h: f32, view: f32, max: f32| {
-        if max > 0.5 {
-            (h * view / (view + max)).max(18.0).min(h)
-        } else {
-            h
-        }
-    };
     let track = el()
         .key(format!("{id}:track"))
         .w(16.0)
@@ -864,24 +903,24 @@ fn scrollbar(s: &App, id: &str) -> El {
                 }
                 y += dot;
             }
-            if !on {
-                return shape;
-            }
-            let thumb = measure(h, view, max).round();
-            let y = ((h - thumb) * offset / max).round();
             shape
-                .rect([0.0, y, w, thumb], th.dk)
-                .rect([0.0, y, w - 1.0, thumb - 1.0], th.hi)
-                .rect([1.0, y + 1.0, w - 2.0, thumb - 2.0], th.sh)
-                .rect([1.0, y + 1.0, w - 3.0, thumb - 3.0], th.lt)
-                .rect([2.0, y + 2.0, w - 4.0, thumb - 4.0], th.face)
         })
+        .children(on.then(|| {
+            let place = thumb_place(at);
+            let live = thumb_at(s, id);
+            live.set(place);
+            el().absolute(0.0, 0.0)
+                .size(place[2], place[3])
+                .live_rect(&live)
+                .child(bevel(Edge::Raised, th.face))
+        }))
         .on_drag(move |s: &mut App, drag: &mut Drag, tx: &mut Tx| {
-            let [now, max, view] = s.scroll.get(&own).copied().unwrap_or_default();
+            let at = s.scroll.get(&own).copied().unwrap_or_default();
+            let [now, max, _] = at;
             if max <= 0.5 {
                 return;
             }
-            let thumb = measure(drag.h, view, max);
+            let thumb = thumb_length(drag.h, at);
             let room = (drag.h - thumb).max(1.0);
             if drag.phase == rune::Phase::Down {
                 let top = room * now / max;
@@ -1043,7 +1082,11 @@ fn popup(
             })
             .on_press(move |s: &mut App, tx: &mut Tx| pick(s, value.clone(), tx))
     });
-    let height = (found.len().max(1) as f32 * tall(20.0)).min(tall(20.0) * 10.0);
+    let search_height = if search { 34.0 } else { 0.0 };
+    let most = ((ROOM.with(Cell::get) - search_height - 8.0) / tall(20.0))
+        .floor()
+        .clamp(3.0, if narrow() { 6.0 } else { 10.0 });
+    let height = (found.len().max(1) as f32).min(most) * tall(20.0);
     let mut list = col().w_full().children(rows);
     if found.is_empty() {
         list = list.child(
@@ -1071,7 +1114,7 @@ fn popup(
             .w_full()
             .h(height)
             .child(scrolled("popup:list").child(list))
-            .child(if found.len() > 10 {
+            .child(if found.len() as f32 > most {
                 scrollbar(s, "popup:list")
             } else {
                 el()
@@ -1079,14 +1122,10 @@ fn popup(
     );
     let values: Vec<Value> = found.into_iter().map(|choice| choice.value).collect();
     let width = s.popup_width.get();
-    // Under its field in a window. At the bottom of a phone, where the thumb is.
-    let body = if narrow() {
-        body.w_full()
-    } else {
-        body.w(width.max(if search { 220.0 } else { 80.0 }))
-            .anchored(id.to_owned(), Side::Bottom, Align::Start, 0.0)
-    };
+    // Under its field, or above it when there is no room.
     let body = body
+        .w(width.max(if search { 220.0 } else { 80.0 }))
+        .anchored(id.to_owned(), Side::Bottom, Align::Start, 0.0)
         .key("popup")
         .focusable(true)
         .focus_ring(0.0, 0.0, th.ink)
@@ -1515,7 +1554,6 @@ pub fn progress(share: f32) -> El {
 pub fn dialog(
     s: &App,
     title: &str,
-    width: f32,
     body: impl IntoIterator<Item = El>,
     buttons: impl IntoIterator<Item = El>,
 ) -> El {
@@ -1527,6 +1565,7 @@ pub fn dialog(
         .gap(6.0)
         .items_center()
         .fill(th.blue)
+        .window_drag()
         .child(bold(title.trim_end_matches('…'), WHITE).grow(1.0))
         .child(tiny(
             s,
@@ -1538,7 +1577,11 @@ pub fn dialog(
         ));
     col()
         .key("dialog")
-        .w(if narrow() { 4000.0 } else { width })
+        .w(if narrow() {
+            4000.0
+        } else {
+            s.dialog.as_ref().map_or(440.0, |dialog| dialog.width())
+        })
         .max_w_full()
         .padding(3.0)
         .child(bevel(Edge::Raised, th.face))

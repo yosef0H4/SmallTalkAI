@@ -44,6 +44,8 @@ pub fn palette(dark: bool) -> &'static Palette {
 const PAD_X: i32 = 7;
 const PAD_Y: i32 = 5;
 const ICON: i32 = 16;
+/// The app's icon has more detail than the other drawings.
+const APP_ICON: i32 = 20;
 const ICON_GAP: i32 = 5;
 const LINE: i32 = 16;
 const ROW_GAP: i32 = 4;
@@ -102,7 +104,7 @@ pub struct TextItem {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Icon {
-    Microphone,
+    App,
     Warning,
     Error,
 }
@@ -147,7 +149,7 @@ pub fn layout(
     if view.recording {
         rows.bars(&view.indicators);
     } else if !view.status.is_empty() {
-        rows.paragraph(Some(Icon::Microphone), &view.status);
+        rows.paragraph(Some(Icon::App), &view.status);
     }
     if let Some((level, text)) = &view.notice {
         let mut icon = match level {
@@ -200,7 +202,7 @@ impl Rows<'_> {
     }
 
     fn icon(&mut self, icon: Icon) -> i32 {
-        let size = px(ICON, self.dpi);
+        let size = px(if icon == Icon::App { APP_ICON } else { ICON }, self.dpi);
         self.panel.icons.push((
             icon,
             Rect {
@@ -214,7 +216,7 @@ impl Rows<'_> {
     }
 
     fn bars(&mut self, indicators: &str) {
-        let x = self.icon(Icon::Microphone);
+        let x = self.icon(Icon::App);
         let height = px(BAR_STEP, self.dpi) * 7;
         let rect = Rect {
             x,
@@ -428,39 +430,48 @@ impl Canvas<'_> {
         }
     }
 
-    /// Scales a 16 pixel drawing by area, so whole multiples stay hard-edged.
+    /// Scales a square drawing by area, so whole multiples stay hard-edged.
     fn icon(&mut self, icon: Icon, rect: Rect, palette: &Palette) {
-        let art = match icon {
-            Icon::Microphone => &MICROPHONE,
-            Icon::Warning => &WARNING,
-            Icon::Error => &ERROR,
+        let drawn = |art: &[&str; 16], x: i32, y: i32| match art[y as usize].as_bytes()[x as usize]
+        {
+            b'i' => palette.ink,
+            b'r' => palette.error,
+            _ => palette.background,
         };
+        // The app's icon has soft edges, so it is laid over the background first.
+        let photo = |x: i32, y: i32| {
+            let at = ((y * APP_SIZE + x) * 4) as usize;
+            let alpha = u32::from(APP[at + 3]);
+            [16, 8, 0]
+                .iter()
+                .zip(&APP[at..at + 3])
+                .fold(0, |color, (shift, part)| {
+                    let under = (palette.background >> shift) & 255;
+                    color | ((u32::from(*part) * alpha + under * (255 - alpha)) / 255) << shift
+                })
+        };
+        let from = if icon == Icon::App { APP_SIZE } else { ICON };
         let size = rect.width;
         for y in 0..size {
             for x in 0..size {
                 let mut sum = [0i64; 3];
-                for sy in y * ICON / size..=((y + 1) * ICON - 1) / size {
-                    for sx in x * ICON / size..=((x + 1) * ICON - 1) / size {
+                for sy in y * from / size..=((y + 1) * from - 1) / size {
+                    for sx in x * from / size..=((x + 1) * from - 1) / size {
                         let overlap = |s: i32, d: i32| {
-                            ((s + 1) * size).min((d + 1) * ICON) - (s * size).max(d * ICON)
+                            ((s + 1) * size).min((d + 1) * from) - (s * size).max(d * from)
                         };
                         let weight = i64::from(overlap(sx, x)) * i64::from(overlap(sy, y));
-                        let color = match art[sy as usize].as_bytes()[sx as usize] {
-                            b'#' => palette.outline,
-                            b'i' => palette.ink,
-                            b'b' => palette.bars,
-                            b'r' => palette.error,
-                            b'g' => 0xb9b6b8,
-                            b's' => 0x8e8a8c,
-                            b'w' => 0xfffefa,
-                            _ => palette.background,
+                        let color = match icon {
+                            Icon::App => photo(sx, sy),
+                            Icon::Warning => drawn(&WARNING, sx, sy),
+                            Icon::Error => drawn(&ERROR, sx, sy),
                         };
                         for (total, shift) in sum.iter_mut().zip([16, 8, 0]) {
                             *total += i64::from((color >> shift) & 255) * weight;
                         }
                     }
                 }
-                let area = i64::from(ICON * ICON);
+                let area = i64::from(from * from);
                 let color = sum
                     .iter()
                     .fold(0, |color, total| color << 8 | (total / area) as u32);
@@ -471,24 +482,9 @@ impl Canvas<'_> {
     }
 }
 
-const MICROPHONE: [&str; 16] = [
-    "................",
-    ".........####...",
-    "........#wwgg#..",
-    ".......#wwgggg#.",
-    ".......#wggggg#.",
-    ".......#ggggss#.",
-    ".......##ggsss#.",
-    "......#bb#sss#..",
-    ".....#bbbb###...",
-    "....#bbbb#......",
-    "...#bbbb#.......",
-    "..#bbbb#........",
-    ".#bbbb#.........",
-    ".#bbb#..........",
-    ".#bb#...........",
-    "..##............",
-];
+/// `assets/ui/small.png` as plain red, green, blue and alpha, so nothing decodes it.
+const APP: &[u8] = include_bytes!("../../assets/ui/small.rgba");
+const APP_SIZE: i32 = 44;
 const WARNING: [&str; 16] = [
     "................",
     ".......ii.......",
@@ -687,7 +683,7 @@ mod tests {
     fn without_a_status_only_the_visualizer_is_shown() {
         let panel = layout(&recording(None, Locale::En), 96, SCREEN, &mut Grid);
         assert!(panel.bars.is_some() && panel.text.is_empty());
-        assert_eq!((panel.width, panel.height), (104, 26));
+        assert_eq!((panel.width, panel.height), (108, 26));
         let working = OverlayView::new(
             OverlayPrimary::Transcribing,
             None,
@@ -821,7 +817,8 @@ mod tests {
 
     #[test]
     fn icons_are_sixteen_pixels_square() {
-        for art in [&MICROPHONE, &WARNING, &ERROR] {
+        assert_eq!(APP.len(), (APP_SIZE * APP_SIZE * 4) as usize);
+        for art in [&WARNING, &ERROR] {
             assert!(art.iter().all(|row| row.len() == 16));
         }
     }

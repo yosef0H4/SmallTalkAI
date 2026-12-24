@@ -1,8 +1,10 @@
 //! Turns a running sound into subtitles with any dictation model, on every platform.
 //!
-//! The model hears the current line again and again. A word is settled once two passes in a row
-//! agree on it, and a pause ends the line. Time is counted in samples, so a slow model gets
-//! fewer passes instead of falling behind, and nothing runs while nobody speaks.
+//! A streaming model gets each piece of sound once and answers with the new words. Any other
+//! model hears the current line again and again; a word is settled once two passes in a row
+//! agree on it. A pause ends the line. Time is counted in samples, so a slow model gets fewer
+//! passes. If it still falls behind, old sound is skipped so that the text stays with what is
+//! being said now. Nothing runs while nobody speaks.
 use crate::infer::chunks::{pcm_energy, SAMPLE_RATE};
 use std::time::Duration;
 
@@ -15,13 +17,17 @@ const LEAD_IN: usize = ms(300);
 /// Shorter noises, such as a click, never reach the model.
 const SHORTEST: usize = ms(160);
 const FIRST_PASS: usize = ms(700);
-const NEXT_PASS: usize = ms(500);
+const NEXT_PASS: usize = ms(300);
+/// A streaming model gets sound in pieces of at least this length.
+const PIECE: usize = ms(80);
 const PAUSE: usize = ms(600);
 /// A line without a pause is cut near here, where it is quietest.
 const LONGEST: usize = ms(8_000);
 const CUT_FROM: usize = ms(5_000);
-/// More waiting sound than this means the model is too slow for this computer.
-const TOO_FAR_BEHIND: usize = ms(24_000);
+/// With more waiting sound than this, only the newest is kept.
+const TOO_FAR_BEHIND: usize = ms(12_000);
+const PIECES_TOO_FAR_BEHIND: usize = ms(3_000);
+const CAUGHT_UP: usize = ms(1_000);
 /// Text disappears after this long without speech.
 const CLEAR_AFTER: usize = ms(4_000);
 /// Finished text that stays, so a tall window has something to show.
@@ -53,6 +59,8 @@ enum End {
 
 #[derive(Debug, Default)]
 pub struct Live {
+    /// The model takes pieces, see [`Self::take_piece`].
+    streams: bool,
     /// Sound of the current line, with whatever arrived after it.
     pcm: Vec<i16>,
     /// Samples of `pcm` already sorted into speech and quiet.
@@ -73,6 +81,55 @@ pub struct Live {
 }
 
 impl Live {
+    pub fn new(streams: bool) -> Self {
+        Self {
+            streams,
+            ..Self::default()
+        }
+    }
+
+    pub fn streams(&self) -> bool {
+        self.streams
+    }
+
+    /// The next sound for a streaming model, and whether the line ends with it. Answer with
+    /// [`Self::wrote`] or [`Self::failed`].
+    pub fn take_piece(&mut self) -> Option<(Vec<i16>, bool)> {
+        if self.pass.is_some() || self.speech < SHORTEST {
+            return None;
+        }
+        if self.pcm.len() > PIECES_TOO_FAR_BEHIND {
+            self.behind = true;
+            let drop = self.pcm.len() - CAUGHT_UP;
+            self.pcm.drain(..drop);
+            self.sorted -= drop.min(self.sorted);
+        }
+        let ends = self.quiet >= PAUSE;
+        if self.sorted < PIECE && !ends {
+            return None;
+        }
+        self.pass = Some((self.sorted, if ends { End::Pause } else { End::Open }));
+        Some((self.pcm[..self.sorted].to_vec(), ends))
+    }
+
+    /// Takes the words that the last piece added.
+    pub fn wrote(&mut self, text: &str) {
+        let Some((length, end)) = self.pass.take() else {
+            return;
+        };
+        if !text.is_empty() {
+            let starts = self.done.is_empty() || self.done.ends_with('\n');
+            let text = if starts { text.trim_start() } else { text };
+            self.settled.push(text.to_owned());
+        }
+        self.end_line(end == End::Pause);
+        self.pcm.drain(..length);
+        self.sorted = self.sorted.saturating_sub(length);
+        if end == End::Pause {
+            self.recount();
+        }
+    }
+
     /// Adds 16 kHz mono sound.
     pub fn push(&mut self, samples: &[i16]) {
         self.pcm.extend_from_slice(samples);
@@ -118,7 +175,7 @@ impl Live {
         }
         if self.pcm.len() > TOO_FAR_BEHIND {
             self.behind = true;
-            let drop = self.pcm.len() - LONGEST;
+            let drop = self.pcm.len() - CUT_FROM;
             self.pcm.drain(..drop);
             self.sorted -= drop.min(self.sorted);
             self.end_line(true);
@@ -451,6 +508,50 @@ mod tests {
         assert!(live.take_pass().is_some());
         assert!(live.take_behind() && !live.take_behind());
         assert!(live.pcm.len() <= LONGEST);
+    }
+
+    #[test]
+    fn a_streaming_model_gets_every_sample_once_and_its_words_show_at_once() {
+        let mut live = Live::new(true);
+        live.push(&quiet(1_000));
+        assert!(live.take_piece().is_none());
+        live.push(&speech(200));
+        let (first, ends) = live.take_piece().unwrap();
+        assert_eq!((first.len(), ends), (LEAD_IN + ms(200), false));
+        assert!(live.take_piece().is_none(), "one piece at a time");
+        live.wrote(" hel");
+        assert_eq!(live.caption().settled, "hel");
+        live.push(&speech(60));
+        assert!(live.take_piece().is_none());
+        live.push(&speech(40));
+        assert_eq!(live.take_piece().unwrap().0.len(), ms(100));
+        live.wrote("lo there");
+        assert_eq!(live.caption().settled, "hello there");
+        live.push(&quiet(700));
+        let (last, ends) = live.take_piece().unwrap();
+        assert_eq!((last.len(), ends), (ms(700), true));
+        live.wrote(" you");
+        assert_eq!(live.caption().settled, "hello there you\n");
+        assert!(live.take_piece().is_none());
+        live.push(&quiet(5_000));
+        assert!(live.caption().is_empty() && !live.pending());
+    }
+
+    #[test]
+    fn a_streaming_model_that_is_late_jumps_to_the_newest_sound() {
+        let mut live = Live::new(true);
+        live.push(&speech(400));
+        live.take_piece().unwrap();
+        live.push(&speech(6_000));
+        live.wrote("old");
+        assert_eq!(live.take_piece().unwrap().0.len(), CAUGHT_UP);
+        live.wrote(" new");
+        assert_eq!(live.caption().settled, "old new");
+        assert!(live.take_behind() && !live.take_behind());
+        // The end of a line that was skipped still reaches the model.
+        live.push(&speech(400));
+        live.push(&quiet(6_000));
+        assert!(live.take_piece().unwrap().1);
     }
 
     #[test]

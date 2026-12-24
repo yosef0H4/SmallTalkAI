@@ -1,5 +1,5 @@
 ; Generated from assets/locales and assets/tray-menu.json. Run python scripts/locales.py.
-; catalog-sha256: c847188effa8609aabcd5b0ab2e8eb410c803238c54ed1d81d769708d23a5e52
+; catalog-sha256: 4694dfec1e292938368de5a0923f237b1307743bde569c5c6c464cbfcdfe8718
 UiSetLanguage(language := "auto") {
     global SmallTalkAIUiLocale
     if language = "auto"
@@ -10,7 +10,7 @@ UiText(id, args := unset) {
     global SmallTalkAIUiLocale
     static english := Map(
         "notice.dictationLanguageFallback", "No model for {requested}. Using {fallback}.",
-        "settings.exit_warning", "SmallTalkAI will close and stop listening and reading.",
+        "settings.exit_warning", "The whole app stops, not just this window: voice typing, reading and subtitles.",
         "notice.recordingChunk", "Part {number}",
         "capture.previewBusy", "Finish talking first, then test the microphone.",
         "overlay.screenContext", "Screen",
@@ -59,7 +59,7 @@ UiText(id, args := unset) {
         "menu.start", "Start talking",
         "menu.stop", "Stop talking",
         "menu.settings", "Settings",
-        "menu.close", "Close SmallTalkAI",
+        "menu.close", "Exit SmallTalkAI",
         "menu.disable", "Turn shortcuts off",
         "menu.enable", "Turn shortcuts on",
         "menu.reloadSettings", "Load settings again",
@@ -244,7 +244,7 @@ UiText(id, args := unset) {
     )
     static arabic := Map(
         "notice.dictationLanguageFallback", "لا يوجد نموذج للغة {requested}. نستخدم {fallback}.",
-        "settings.exit_warning", "سيُغلق SmallTalkAI ويتوقف الاستماع والقراءة.",
+        "settings.exit_warning", "سيتوقف التطبيق كله، وليس هذه النافذة فقط: الكتابة بالصوت والقراءة والترجمة.",
         "notice.recordingChunk", "الجزء {number}",
         "capture.previewBusy", "أنهِ كلامك أولًا ثم جرّب الميكروفون.",
         "overlay.screenContext", "الشاشة",
@@ -293,7 +293,7 @@ UiText(id, args := unset) {
         "menu.start", "ابدأ الكلام",
         "menu.stop", "أوقف الكلام",
         "menu.settings", "الإعدادات",
-        "menu.close", "إغلاق SmallTalkAI",
+        "menu.close", "الخروج من SmallTalkAI",
         "menu.disable", "إيقاف الاختصارات",
         "menu.enable", "تشغيل الاختصارات",
         "menu.reloadSettings", "تحميل الإعدادات من جديد",

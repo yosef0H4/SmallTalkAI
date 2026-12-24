@@ -1,5 +1,9 @@
 <!-- Drawn in android/tools/icons.py. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="24dp" android:height="24dp" android:viewportWidth="16" android:viewportHeight="16">
-    <path android:fillColor="#ffffff" android:pathData="M0 3h16v1h-16zM10 5h1v1h-1zM12 5h1v1h-1zM2 5h1v1h-1zM6 5h1v1h-1zM4 5h1v1h-1zM8 5h1v1h-1zM9 7h1v1h-1zM13 7h1v1h-1zM3 7h1v1h-1zM11 7h1v1h-1zM5 7h1v1h-1zM7 7h1v1h-1zM5 9h6v1h-6zM3 9h1v1h-1zM12 9h1v1h-1zM0 4h1v7h-1zM15 4h1v7h-1zM0 11h16v1h-16zM6 13h4v1h-4zM7 14h2v1h-2z" />
+    android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
+    <group>
+        <path android:strokeColor="#ffffff" android:strokeWidth="1.8" android:strokeLineCap="square" android:strokeLineJoin="miter" android:pathData="M2.5 5h19v11h-19z" />
+        <path android:strokeColor="#ffffff" android:strokeWidth="1.8" android:strokeLineCap="square" android:strokeLineJoin="miter" android:pathData="M6 8.5h1M9.7 8.5h1M13.4 8.5h1M17 8.5h1M8 12.5h8" />
+        <path android:strokeColor="#ffffff" android:strokeWidth="1.8" android:strokeLineCap="square" android:strokeLineJoin="miter" android:pathData="M9 19.5l3 2.5l3-2.5" />
+    </group>
 </vector>

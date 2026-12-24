@@ -66,6 +66,17 @@
       }
     },
     {
+      "id": "sherpa-stt-cpu",
+      "feature": "stt",
+      "engine": "sherpa",
+      "backend": "cpu",
+      "label": "Sherpa ONNX · CPU",
+      "asset": "sherpa-cpu",
+      "platform_assets": {
+        "windows": "sherpa-cpu-windows"
+      }
+    },
+    {
       "id": "sherpa-cpu",
       "feature": "tts",
       "engine": "sherpa",

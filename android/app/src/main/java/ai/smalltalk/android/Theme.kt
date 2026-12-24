@@ -2,13 +2,10 @@ package ai.smalltalk.android
 
 import android.content.Context
 import android.content.res.Configuration
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.ColorFilter
 import android.graphics.Paint
 import android.graphics.PixelFormat
-import android.graphics.Rect
 import android.graphics.drawable.Drawable
 import android.view.View
 
@@ -96,17 +93,6 @@ class Edges(private val p: Palette, private val unit: Int) {
             y += 2 * unit
         }
     }
-
-    /** A small picture out of whole pixels, [size] of them for each point. */
-    fun pixels(canvas: Canvas, rows: Array<String>, x: Int, y: Int, size: Int, color: Int) {
-        for ((down, row) in rows.withIndex()) for ((across, point) in row.withIndex()) if (point == '#')
-            fill(canvas, x + across * size, y + down * size, x + (across + 1) * size, y + (down + 1) * size, color)
-    }
-
-    companion object {
-        val TICK = arrayOf("........#", ".......##", "#.....###", "##...###.", "###.###..", ".#####...", "..###....", "...#.....")
-        val DOWN = arrayOf("#######", ".#####.", "..###..", "...#...")
-    }
 }
 
 abstract class Flat : Drawable() {
@@ -157,10 +143,10 @@ class Bevel(context: Context, private val p: Palette, fill: Int = p.face, look: 
     }
 }
 
-/** A one-colour icon at a whole number of pixels for each of its points. */
+/** A one-colour icon. */
 class Glyph(context: Context, resource: Int, color: Int, dp: Int = 24) : Flat() {
     private val icon = context.getDrawable(resource)!!.mutate().apply { setTint(color) }
-    private val size = maxOf(1, Math.round(context.resources.displayMetrics.density * dp / 16f)) * 16
+    private val size = context.dp(dp)
     override fun getIntrinsicWidth() = size
     override fun getIntrinsicHeight() = size
     override fun draw(canvas: Canvas) {
@@ -169,36 +155,6 @@ class Glyph(context: Context, resource: Int, color: Int, dp: Int = 24) : Flat() 
         val y = b.top + (b.height() - size) / 2
         icon.setBounds(x, y, x + size, y + size)
         icon.draw(canvas)
-    }
-}
-
-/** A picture from the desktop's window, drawn with sharp pixels. On dark windows its black lines are light. */
-class Art(context: Context, resource: Int, palette: Palette, dp: Int = 32) : Flat() {
-    private val picture = load(context, resource, palette.dark)
-    private val times = maxOf(1, Math.round(context.resources.displayMetrics.density * dp / picture.width))
-    private val sharp = Paint().apply { isFilterBitmap = false }
-    private val from = Rect(0, 0, picture.width, picture.height)
-    private val to = Rect()
-    override fun getIntrinsicWidth() = picture.width * times
-    override fun getIntrinsicHeight() = picture.height * times
-    override fun draw(canvas: Canvas) {
-        val b = bounds
-        val x = b.left + (b.width() - intrinsicWidth) / 2
-        val y = b.top + (b.height() - intrinsicHeight) / 2
-        to.set(x, y, x + intrinsicWidth, y + intrinsicHeight)
-        canvas.drawBitmap(picture, from, to, sharp)
-    }
-
-    companion object {
-        private val loaded = HashMap<Pair<Int, Boolean>, Bitmap>()
-        private fun load(context: Context, resource: Int, dark: Boolean) = loaded.getOrPut(resource to dark) {
-            val picture = BitmapFactory.decodeResource(context.resources, resource, BitmapFactory.Options().apply { inScaled = false; inMutable = true })
-            if (dark) for (y in 0 until picture.height) for (x in 0 until picture.width) when (picture.getPixel(x, y)) {
-                0xFF17161F.toInt() -> picture.setPixel(x, y, 0xFF8E8B9A.toInt())
-                0xFF22508A.toInt() -> picture.setPixel(x, y, 0xFF3B7AB8.toInt())
-            }
-            picture
-        }
     }
 }
 

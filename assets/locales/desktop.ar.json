@@ -1,6 +1,6 @@
 {
   "notice.dictationLanguageFallback": "لا يوجد نموذج للغة {requested}. نستخدم {fallback}.",
-  "settings.exit_warning": "سيُغلق SmallTalkAI ويتوقف الاستماع والقراءة.",
+  "settings.exit_warning": "سيتوقف التطبيق كله، وليس هذه النافذة فقط: الكتابة بالصوت والقراءة والترجمة.",
   "notice.recordingChunk": "الجزء {number}",
   "capture.previewBusy": "أنهِ كلامك أولًا ثم جرّب الميكروفون.",
   "overlay.screenContext": "الشاشة",
@@ -49,7 +49,7 @@
   "menu.start": "ابدأ الكلام",
   "menu.stop": "أوقف الكلام",
   "menu.settings": "الإعدادات",
-  "menu.close": "إغلاق SmallTalkAI",
+  "menu.close": "الخروج من SmallTalkAI",
   "menu.disable": "إيقاف الاختصارات",
   "menu.enable": "تشغيل الاختصارات",
   "menu.reloadSettings": "تحميل الإعدادات من جديد",

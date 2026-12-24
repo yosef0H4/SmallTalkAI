@@ -13,7 +13,7 @@ fn a_model_keeps_up() {
     let variable = |name: &str| std::env::var(name).unwrap_or_else(|_| panic!("set {name}"));
     let mut worker = WorkerConfig::for_model(
         &AppConfig::default(),
-        "en",
+        &std::env::var("SUBTITLES_LANGUAGE").unwrap_or("en".into()),
         variable("SUBTITLES_MODEL").into(),
     )
     .unwrap();
@@ -36,7 +36,16 @@ fn a_model_keeps_up() {
         .into_samples()
         .map(Result::unwrap)
         .collect();
-    let mut live = Live::default();
+    let mut live = Live::new(smalltalkai::models::streams(
+        variable("SUBTITLES_MODEL")
+            .replace('\\', "/")
+            .rsplit('/')
+            .next()
+            .unwrap(),
+    ));
+    if live.streams() {
+        worker.stream_pcm(0, &[0; 32_000], true).unwrap();
+    }
     let (mut at, mut busy, mut passes) = (0, Duration::ZERO, 0);
     let mut shown = Default::default();
     // Time stands still while nothing runs, and moves on by as long as each pass took.
@@ -47,9 +56,19 @@ fn a_model_keeps_up() {
             .collect();
         live.push(&packet);
         at += step;
-        if let Some(pcm) = live.take_pass() {
+        let piece = live.streams().then(|| live.take_piece()).flatten();
+        let line = if live.streams() {
+            None
+        } else {
+            live.take_pass()
+        };
+        if piece.is_some() || line.is_some() {
             let started = Instant::now();
-            let text = worker.transcribe_pcm(passes, &pcm).unwrap();
+            let text = match (&piece, &line) {
+                (Some((pcm, ends)), _) => worker.stream_pcm(passes, pcm, *ends),
+                (_, line) => worker.transcribe_pcm(passes, line.as_ref().unwrap()),
+            }
+            .unwrap();
             let took = started.elapsed();
             (busy, passes) = (busy + took, passes + 1);
             let during = took.as_millis() as usize * 16;
@@ -58,7 +77,11 @@ fn a_model_keeps_up() {
                 .collect();
             live.push(&packet);
             at += during;
-            live.heard(&text, took);
+            if piece.is_some() {
+                live.wrote(&text);
+            } else {
+                live.heard(&text, took);
+            }
         }
         let caption = live.caption();
         if caption != shown {

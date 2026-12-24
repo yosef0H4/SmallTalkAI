@@ -157,7 +157,7 @@ loader_paths = [
     for path, body in all_active_rs.items()
     if "use libloading::Library" in body or "libloading::Library" in body
 ]
-allowed_loader_paths = {"src/infer/parakeet_native.rs", "src/infer/crispasr.rs", "src/capture/overlay_font.rs"}
+allowed_loader_paths = {"src/infer/parakeet_native.rs", "src/infer/crispasr.rs", "src/infer/sherpa.rs", "src/capture/overlay_font.rs"}
 if set(loader_paths) != allowed_loader_paths:
     errors.append(
         "libloading imports must be limited to the inference worker loaders and Linux font helper, "
@@ -377,7 +377,11 @@ need("reader/crates/reader-core/src/secrets.rs", "capture-auth-{instance}-{pid}"
 need("src/subtitles/service.rs", "News::Locked")
 need("src/subtitles/panel.rs", "struct Lock", "enum Touched")
 need("src/subtitles/window_win32.rs", "WS_EX_TRANSPARENT", "WS_EX_NOACTIVATE", "HTCLIENT")
-need("src/capture/computer_sound.rs", "app_process")
+# Windows drops this sound after 30 ms, so it is read at every signal.
+need("src/capture/computer_sound.rs", "app_process", "AUDCLNT_STREAMFLAGS_EVENTCALLBACK")
+need("src/subtitles/live.rs", "fn take_piece(", "PIECES_TOO_FAR_BEHIND")
+need("src/subtitles/service.rs", "stream_pcm(")
+need("src/infer/sherpa.rs", 'version.contains("1.13.8")', "ManuallyDrop<[Library; 2]>", 'c"zipformer2"')
 for path in ("src/subtitles/live.rs", "src/subtitles/service.rs", "src/subtitles/panel.rs"):
     forbid(path, "parakeet::", "crispasr")
 need("ahk/lib/Tray.ahk", '"subtitles-lock"')

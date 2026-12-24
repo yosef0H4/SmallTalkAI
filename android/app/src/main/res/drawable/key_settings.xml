@@ -1,5 +1,10 @@
 <!-- Drawn in android/tools/icons.py. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="24dp" android:height="24dp" android:viewportWidth="16" android:viewportHeight="16">
-    <path android:fillColor="#ffffff" android:pathData="M6 1h4v1h-4zM9 2h1v1h-1zM6 2h1v1h-1zM12 3h2v1h-2zM9 3h2v1h-2zM2 3h2v1h-2zM5 3h2v1h-2zM2 4h1v1h-1zM13 4h1v1h-1zM4 4h1v1h-1zM11 4h1v1h-1zM2 5h2v1h-2zM12 5h2v1h-2zM12 6h1v1h-1zM6 6h4v1h-4zM3 6h1v1h-1zM1 7h3v1h-3zM12 7h3v1h-3zM9 7h1v2h-1zM6 7h1v2h-1zM1 8h1v1h-1zM14 8h1v1h-1zM6 9h4v1h-4zM1 9h3v1h-3zM12 9h3v1h-3zM12 10h1v1h-1zM3 10h1v1h-1zM2 11h2v1h-2zM12 11h2v1h-2zM2 12h1v1h-1zM13 12h1v1h-1zM4 12h1v1h-1zM11 12h1v1h-1zM12 13h2v1h-2zM9 13h2v1h-2zM2 13h2v1h-2zM5 13h2v1h-2zM9 14h1v1h-1zM6 14h1v1h-1zM6 15h4v1h-4z" />
+    android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
+    <group>
+        <path android:strokeColor="#ffffff" android:strokeWidth="1.8" android:strokeLineCap="square" android:strokeLineJoin="miter" android:pathData="M4 6h8M18 6h2M4 12h2M12 12h8M4 18h9M19 18h1" />
+        <path android:strokeColor="#ffffff" android:strokeWidth="1.8" android:strokeLineCap="square" android:strokeLineJoin="miter" android:pathData="M12 3.5h5v5h-5z" />
+        <path android:strokeColor="#ffffff" android:strokeWidth="1.8" android:strokeLineCap="square" android:strokeLineJoin="miter" android:pathData="M6.5 9.5h5v5h-5z" />
+        <path android:strokeColor="#ffffff" android:strokeWidth="1.8" android:strokeLineCap="square" android:strokeLineJoin="miter" android:pathData="M13.5 15.5h5v5h-5z" />
+    </group>
 </vector>

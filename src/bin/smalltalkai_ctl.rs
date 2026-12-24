@@ -211,8 +211,7 @@ fn run(args: Args) -> Result<ShellResponse> {
         CommandKind::ConfigSave { input } => return config_save(input),
         CommandKind::ConfigReset => {
             let _config_guard = smalltalkai::config::lock_config()?;
-            let config = AppConfig::default();
-            config.save()?;
+            AppConfig::default().save()?;
             return config_show();
         }
         _ => {}
@@ -241,7 +240,7 @@ fn run(args: Args) -> Result<ShellResponse> {
 
 fn config_show() -> Result<ShellResponse> {
     let config = AppConfig::load()?;
-    let reader = smalltalkai::reader::load().unwrap_or_else(|_| smalltalkai::reader::defaults());
+    let reader = &config.reading;
     let mut response = ShellResponse::ok("config");
     response.values.insert(
         "show_shortcuts_hotkey".into(),
@@ -269,9 +268,6 @@ fn config_show() -> Result<ShellResponse> {
     );
     response
         .values
-        .insert("schema_version".into(), config.schema_version.to_string());
-    response
-        .values
         .insert("hotkey_enabled".into(), config.general.enabled.to_string());
     response
         .values
@@ -294,6 +290,14 @@ fn config_show() -> Result<ShellResponse> {
     response.values.insert(
         "toggle_cleanup_hotkey".into(),
         config.general.toggle_cleanup_hotkey.clone(),
+    );
+    response.values.insert(
+        "subtitles_hotkey".into(),
+        config.general.subtitles_hotkey.clone(),
+    );
+    response.values.insert(
+        "subtitles_lock_hotkey".into(),
+        config.general.subtitles_lock_hotkey.clone(),
     );
     response
         .values
@@ -473,7 +477,7 @@ fn config_show() -> Result<ShellResponse> {
     );
     response.values.insert(
         "resolved_inference_device".into(),
-        config.speech.inference_device.effective().as_str().into(),
+        config.speech.inference_device.as_str().into(),
     );
     response
         .values
@@ -558,11 +562,8 @@ fn config_show() -> Result<ShellResponse> {
     Ok(response)
 }
 fn config_save(input: &Path) -> Result<ShellResponse> {
-    let _config_guard = smalltalkai::config::lock_config()?;
     let raw = fs::read_to_string(input).with_context(|| format!("reading {}", input.display()))?;
-    let mut config = AppConfig::load()?;
-    apply_config_text(&mut config, &raw)?;
-    config.save()?;
+    AppConfig::update(|config| apply_config_text(config, &raw))?;
     config_show()
 }
 
@@ -600,9 +601,6 @@ fn apply_config_field(config: &mut AppConfig, key: &str, value: &str) -> Result<
 fn apply_bool_config(config: &mut AppConfig, key: &str, value: &str) -> Result<bool> {
     if key == "cleanup_enabled" {
         config.cleanup.enabled = parse_bool(value)?;
-        if !config.cleanup.enabled {
-            config.cleanup.screenshot.enabled = false;
-        }
         return Ok(true);
     }
     let target = match key {
@@ -641,6 +639,8 @@ fn apply_string_config(config: &mut AppConfig, key: &str, value: &str) -> bool {
         "toggle_delivery_hotkey" => &mut config.general.toggle_delivery_hotkey,
         "cancel_hotkey" => &mut config.general.cancel_hotkey,
         "toggle_cleanup_hotkey" => &mut config.general.toggle_cleanup_hotkey,
+        "subtitles_hotkey" => &mut config.general.subtitles_hotkey,
+        "subtitles_lock_hotkey" => &mut config.general.subtitles_lock_hotkey,
         "audio_device_contains" => &mut config.audio.preferred_device_id,
         "parakeet_runtime_dir" => &mut config.speech.runtime_dir,
         "model_dir" => &mut config.speech.model_dir,
@@ -748,7 +748,6 @@ fn parse_inference_device(value: &str) -> Result<InferenceDevice> {
     match value {
         "cpu" => Ok(InferenceDevice::Cpu),
         "gpu" => Ok(InferenceDevice::Gpu),
-        "auto" => Ok(InferenceDevice::Auto),
         _ => anyhow::bail!("invalid inference_device: {value}"),
     }
 }

@@ -15,8 +15,6 @@ const MAX_SECRET_BYTES: usize = 1024 * 1024;
 pub enum Command {
     /// Inspect or edit the complete JSON configuration without starting a model.
     Config {
-        #[arg(long, value_enum, default_value = "app", global = true)]
-        scope: Scope,
         #[command(subcommand)]
         command: ConfigCommand,
     },
@@ -34,6 +32,21 @@ pub enum Command {
     Skills {
         #[command(subcommand)]
         command: SkillCommand,
+    },
+    /// Run one Settings window operation and print its JSON result. Without a name, list them.
+    Settings {
+        operation: Option<String>,
+        /// JSON input, or - to read it from stdin.
+        input: Option<String>,
+        /// Read {"operation":"...","input":{}} lines from stdin and answer each with one line.
+        #[arg(long, conflicts_with = "operation")]
+        stdio: bool,
+        /// Use another capture service state file.
+        #[arg(long, hide = true)]
+        state_file: Option<PathBuf>,
+        /// Name of the environment variable holding that service's token.
+        #[arg(long, hide = true)]
+        token_env: Option<String>,
     },
     /// Run the installed headless API controller (no audio device or desktop shell).
     Serve {
@@ -58,31 +71,32 @@ pub enum SkillCommand {
     },
 }
 
-#[derive(Debug, Clone, Copy, ValueEnum)]
-pub enum Scope {
-    App,
-    Reader,
-}
-
 #[derive(Debug, Subcommand)]
 pub enum ConfigCommand {
+    /// Print where the settings file is.
     Path,
     Show,
-    /// Show the default values for this configuration.
+    /// Check the settings file and name the line of a mistake.
+    Check,
+    /// Show the default values.
     Defaults,
     Get {
         key: String,
     },
-    /// Set a dot-separated key to a JSON value, e.g. server.enabled true.
+    /// Set a dot-separated key to a JSON value, e.g. reading.server.enabled true.
     Set {
         key: String,
         value: String,
     },
-    /// Validate and import a complete JSON document. Reader revisions are checked.
+    /// Bring back the defaults of a section or key, e.g. output.
+    Reset {
+        key: String,
+    },
+    /// Replace all settings with those from another settings file.
     Import {
         path: PathBuf,
     },
-    /// Open the JSON file in VISUAL/EDITOR. Models and runtimes are listed by assets list.
+    /// Open the settings file in VISUAL/EDITOR and check it afterwards.
     Edit,
 }
 
@@ -178,7 +192,7 @@ pub enum Feature {
 
 pub fn dispatch(command: Command) -> Result<()> {
     match command {
-        Command::Config { scope, command } => config(scope, command),
+        Command::Config { command } => config(command),
         Command::Assets { command } => assets(command),
         Command::Credentials { command } => credentials(command),
         Command::Skills { command } => match command {
@@ -187,6 +201,13 @@ pub fn dispatch(command: Command) -> Result<()> {
                 crate::agent_skills::install(agent, project)?,
             )?),
         },
+        Command::Settings {
+            operation,
+            input,
+            stdio,
+            state_file,
+            token_env,
+        } => settings(operation, input, stdio, state_file, token_env),
         Command::Serve { background, stop } => {
             if background || stop {
                 #[cfg(windows)]
@@ -198,7 +219,7 @@ pub fn dispatch(command: Command) -> Result<()> {
                 #[cfg(not(windows))]
                 bail!("use systemctl --user to manage the packaged background server");
             }
-            crate::reader::initialize()?;
+            crate::config::AppConfig::load()?;
             let executable = std::env::current_exe()?.with_file_name(if cfg!(windows) {
                 "smalltalkai-reader.exe"
             } else {
@@ -206,7 +227,7 @@ pub fn dispatch(command: Command) -> Result<()> {
             });
             let status = std::process::Command::new(executable)
                 .args(["--config"])
-                .arg(crate::reader::store().path())
+                .arg(crate::reader::config_file())
                 .arg("server")
                 .env("SMALLTALKAI_EMBEDDED_READER", "1")
                 .env("SMALLTALKAI_READER_DATA", crate::reader::data_dir())
@@ -218,191 +239,100 @@ pub fn dispatch(command: Command) -> Result<()> {
     }
 }
 
+fn settings(
+    operation: Option<String>,
+    input: Option<String>,
+    stdio: bool,
+    state_file: Option<PathBuf>,
+    token_env: Option<String>,
+) -> Result<()> {
+    let token = token_env.map(std::env::var).transpose()?;
+    if stdio {
+        let backend = crate::settings::Backend::new(state_file, token);
+        for line in std::io::stdin().lines() {
+            let result = serde_json::from_str::<Value>(&line?)
+                .map_err(anyhow::Error::from)
+                .and_then(|mut request| {
+                    let input = request["input"].take();
+                    let operation = request["operation"].as_str().context("Missing operation")?;
+                    backend.call(operation, input)
+                });
+            println!(
+                "{}",
+                match result {
+                    Ok(result) => serde_json::json!({"ok":true,"result":result}),
+                    Err(error) => serde_json::json!({"ok":false,"error":format!("{error:#}")}),
+                }
+            );
+        }
+        return Ok(());
+    }
+    let Some(operation) = operation else {
+        for operation in crate::settings::OPERATIONS {
+            println!("{operation}");
+        }
+        return Ok(());
+    };
+    let input = match input.as_deref() {
+        None => Value::Null,
+        Some("-") => serde_json::from_reader(std::io::stdin().lock())?,
+        Some(text) => serde_json::from_str(text)?,
+    };
+    let backend = crate::settings::Backend::new(state_file, token);
+    let result = backend.call(&operation, input)?;
+    // A download started here would end with this process, so see it through.
+    backend.finish_downloads()?;
+    print(&result)
+}
+
 fn print(value: &Value) -> Result<()> {
     println!("{}", serde_json::to_string_pretty(value)?);
     Ok(())
 }
 
-fn pointer(key: &str) -> String {
-    if key.starts_with('/') {
-        return key.to_owned();
-    }
-    format!(
-        "/{}",
-        key.split('.')
-            .map(|part| part.replace('~', "~0").replace('/', "~1"))
-            .collect::<Vec<_>>()
-            .join("/")
-    )
-}
-
-fn pointer_parts(key: &str) -> Result<Vec<String>> {
-    let parts = if let Some(pointer) = key.strip_prefix('/') {
-        pointer
-            .split('/')
-            .map(|part| {
-                let mut decoded = String::new();
-                let mut chars = part.chars();
-                while let Some(ch) = chars.next() {
-                    if ch == '~' {
-                        match chars.next() {
-                            Some('0') => decoded.push('~'),
-                            Some('1') => decoded.push('/'),
-                            _ => bail!("invalid JSON Pointer escape in key {key:?}"),
-                        }
-                    } else {
-                        decoded.push(ch);
-                    }
-                }
-                Ok(decoded)
-            })
-            .collect::<Result<Vec<_>>>()?
-    } else {
-        key.split('.').map(str::to_owned).collect()
-    };
-    anyhow::ensure!(
-        !parts.is_empty() && parts.iter().all(|part| !part.is_empty()),
-        "configuration key cannot contain empty path components"
-    );
-    Ok(parts)
-}
-
-fn set_value(root: &mut Value, key: &str, value: Value) -> Result<()> {
-    let parts = pointer_parts(key)?;
-    let mut current = root;
-    for part in &parts[..parts.len() - 1] {
-        current = match current {
-            Value::Object(object) => object
-                .get_mut(part)
-                .with_context(|| format!("unknown configuration key component {part:?}"))?,
-            Value::Array(array) => array
-                .get_mut(
-                    part.parse::<usize>()
-                        .context("array index must be an integer")?,
-                )
-                .with_context(|| format!("unknown array index {part:?}"))?,
-            _ => bail!("configuration key does not point to an object or array"),
-        };
-    }
-    let last = parts.last().expect("non-empty key");
-    match current {
-        Value::Object(object) => {
-            object.insert(last.clone(), value);
-        }
-        Value::Array(array) => {
-            let index = last
-                .parse::<usize>()
-                .context("array index must be an integer")?;
-            *array
-                .get_mut(index)
-                .with_context(|| format!("unknown array index {last:?}"))? = value;
-        }
-        _ => bail!("configuration key does not point to an object or array"),
-    }
-    Ok(())
-}
-
-fn load_app_config() -> Result<crate::config::AppConfig> {
-    if crate::config::AppConfig::config_path().exists() {
-        crate::config::AppConfig::load()
-    } else {
-        Ok(crate::config::AppConfig::default())
-    }
-}
-
-fn config(scope: Scope, command: ConfigCommand) -> Result<()> {
-    let path = match scope {
-        Scope::App => crate::config::AppConfig::config_path(),
-        Scope::Reader => crate::reader::store().path().to_owned(),
-    };
-    if matches!(command, ConfigCommand::Path) {
-        return print(&json!(path));
-    }
-    if matches!(command, ConfigCommand::Defaults) {
-        return print(&match scope {
-            Scope::App => serde_json::to_value(crate::config::AppConfig::default())?,
-            Scope::Reader => serde_json::to_value(crate::reader::defaults())?,
-        });
-    }
-    let _lock = match scope {
-        Scope::App => Some(crate::config::lock_config()?),
-        Scope::Reader => None,
-    };
-    let mut current = match scope {
-        Scope::App => serde_json::to_value(load_app_config()?)?,
-        Scope::Reader => serde_json::to_value(crate::reader::load()?)?,
-    };
+fn config(command: ConfigCommand) -> Result<()> {
+    use crate::config::AppConfig;
+    let path = AppConfig::config_path();
     match command {
-        ConfigCommand::Show => print(&current),
-        ConfigCommand::Get { key } => print(
-            current
-                .pointer(&pointer(&key))
-                .with_context(|| format!("unknown configuration key {key:?}; use config show"))?,
-        ),
-        ConfigCommand::Set { key, value } => {
-            let next: Value = serde_json::from_str(&value)
-                .context("value must be JSON; quote strings, e.g. '\"Space\"'")?;
-            set_value(&mut current, &key, next)?;
-            save_config(scope, current)
+        ConfigCommand::Path => print(&json!(path)),
+        ConfigCommand::Show => print(&serde_json::to_value(AppConfig::load()?)?),
+        ConfigCommand::Check => {
+            AppConfig::load()?;
+            print(&json!({"ok": true, "path": path}))
         }
-        ConfigCommand::Import { path } => {
-            let next: Value = serde_json::from_slice(&std::fs::read(path)?)?;
-            save_config(scope, next)
+        ConfigCommand::Defaults => print(&serde_json::to_value(AppConfig::default())?),
+        ConfigCommand::Get { key } => print(&AppConfig::load()?.get(&key)?),
+        ConfigCommand::Set { key, value } => {
+            let value: Value = serde_json::from_str(&value)
+                .context("value must be JSON; quote strings, e.g. '\"Space\"'")?;
+            AppConfig::update(|config| config.set([(key.as_str(), value)]))?;
+            print(&json!({"saved": true, "path": path}))
+        }
+        ConfigCommand::Reset { key } => {
+            AppConfig::update(|config| config.reset(&[&key]))?;
+            print(&json!({"saved": true, "path": path}))
+        }
+        ConfigCommand::Import { path: source } => {
+            let next = AppConfig::parse(&std::fs::read_to_string(source)?)?;
+            let _lock = crate::config::lock_config()?;
+            next.save()?;
+            print(&json!({"saved": true, "path": path}))
         }
         ConfigCommand::Edit => {
-            drop(_lock);
-            let edit_value = match scope {
-                Scope::App => serde_json::to_value(load_app_config()?)?,
-                Scope::Reader => serde_json::to_value(crate::reader::load()?)?,
-            };
-            let edit_path = crate::config::unique_atomic_temp_path(&path);
-            if let Some(parent) = edit_path.parent() {
-                std::fs::create_dir_all(parent)?;
+            if !path.exists() {
+                AppConfig::load()?;
             }
-            std::fs::write(
-                &edit_path,
-                format!("{}\n", serde_json::to_string_pretty(&edit_value)?),
-            )?;
-            let result = (|| -> Result<()> {
-                let editor = std::env::var("VISUAL")
-                    .or_else(|_| std::env::var("EDITOR"))
-                    .context("set VISUAL or EDITOR, or use config path to locate the JSON file")?;
-                let mut words = editor.split_whitespace();
-                let executable = words.next().context("EDITOR is empty")?;
-                let status = std::process::Command::new(executable)
-                    .args(words)
-                    .arg(&edit_path)
-                    .status()?;
-                anyhow::ensure!(status.success(), "editor exited with {status}");
-                let edited: Value = serde_json::from_slice(&std::fs::read(&edit_path)?)
-                    .context("edited configuration is not valid JSON")?;
-                let _lock = match scope {
-                    Scope::App => Some(crate::config::lock_config()?),
-                    Scope::Reader => None,
-                };
-                save_config(scope, edited)
-            })();
-            let _ = std::fs::remove_file(edit_path);
-            result
-        }
-        ConfigCommand::Path | ConfigCommand::Defaults => unreachable!(),
-    }
-}
-
-fn save_config(scope: Scope, value: Value) -> Result<()> {
-    match scope {
-        Scope::App => {
-            let next: crate::config::AppConfig = serde_json::from_value(value)?;
-            next.save()?;
-            print(&json!({"saved": true, "path": crate::config::AppConfig::config_path()}))
-        }
-        Scope::Reader => {
-            let next: reader_core::AppConfig = serde_json::from_value(value)?;
-            let revision = next.revision;
-            let next = crate::reader::store().save(next, revision)?;
-            print(
-                &json!({"saved": true, "path": crate::reader::store().path(), "revision": next.revision}),
-            )
+            let editor = std::env::var("VISUAL")
+                .or_else(|_| std::env::var("EDITOR"))
+                .context("set VISUAL or EDITOR, or use config path to find the file")?;
+            let mut words = editor.split_whitespace();
+            let status = std::process::Command::new(words.next().context("EDITOR is empty")?)
+                .args(words)
+                .arg(&path)
+                .status()?;
+            anyhow::ensure!(status.success(), "editor exited with {status}");
+            AppConfig::load()?;
+            print(&json!({"ok": true, "path": path}))
         }
     }
 }
@@ -609,7 +539,7 @@ fn assets(command: AssetCommand) -> Result<()> {
     match command {
         AssetCommand::StageBundled { directory } => crate::assets::stage_bundled(&directory),
         AssetCommand::List => {
-            let config = load_app_config()?;
+            let config = crate::config::AppConfig::load()?;
             let root = crate::assets::root();
             let catalog: Vec<_> = crate::assets::catalog()
                 .into_iter()
@@ -632,10 +562,7 @@ fn assets(command: AssetCommand) -> Result<()> {
                 "assets": catalog,
                 "models": modules["models"],
                 "runtimes": modules["runtimes"],
-                "config_paths": {
-                    "app": crate::config::AppConfig::config_path(),
-                    "reader": crate::reader::store().path()
-                }
+                "config_path": crate::config::AppConfig::config_path()
             }))
         }
         AssetCommand::Install { id } => {
@@ -646,7 +573,7 @@ fn assets(command: AssetCommand) -> Result<()> {
                     signal.cancel();
                 })?;
                 let path = crate::models::download_model_cancellable(
-                    &load_app_config()?,
+                    &crate::config::AppConfig::load()?,
                     &id,
                     &cancellation,
                     |_, _| {},
@@ -738,48 +665,48 @@ pub(crate) fn select_assets(
         ensure_installed(asset)?;
     }
     if matches!(feature, Feature::Stt) {
-        let model_file = crate::models::catalog_for_config(&load_app_config()?)
+        let model_file = crate::models::catalog_for_config(&crate::config::AppConfig::load()?)
             .into_iter()
             .find(|item| item.file == model)
             .map(|item| item.file)
             .context("unknown STT model ID; use assets list")?;
-        let _lock = crate::config::lock_config()?;
-        let mut config = load_app_config()?;
-        anyhow::ensure!(
-            !require_installed || config.model_dir_path().join(&model_file).is_file(),
-            "STT model file is not installed"
-        );
-        if let Some(language) = language {
+        crate::config::AppConfig::update(|config| {
             anyhow::ensure!(
-                crate::config::valid_language_id(language),
-                "invalid language ID"
+                !require_installed || config.model_dir_path().join(&model_file).is_file(),
+                "STT model file is not installed"
             );
-            config.speech.selection_mode = crate::config::ModelSelectionMode::FollowKeyboard;
-            config
-                .speech
-                .language_models
-                .insert(language.to_owned(), Some(model_file));
-            if let Some(runtime) = runtime {
+            if let Some(language) = language {
+                anyhow::ensure!(
+                    crate::config::valid_language_id(language),
+                    "invalid language ID"
+                );
+                config.speech.selection_mode = crate::config::ModelSelectionMode::FollowKeyboard;
                 config
                     .speech
-                    .language_runtimes
-                    .insert(language.to_owned(), Some(runtime.id.clone()));
-                config
-                    .speech
-                    .language_devices
-                    .insert(language.to_owned(), crate::config::InferenceDevice::Gpu);
+                    .language_models
+                    .insert(language.to_owned(), Some(model_file));
+                if let Some(runtime) = runtime {
+                    config
+                        .speech
+                        .language_runtimes
+                        .insert(language.to_owned(), Some(runtime.id.clone()));
+                    config
+                        .speech
+                        .language_devices
+                        .insert(language.to_owned(), crate::config::InferenceDevice::Gpu);
+                }
+            } else {
+                config.speech.selection_mode = crate::config::ModelSelectionMode::SingleModel;
+                config.speech.single_model_filename = Some(model_file);
+                if let Some(asset) = runtime.and_then(|r| r.asset.as_ref()) {
+                    config.speech.runtime_dir = crate::assets::directory(asset)
+                        .to_string_lossy()
+                        .into_owned();
+                    config.speech.inference_device = crate::config::InferenceDevice::Gpu;
+                }
             }
-        } else {
-            config.speech.selection_mode = crate::config::ModelSelectionMode::SingleModel;
-            config.speech.single_model_filename = Some(model_file);
-            if let Some(asset) = runtime.and_then(|r| r.asset.as_ref()) {
-                config.speech.runtime_dir = crate::assets::directory(asset)
-                    .to_string_lossy()
-                    .into_owned();
-                config.speech.inference_device = crate::config::InferenceDevice::Gpu;
-            }
-        }
-        config.save()?;
+            Ok(())
+        })?;
     } else {
         let model = registry
             .models
@@ -793,61 +720,62 @@ pub(crate) fn select_assets(
         if require_installed {
             ensure_installed(&model.asset)?;
         }
-        let mut config = crate::reader::load()?;
-        let selection = match feature {
-            Feature::Tts => &mut config.speech.selection,
-            Feature::Ocr => &mut config.ocr.selection,
-            Feature::Stt => unreachable!(),
-        };
-        let binding = if let Some(language) = language {
-            anyhow::ensure!(
-                crate::config::valid_language_id(language),
-                "invalid language ID"
-            );
-            selection.mode = SelectionMode::FollowKeyboard;
-            selection
-                .languages
-                .entry(routing::primary(language))
-                .or_default()
-        } else {
-            selection.mode = SelectionMode::SingleModel;
-            &mut selection.single
-        };
-        let selection_runtime = runtime.map(|r| r.id.clone()).or_else(|| {
-            binding
-                .runtime
-                .as_ref()
-                .filter(|id| {
-                    registry.runtimes.iter().any(|r| {
-                        r.id == **id && r.feature == feature_id && r.engine == model.engine
-                    })
-                })
-                .cloned()
-        });
-        let same_runtime = binding.runtime == selection_runtime;
-        let device = runtime.map_or(
-            if same_runtime {
-                binding.device
+        crate::config::AppConfig::update(|config| {
+            let config = &mut config.reading;
+            let selection = match feature {
+                Feature::Tts => &mut config.speech.selection,
+                Feature::Ocr => &mut config.ocr.selection,
+                Feature::Stt => unreachable!(),
+            };
+            let binding = if let Some(language) = language {
+                anyhow::ensure!(
+                    crate::config::valid_language_id(language),
+                    "invalid language ID"
+                );
+                selection.mode = SelectionMode::FollowKeyboard;
+                selection
+                    .languages
+                    .entry(routing::primary(language))
+                    .or_default()
             } else {
-                routing::Device::Auto
-            },
-            |runtime| {
-                if runtime.backend == "cpu" {
-                    routing::Device::Cpu
+                selection.mode = SelectionMode::SingleModel;
+                &mut selection.single
+            };
+            let selection_runtime = runtime.map(|r| r.id.clone()).or_else(|| {
+                binding
+                    .runtime
+                    .as_ref()
+                    .filter(|id| {
+                        registry.runtimes.iter().any(|r| {
+                            r.id == **id && r.feature == feature_id && r.engine == model.engine
+                        })
+                    })
+                    .cloned()
+            });
+            let same_runtime = binding.runtime == selection_runtime;
+            let device = runtime.map_or(
+                if same_runtime {
+                    binding.device
                 } else {
-                    routing::Device::Gpu
-                }
-            },
-        );
-        *binding = routing::Binding {
-            model: Some(model.id.clone()),
-            runtime: selection_runtime,
-            device,
-            webgpu_adapter: same_runtime.then_some(binding.webgpu_adapter).flatten(),
-            ..Default::default()
-        };
-        let revision = config.revision;
-        crate::reader::store().save(config, revision)?;
+                    routing::Device::Cpu
+                },
+                |runtime| {
+                    if runtime.backend == "cpu" {
+                        routing::Device::Cpu
+                    } else {
+                        routing::Device::Gpu
+                    }
+                },
+            );
+            *binding = routing::Binding {
+                model: Some(model.id.clone()),
+                runtime: selection_runtime,
+                device,
+                webgpu_adapter: same_runtime.then_some(binding.webgpu_adapter).flatten(),
+                ..Default::default()
+            };
+            Ok(())
+        })?;
     }
     Ok(())
 }
@@ -913,31 +841,5 @@ mod tests {
         assert_eq!(first.len(), 64);
         assert!(first.bytes().all(|byte| byte.is_ascii_hexdigit()));
         assert_ne!(first, second);
-    }
-
-    #[test]
-    fn keys_are_json_pointers_without_losing_escapes() {
-        assert_eq!(pointer("server.enabled"), "/server/enabled");
-        assert_eq!(pointer("a.b/c~d"), "/a/b~1c~0d");
-        assert_eq!(
-            pointer("/speech/language_models/en"),
-            "/speech/language_models/en"
-        );
-    }
-
-    #[test]
-    fn set_supports_new_map_entries_and_json_pointer_escapes() {
-        let mut value = json!({"speech":{"language_models":{}},"map":{"a/b~c":1}});
-        set_value(&mut value, "speech.language_models.ar", json!("model")).unwrap();
-        set_value(&mut value, "/map/a~1b~0c", json!(2)).unwrap();
-        assert_eq!(value["speech"]["language_models"]["ar"], "model");
-        assert_eq!(value["map"]["a/b~c"], 2);
-    }
-
-    #[test]
-    fn set_rejects_invalid_paths_and_array_growth() {
-        let mut value = json!({"a":[1]});
-        assert!(set_value(&mut value, "a.2", json!(3)).is_err());
-        assert!(set_value(&mut value, "/a/~2", json!(3)).is_err());
     }
 }

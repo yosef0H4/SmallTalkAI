@@ -33,6 +33,16 @@ pub enum ServiceCommand {
     },
     LastDelivery,
     ShowShortcuts,
+    /// Turn live subtitles on or off
+    Subtitles {
+        #[arg(value_enum, default_value = "toggle")]
+        state: Switch,
+    },
+    /// Keep the subtitles in place ("on"), or let them be moved ("off")
+    SubtitlesLock {
+        #[arg(value_enum, default_value = "toggle")]
+        state: Switch,
+    },
     RefreshShortcuts,
     Cancel,
     PollEvents {
@@ -56,8 +66,6 @@ pub enum ServiceCommand {
     ListInputs,
     ListModels,
     RefreshModels,
-    ListCleanupHistory,
-    ClearCleanupHistory,
     Notice {
         #[arg(long)]
         level: NoticeArg,
@@ -65,6 +73,22 @@ pub enum ServiceCommand {
         text: String,
     },
     Shutdown,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum Switch {
+    On,
+    Off,
+    Toggle,
+}
+impl Switch {
+    pub fn wanted(self) -> Option<bool> {
+        match self {
+            Self::On => Some(true),
+            Self::Off => Some(false),
+            Self::Toggle => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, ValueEnum)]
@@ -95,6 +119,10 @@ impl From<ServiceCommand> for ShellCommand {
             C::DeliveryComplete { session_id } => Self::DeliveryComplete { session_id },
             C::LastDelivery => Self::LastDelivery,
             C::ShowShortcuts => Self::ShowShortcuts,
+            C::Subtitles { state } => Self::Subtitles { on: state.wanted() },
+            C::SubtitlesLock { state } => Self::SubtitlesLock {
+                locked: state.wanted(),
+            },
             C::RefreshShortcuts => Self::RefreshShortcuts,
             C::Cancel => Self::Cancel,
             C::PollEvents { after_seq, wait_ms } => Self::PollEvents { after_seq, wait_ms },
@@ -105,8 +133,6 @@ impl From<ServiceCommand> for ShellCommand {
             C::ListInputs => Self::ListInputs,
             C::ListModels => Self::ListModels,
             C::RefreshModels => Self::RefreshModels,
-            C::ListCleanupHistory => Self::ListCleanupHistory,
-            C::ClearCleanupHistory => Self::ClearCleanupHistory,
             C::Notice { level, text } => Self::ShowNotice {
                 level: match level {
                     NoticeArg::Info => NoticeLevel::Info,

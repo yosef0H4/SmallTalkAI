@@ -1,0 +1,549 @@
+//! The SmallTalkAI Settings window.
+pub mod arrivals;
+pub mod kit;
+#[cfg(not(target_os = "android"))]
+mod media;
+mod models;
+mod pages;
+mod platform;
+mod state;
+mod subtitles;
+mod words;
+
+use kit::*;
+use platform::{phone, shown};
+use rune::{
+    col, el, row, AppSpec, CloseResponse, CpuFirst, Cx, El, Key, KeyEvent, Shape, Titlebar, Tx,
+};
+use serde_json::json;
+use state::{Act, App, Dialog};
+use words::t;
+
+const APP_ID: &str = "ai.smalltalk.settings";
+const TAB: f32 = 25.0;
+
+/// Opens the window, and returns when it is closed.
+pub fn start() {
+    let mut state_file = None;
+    let mut token = None;
+    let mut args = std::env::args_os().skip(1);
+    while let Some(arg) = args.next() {
+        match arg.to_str() {
+            Some("--state-file") => state_file = args.next().map(Into::into),
+            Some("--service-token") => {
+                token = args.next().and_then(|value| value.into_string().ok())
+            }
+            // Rune reads its own options, such as --snap.
+            _ => {}
+        }
+    }
+    if !rune::is_headless() && !rune::single_instance(APP_ID) {
+        return;
+    }
+    let fonts = interface_fonts();
+    let family = if fonts.is_empty() { "" } else { "Tahoma" };
+    let spec = AppSpec {
+        min_size: Some((900.0, 640.0)),
+        fonts: Vec::leak(fonts),
+        families: (family, family),
+        scenes: SCENES,
+        setup: Some(App::start),
+        poll: Some(|s, _, tx| s.poll(tx)),
+        on_key: Some(on_key),
+        ..AppSpec::without_init("SmallTalkAI", (900.0, 640.0), view)
+    };
+    rune::App::new_with(spec, move || App::new(state_file, token))
+        .cpu_first(CpuFirst::Only)
+        .titlebar(Titlebar::new(TITLE).controls(false).own_frame(true))
+        .app_id(APP_ID)
+        .on_close_request(|s, _| {
+            s.leave();
+            CloseResponse::Close
+        })
+        .on_focus(|s, focused, _| {
+            if focused {
+                s.refresh();
+            }
+        })
+        .run();
+}
+
+/// Windows has the font this design was drawn for. Elsewhere the system's own font is used.
+pub fn interface_fonts() -> Vec<&'static [u8]> {
+    if !cfg!(windows) {
+        return Vec::new();
+    }
+    let folder = std::env::var_os("SystemRoot")
+        .map_or_else(|| "C:/Windows".into(), std::path::PathBuf::from)
+        .join("Fonts");
+    ["tahoma.ttf", "tahomabd.ttf"]
+        .iter()
+        .filter_map(|file| std::fs::read(folder.join(file)).ok())
+        .map(|font| &*font.leak())
+        .collect()
+}
+
+fn on_key(s: &mut App, event: &KeyEvent, tx: &mut Tx) -> bool {
+    match &event.key {
+        Key::Escape if s.open.is_some() => s.open = None,
+        Key::Escape if s.dialog.is_some() => s.close_dialog(tx),
+        Key::Command('f') if s.dialog.is_none() => tx.focus("find", true),
+        Key::Tab if event.mods.ctrl && s.dialog.is_none() => {
+            let count = pages::PAGES[s.page].tabs.len();
+            let step = if event.mods.shift { count - 1 } else { 1 };
+            let mut tab = (s.tabs[s.page] + step) % count;
+            while !shown(pages::PAGES[s.page].tabs[tab].0) {
+                tab = (tab + step) % count;
+            }
+            s.go(s.page, Some(tab));
+        }
+        _ => return false,
+    }
+    true
+}
+
+fn view(s: &App, cx: &mut Cx<App>) -> El {
+    let dark = match s.str("general.ui_theme") {
+        "dark" => true,
+        "light" => false,
+        _ => cx.system_dark(),
+    };
+    set_theme(if dark { DARK } else { LIGHT });
+    if let Some([width, _]) = s.open.as_deref().and_then(|id| cx.layout_size(id)) {
+        s.popup_width.set(width);
+    }
+    let th = theme();
+    let (w, h) = cx.window_size();
+    set_narrow(w < 640.0);
+    // Same pages, arranged for where fingers reach: at the side of a window, at the bottom of a
+    // phone. Phones also draw under the status bar, and the keyboard covers the lower part.
+    let [top, right, bottom, left] = cx.safe_area();
+    let bottom = bottom.max(cx.keyboard_inset());
+    let body = if narrow() {
+        col()
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .px(4.0)
+            .gap(6.0)
+            .child(problem(s))
+            .child(if s.typed("find").trim().is_empty() {
+                sheet(s)
+            } else {
+                results(s)
+            })
+    } else {
+        row()
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .px(8.0)
+            .pt(6.0)
+            .gap(8.0)
+            .child(sidebar(s))
+            .child(sheet(s))
+    };
+    let mut window = col()
+        .size(w, h)
+        .dir(direction())
+        .child(if phone() {
+            el().absolute(0.0, 0.0).size(w, h).fill(th.face)
+        } else {
+            bevel(Edge::Raised, th.face)
+        })
+        .child(
+            el().w_full()
+                .h(top)
+                .shrink_by(0.0)
+                .fill(if phone() { th.blue } else { th.face }),
+        )
+        .child(
+            col()
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .pl(left)
+                .pr(right)
+                .pb(bottom)
+                .child(title(s))
+                .child(body)
+                .child(if narrow() { reach(s) } else { footer(s) }),
+        );
+    if let Some(dialog) = pages::dialog(s) {
+        window = window.child(
+            if narrow() {
+                col().justify_end().items_center()
+            } else {
+                row().center()
+            }
+            .absolute(0.0, 0.0)
+            .size(w, h)
+            .pt(top)
+            .pb(bottom)
+            .child(dialog.modal_tx(false, |s: &mut App, tx: &mut Tx| s.close_dialog(tx))),
+        );
+    }
+    if let Some(popup) = take_popup() {
+        window = window.child(if narrow() {
+            col()
+                .absolute(0.0, 0.0)
+                .size(w, h)
+                .pt(top)
+                .pb(bottom)
+                .justify_end()
+                .child(popup)
+        } else {
+            popup
+        });
+    }
+    window.instant_changes()
+}
+
+fn title(s: &App) -> El {
+    let status = (narrow() && !s.status.1).then(|| line(s.status.0.clone(), WHITE));
+    title_bar(s, "SmallTalkAI", status, !phone(), |s, _| s.leave())
+}
+
+/// One page of the window: its picture and name.
+fn destination(s: &App, i: usize) -> El {
+    let th = theme();
+    let page = &pages::PAGES[i];
+    let on = s.page == i;
+    let name = t(page.name);
+    let mut label = row()
+        .h(18.0)
+        .max_w_full()
+        .px(if narrow() { 3.0 } else { 7.0 })
+        .center()
+        .child(line(name.clone(), if on { WHITE } else { th.ink }));
+    if on {
+        label = label.fill(th.blue).child(outline(WHITE));
+    }
+    col()
+        .key(format!("page:{i}"))
+        .center()
+        .gap(if narrow() { 3.0 } else { 6.0 })
+        .child(icon(
+            &if on {
+                format!("{}-s", page.art)
+            } else {
+                page.art.to_owned()
+            },
+            32.0,
+        ))
+        .child(label)
+        .role("tab")
+        .label(name)
+        .a11y_selected(on)
+        .focusable(true)
+        .focus_ring(1.0, -4.0, th.off)
+        .on_press(move |s: &mut App| s.go(i, None))
+}
+/// The bottom of a phone: search, and the pages in a row.
+fn reach(s: &App) -> El {
+    let pages = (0..pages::PAGES.len()).map(|i| {
+        destination(s, i)
+            .grow(1.0)
+            .flex_basis(0.0)
+            .min_w(0.0)
+            .h(68.0)
+    });
+    col()
+        .w_full()
+        .shrink_by(0.0)
+        .px(4.0)
+        .py(6.0)
+        .gap(6.0)
+        .child(
+            row()
+                .w_full()
+                .gap(6.0)
+                .items_center()
+                .child(live_field(s, "find", &t("win.find"), |_, _, _| {}))
+                .child(if s.typed("find").is_empty() {
+                    reset(s)
+                } else {
+                    button(s, "find-clear", &t("win.clear"), "", true, |s, _| {
+                        s.edit("find").replace_text("")
+                    })
+                }),
+        )
+        .child(
+            row()
+                .w_full()
+                .padding(2.0)
+                .child(bevel(Edge::Sunken, theme().field))
+                .children(pages),
+        )
+}
+/// What went wrong, in full: a phone has no pointer to show the rest of a cut line.
+fn problem(s: &App) -> El {
+    let words = match &s.broken {
+        Some(why) => format!("{}\n{why}", t("notice.settingsMistake")),
+        None if s.status.1 => s.status.0.clone(),
+        None => return el().hidden(true),
+    };
+    row()
+        .w_full()
+        .shrink_by(0.0)
+        .padding(8.0)
+        .gap(8.0)
+        .child(bevel(Edge::Thin, theme().face))
+        .child(icon("info", 16.0))
+        .child(note(words).grow(1.0).w(0.0))
+        .role("alert")
+}
+fn results(s: &App) -> El {
+    let list = col().w_full().min_h_frac(1.0).justify_end().child(found(s));
+    col()
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .padding(2.0)
+        .child(bevel(Edge::Sunken, theme().field))
+        .child(scroller(s, "results", list))
+}
+/// The settings that match what is typed in "Find a setting".
+fn found(s: &App) -> El {
+    let th = theme();
+    let found = pages::search(&s.typed("find"));
+    let mut list = col().w_full();
+    if found.is_empty() {
+        list = list.child(row().padding(8.0).child(faint(t("module.no_results"))));
+    }
+    for (n, (page, tab, name)) in found.into_iter().enumerate() {
+        list = list.child(
+            col()
+                .key(format!("found:{n}"))
+                .w_full()
+                .px(7.0)
+                .py(tall(4.0) / 2.0)
+                .child(note(name.clone()))
+                .child(faint(t(pages::PAGES[page].tabs[tab].0)))
+                .role("button")
+                .label(name)
+                .focusable(true)
+                .focus_ring(1.0, -1.0, th.off)
+                .on_press(move |s: &mut App| {
+                    s.go(page, Some(tab));
+                    if narrow() {
+                        s.edit("find").replace_text("");
+                    }
+                }),
+        );
+    }
+    list
+}
+fn sidebar(s: &App) -> El {
+    let th = theme();
+    let query = s.typed("find");
+    let mut list = col().w_full();
+    if query.trim().is_empty() {
+        for i in 0..pages::PAGES.len() {
+            list = list.child(destination(s, i).w_full().h(86.0));
+        }
+    } else {
+        list = found(s);
+    }
+    col()
+        .w(130.0)
+        .shrink_by(0.0)
+        .min_h(0.0)
+        .gap(6.0)
+        .child(
+            row()
+                .w_full()
+                .child(live_field(s, "find", &t("win.find"), |_, _, _| {})),
+        )
+        .child(
+            col()
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .padding(2.0)
+                .child(bevel(Edge::Sunken, th.field))
+                .child(scroller(s, "pages", list)),
+        )
+}
+fn outline(color: rune::Color) -> El {
+    el().absolute(0.0, 0.0)
+        .w_full()
+        .h_full()
+        .shape_with(move |[w, h], _| dots(Shape::new(), [0.0, 0.0, w, h], color))
+}
+
+fn sheet(s: &App) -> El {
+    let th = theme();
+    let page = s.page;
+    // On a phone the tabs hang under the sheet, wide enough for a finger.
+    let hang = narrow();
+    let height = if hang { 40.0 } else { TAB };
+    let mut tabs = row().pl(if hang { 0.0 } else { 2.0 }).items_start();
+    for (i, (name, ..)) in pages::PAGES[page]
+        .tabs
+        .iter()
+        .enumerate()
+        .filter(|(_, tab)| shown(tab.0))
+    {
+        let on = s.tabs[page] == i;
+        let name = t(name);
+        // The chosen tab is a little larger and covers the line between it and the sheet.
+        let shape = el()
+            .absolute(0.0, 0.0)
+            .w_full()
+            .h_full()
+            .shape_with(move |[w, h], _| {
+                let shape = Shape::new();
+                if hang {
+                    return shape
+                        .rect([1.0, 0.0, w - 2.0, h - 1.0], th.face)
+                        .rect([0.0, 0.0, 1.0, h - 2.0], th.hi)
+                        .rect([1.0, 0.0, 1.0, h - 2.0], th.lt)
+                        .rect([2.0, h - 1.0, w - 4.0, 1.0], th.dk)
+                        .rect([2.0, h - 2.0, w - 4.0, 1.0], th.sh)
+                        .rect([1.0, h - 2.0, 1.0, 1.0], th.dk)
+                        .rect([w - 2.0, h - 2.0, 1.0, 1.0], th.dk)
+                        .rect([w - 1.0, 0.0, 1.0, h - 2.0], th.dk)
+                        .rect([w - 2.0, 0.0, 1.0, h - 2.0], th.sh);
+                }
+                shape
+                    .rect([1.0, 1.0, w - 2.0, h - 1.0], th.face)
+                    .rect([2.0, 0.0, w - 4.0, 1.0], th.hi)
+                    .rect([1.0, 1.0, 1.0, 1.0], th.hi)
+                    .rect([0.0, 2.0, 1.0, h - 2.0], th.hi)
+                    .rect([1.0, 2.0, 1.0, h - 2.0], th.lt)
+                    .rect([w - 1.0, 2.0, 1.0, h - if on { 3.0 } else { 2.0 }], th.dk)
+                    .rect([w - 2.0, 1.0, 1.0, 1.0], th.dk)
+                    .rect([w - 2.0, 2.0, 1.0, h - 2.0], th.sh)
+            });
+        let tab = row()
+            .key(format!("tab:{page}:{i}"))
+            .center()
+            .child(shape)
+            .child(line(name.clone(), th.ink))
+            .role("tab")
+            .label(name)
+            .a11y_selected(on)
+            .focusable(true)
+            .focus_ring(1.0, -4.0, th.off)
+            .on_press(move |s: &mut App| s.go(page, Some(i)));
+        let tab = match (hang, on) {
+            (true, true) => tab.h(height + 2.0).grow(1.0).px(4.0),
+            (true, false) => tab.h(height - 2.0).mt(2.0).grow(1.0).px(4.0),
+            (false, true) => tab.h(height + 2.0).px(15.0).ml(-2.0).pb(2.0),
+            (false, false) => tab.h(height - 2.0).mt(2.0).px(13.0),
+        };
+        tabs = tabs.child(tab);
+    }
+    let tab = s.tabs[page];
+    let content = (pages::PAGES[page].tabs[tab].1)(s);
+    let body = col()
+        .key(format!("sheet:{page}:{tab}"))
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .padding(if hang { 8.0 } else { 14.0 })
+        .child(bevel(Edge::Raised, th.face))
+        .child(content);
+    let all = col().grow(1.0).min_w(0.0).min_h(0.0);
+    if hang {
+        all.w_full()
+            .child(body)
+            .child(tabs.w_full().h(height).shrink_by(0.0).mt(-2.0))
+    } else {
+        all.pt(height).child(body).child(tabs.absolute(0.0, 0.0))
+    }
+}
+
+fn reset(s: &App) -> El {
+    button(
+        s,
+        "reset",
+        &t("win.reset_page"),
+        "",
+        s.broken.is_none(),
+        |s, _| s.reset(pages::PAGES[s.page].tabs[s.tabs[s.page]].2),
+    )
+}
+fn footer(s: &App) -> El {
+    let th = theme();
+    let (words, bad) = match &s.broken {
+        Some(_) => (t("notice.settingsMistake"), true),
+        None if s.status.0.is_empty() => (t(pages::PAGES[s.page].hint), false),
+        None => s.status.clone(),
+    };
+    let mut pane = row()
+        .h(26.0)
+        .grow(1.0)
+        .min_w(0.0)
+        .px(8.0)
+        .gap(6.0)
+        .items_center()
+        .child(bevel(Edge::Thin, th.face));
+    if bad {
+        pane = pane
+            .child(icon("info", 16.0))
+            .help(s.broken.clone().unwrap_or_else(|| words.clone()));
+    }
+    pane = pane.child(line(words, th.ink).grow(1.0)).role("status");
+    row()
+        .w_full()
+        .h(44.0)
+        .px(8.0)
+        .gap(6.0)
+        .shrink_by(0.0)
+        .items_center()
+        .child(pane)
+        .children(shown("win.settings_file").then(|| {
+            button(s, "file", &t("win.settings_file"), "", true, |s, _| {
+                s.act(
+                    "file",
+                    "platform-action",
+                    json!({"action":"open_config"}),
+                    |_, _, _| {},
+                )
+            })
+        }))
+        .child(reset(s))
+        .children(shown("win.exit").then(|| {
+            button(s, "exit", &t("win.exit"), "", true, |s, tx| {
+                let dialog = Dialog::Confirm {
+                    title: t("win.exit_title"),
+                    body: t("settings.exit_warning"),
+                    yes: t("win.exit"),
+                    act: Act::Exit,
+                };
+                s.show(dialog, tx)
+            })
+        }))
+}
+
+macro_rules! scenes {
+    ($($name:literal $page:literal $tab:literal)*) => { &[
+        $(($name, |s: &mut App| { s.dialog = None; s.page = $page; s.tabs[$page] = $tab; }),)*
+        ("welcome", |s: &mut App| s.dialog = Some(Dialog::Welcome)),
+        ("assign", |s: &mut App| { s.dialog = None; s.page = 4; models::assign(s, "stt", Some("en".into())); }),
+        ("assign-voice", |s: &mut App| { s.dialog = None; s.page = 4; s.tabs[4] = 1; models::assign(s, "tts", None); }),
+        ("in-use", |s: &mut App| { s.page = 4; s.tabs[4] = 0; models::sample(s); }),
+        ("downloading", |s: &mut App| { s.page = 4; s.tabs[4] = 0; models::sample(s); s.select("models:stt", "Whisper Tiny"); }),
+        ("choose-dictation", |s: &mut App| { s.page = 4; s.tabs[4] = 0; models::sample(s); models::assign(s, "stt", Some("en".into())); }),
+        ("choose-voice", |s: &mut App| { s.page = 4; s.tabs[4] = 1; models::sample(s); models::assign(s, "tts", None); }),
+        ("choose-online", |s: &mut App| { s.page = 4; s.tabs[4] = 1; models::sample(s); models::assign(s, "tts", None); s.draft["online"] = json!(true); }),
+        ("engines", |s: &mut App| { s.page = 4; s.dialog = Some(Dialog::Engines { feature: "stt" }); }),
+        ("shortcut", |s: &mut App| { s.tabs[0] = 1; s.dialog = Some(Dialog::Shortcut { path: "general.record_hotkey".into(), waiting: true, problem: String::new() }); }),
+        ("cycle", |s: &mut App| { s.page = 1; s.dialog = Some(Dialog::Cycle); }),
+        ("add-app", |s: &mut App| { s.page = 1; s.tabs[1] = 1; s.dialog = Some(Dialog::AddApp); }),
+        ("page-keys", |s: &mut App| { s.page = 2; s.tabs[2] = 1; s.dialog = Some(Dialog::PageKeys { events: Vec::new() }); }),
+        ("combo", |s: &mut App| { s.dialog = None; s.page = 1; s.open = Some("output.delivery_mode".into()); }),
+        ("search", |s: &mut App| { s.dialog = None; s.edit("find").replace_text("key"); }),
+        ("reset-all", |s: &mut App| { s.dialog = Some(Dialog::Confirm { title: words::t("win.factory_reset"), body: words::t("system.factory_reset_confirm"), yes: words::t("win.factory_reset_yes"), act: Act::FactoryReset }); }),
+    ] };
+}
+static SCENES: &[(&str, fn(&mut App))] = scenes![
+    "text" 0 0 "shortcuts" 0 1 "keyboard" 0 2 "floating" 0 3 "look" 0 4
+    "dictation" 1 0 "paste" 1 1 "cleanup" 1 2
+    "read" 2 0 "along" 2 1 "selection" 2 2 "speech" 2 3
+    "subtitles" 3 0 "subtitles-look" 3 1
+    "models" 4 0 "voices" 4 1 "images" 4 2
+    "engine" 5 0 "api" 5 1
+];

@@ -172,9 +172,9 @@ Persistent setup files:
 - Boot service source: `packaging/linux/smalltalkai-server.service`; installed
   under `/usr/lib/systemd/user/` and enabled for this user.
 - Token: `~/.config/smalltalkai/server.env` (mode 0600).
-- App configuration: `~/.config/smalltalkai/instances/installed/config.json`.
+- App configuration: `~/.config/smalltalkai/config.json`.
 - Reader configuration and assets:
-  `~/.local/share/smalltalkai/instances/installed/`.
+  `~/.local/share/smalltalkai/`.
 - STT models: `~/.local/share/smalltalkai/models/`.
 
 Repository changes also include the CLI fix in `src/admin.rs`, its integration

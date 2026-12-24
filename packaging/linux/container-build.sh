@@ -15,9 +15,6 @@ tar -C "$source_dir" -cf - . | tar -C "$work/src" -xf -
 cd "$work/src"
 python3 scripts/prepare-linux-package-source.py "$work/src"
 
-npm --prefix web/settings ci
-npm --prefix web/settings run build
-python3 scripts/verify-settings-frontend.py
 for feature in x11 xtst gio-2.0 atspi-2; do
   pkg-config --exists "$feature" || { echo "missing required helper feature: $feature" >&2; exit 1; }
 done
@@ -28,9 +25,9 @@ grep -q atspi_ "$work/smalltalkai-paste.symbols"
 grep -q g_dbus_ "$work/smalltalkai-paste.symbols"
 ! grep -q XTestFakeKeyEvent "$work/smalltalkai-paste.symbols"
 cargo +1.99.0 build --release --locked --jobs "${CARGO_BUILD_JOBS:-2}" \
-  -p smalltalkai -p smalltalkai-settings-window \
+  -p smalltalkai -p smalltalkai-settings \
   --bin smalltalkai-linux --bin smalltalkai-capture --bin smalltalkai-infer \
-  --bin smalltalkai-ctl --bin smalltalkai-settings --bin smalltalkai-settings-window --bin smalltalkai-reader-hud
+  --bin smalltalkai-ctl --bin smalltalkai-settings --bin smalltalkai-reader-hud
 cargo +1.99.0 build --release --locked --jobs "${CARGO_BUILD_JOBS:-2}" \
   -p smalltalkai-reader -p smalltalkai-readerctl -p smalltalkai-tts -p smalltalkai-ocr
 
@@ -42,7 +39,7 @@ mkdir -p "$stage/usr/bin" "$app" \
   "$stage/usr/lib/systemd/user" "$stage/usr/share/licenses/smalltalkai"
 install -m 0755 packaging/linux/smalltalkai "$stage/usr/bin/smalltalkai"
 ln -s ../lib/smalltalkai/smalltalkai-ctl "$stage/usr/bin/smalltalkai-ctl"
-for binary in smalltalkai-linux smalltalkai-capture smalltalkai-infer smalltalkai-ctl smalltalkai-settings smalltalkai-settings-window smalltalkai-reader smalltalkai-readerctl smalltalkai-tts smalltalkai-ocr smalltalkai-reader-hud; do
+for binary in smalltalkai-linux smalltalkai-capture smalltalkai-infer smalltalkai-ctl smalltalkai-settings smalltalkai-reader smalltalkai-readerctl smalltalkai-tts smalltalkai-ocr smalltalkai-reader-hud; do
   install -m 0755 "$CARGO_TARGET_DIR/release/$binary" "$app/$binary"
 done
 "$app/smalltalkai-ctl" assets stage-bundled "$app/bundled-runtimes"
@@ -70,7 +67,6 @@ install -m 0644 assets/language/ATTRIBUTION.md "$stage/usr/share/licenses/smallt
 install -m 0644 assets/fonts/LICENSE-JetBrainsMono.txt "$stage/usr/share/licenses/smalltalkai/OFL-JetBrainsMono.txt"
 install -m 0644 assets/fonts/LICENSE-NotoSansArabic.txt "$stage/usr/share/licenses/smalltalkai/OFL-NotoSansArabic.txt"
 install -m 0644 assets/fonts/LICENSE-FontAwesomeFree.txt "$stage/usr/share/licenses/smalltalkai/OFL-FontAwesomeFree.txt"
-install -m 0644 web/settings/public/settings-sans-license.txt "$stage/usr/share/licenses/smalltalkai/"
 printf 'Installed runtime root; models use the per-user data directory.\n' > "$app/linux-installation"
 if [[ "$distro" == fedora ]]; then
   topdir="$work/rpmbuild"

@@ -114,7 +114,7 @@ if SmallTalkAINoticeEndsSession(screenshotNotice)
 terminalNotice := Map(
     "kind", "notice",
     "session_id", 42,
-    "text", "No speech detected",
+    "text", "I heard nothing",
     "values", Map("terminal", "true")
 )
 if !SmallTalkAINoticeEndsSession(terminalNotice)

@@ -88,6 +88,16 @@ pub enum ShellCommand {
     },
     LastDelivery,
     ShowShortcuts,
+    /// Turns live subtitles on or off, or over when `on` is missing.
+    Subtitles {
+        #[serde(default)]
+        on: Option<bool>,
+    },
+    /// Lets the subtitles be moved, or keeps them in place and lets clicks through.
+    SubtitlesLock {
+        #[serde(default)]
+        locked: Option<bool>,
+    },
     RefreshShortcuts,
     Cancel,
     PollEvents {
@@ -116,8 +126,6 @@ pub enum ShellCommand {
     ListInputs,
     ListModels,
     RefreshModels,
-    ListCleanupHistory,
-    ClearCleanupHistory,
     ShowNotice {
         level: NoticeLevel,
         text: String,

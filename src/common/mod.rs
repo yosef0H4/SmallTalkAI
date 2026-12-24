@@ -3,6 +3,7 @@ pub mod dictation_waveform;
 pub mod line_codec;
 pub mod service_client;
 pub mod service_command;
+pub mod settings_watch;
 pub mod shell_protocol;
 pub mod stuck_deadline;
 pub mod text_transform;

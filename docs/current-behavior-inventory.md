@@ -124,7 +124,7 @@ Transcripts are not logged by default.
 
 ## Optional AI cleanup
 
-The current split architecture can optionally clean a completed transcript before the shell applies text transforms and delivery. This work belongs to `smalltalkai-capture`, runs off its control thread, and does not change the Parakeet isolation boundary. OpenAI-compatible credentials and ChatGPT subscription tokens are stored outside portable `config.json` in the operating-system credential vault. Cleanup is disabled by default, falls back to the raw transcript on every error or timeout, and keeps only five comparison pairs in process memory.
+The current split architecture can optionally clean a completed transcript before the shell applies text transforms and delivery. This work belongs to `smalltalkai-capture`, runs off its control thread, and does not change the Parakeet isolation boundary. It talks to any OpenAI-compatible server. The API key is stored in the operating-system credential vault, never in `config.json`. Cleanup is disabled by default, falls back to the raw transcript on every error or timeout.
 
 Screen context is a separate privacy opt-in. Windows captures the HWND remembered at recording start, X11 uses the active window, and Wayland requests a compositor-owned portal selection for each dictation. The image is resized, JPEG-encoded, sent with one request, and never written by SmallTalkAI. Password-manager names seed the local denylist.
 
@@ -172,9 +172,8 @@ late progress or completion cannot replace newer work.
 
 Overlay shortcuts use separate keycaps, such as [Meta][Ctrl][.], with standard
 Unicode emoji for recording, cancel, delivery, cleanup, retry and shortcut help.
-Linux uses the desktop's emoji font and draws only keycap outlines. Native
-Windows tooltips use the same compact emoji shortcut rows and bracketed
-keycaps. Localized status text stays readable in Common Controls. The Windows tray and
+Both tooltips use the same compact emoji shortcut rows and bracketed keycaps.
+The Windows tray and
 installer use the same microphone artwork as the Linux launcher. Windows
 tray menus display color emoji as native item icons.
 

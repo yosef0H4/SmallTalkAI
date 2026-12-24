@@ -9,13 +9,11 @@ import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.content.res.ColorStateList
 import android.database.ContentObserver
 import android.graphics.Bitmap
 import android.graphics.ImageDecoder
 import android.graphics.PixelFormat
 import android.graphics.Rect
-import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
@@ -115,7 +113,7 @@ object FloatingReader {
         private var focused: (() -> Unit)? = null
         private val follow: () -> Unit = { refresh() }
 
-        private fun dp(value: Float) = (value * app.resources.displayMetrics.density).toInt()
+        private fun dp(value: Float) = app.dp(value)
 
         private val place = LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT,
             LayoutParams.TYPE_APPLICATION_OVERLAY, RESTING, PixelFormat.TRANSLUCENT).apply {
@@ -123,9 +121,9 @@ object FloatingReader {
             if (Build.VERSION.SDK_INT >= 34) setCanPlayMoveAnimation(false)
         }
 
-        private val previous = button(android.R.drawable.ic_media_previous, "android.reader.previous") { Speaker.skip(app, -1) }
-        private val play = button(android.R.drawable.ic_media_play, "android.float.play") { playOrPause() }
-        private val next = button(android.R.drawable.ic_media_next, "android.reader.next") { Speaker.skip(app, 1) }
+        private val previous = button(R.drawable.key_previous, "android.reader.previous") { Speaker.skip(app, -1) }
+        private val play = button(R.drawable.key_play, "android.float.play") { playOrPause() }
+        private val next = button(R.drawable.key_skip, "android.reader.next") { Speaker.skip(app, 1) }
         private val paste = button(R.drawable.key_paste, "android.float.copies") {
             prefs.floatCopies = !prefs.floatCopies
             listen()
@@ -142,15 +140,19 @@ object FloatingReader {
         private fun arrange() {
             row.removeAllViews()
             for (key in if (atRight) listOf(stop, shrinkNow, shotCopy, shotRead, previous, next, paste, play) else listOf(play, paste, previous, next, shotRead, shotCopy, shrinkNow, stop))
-                row.addView(key, LinearLayout.LayoutParams(dp(44f), dp(44f)))
+                row.addView(key, LinearLayout.LayoutParams(dp(48f), dp(48f)))
         }
 
+        private val iconFrame = Bevel(context, palette)
         private val icon = ImageView(context).apply {
-            setImageResource(R.mipmap.ic_launcher)
+            setImageResource(R.drawable.smalltalkai)
             contentDescription = strings.t("android.float.unfold")
-            alpha = 0.6f
+            accessibilityDelegate = named(android.widget.Button::class.java)
+            // It covers less of the app below while it rests.
+            alpha = 0.7f
             // A comfortable target around a small picture.
-            setPadding(dp(6f), dp(6f), dp(6f), dp(6f))
+            background = android.graphics.drawable.InsetDrawable(iconFrame, dp(4f))
+            setPadding(dp(9f), dp(9f), dp(9f), dp(9f))
             setOnClickListener {
                 open(row)
                 if (prefs.floatCopies) withFocus {
@@ -167,15 +169,18 @@ object FloatingReader {
 
         /** Shown while the icon is carried. Dropping it here closes the reader. */
         private val bin = ImageView(context).apply {
-            setImageResource(R.drawable.key_close)
             scaleType = ImageView.ScaleType.CENTER
-            imageTintList = ColorStateList.valueOf(palette.ink)
-            background = Bevel(palette, palette.raised, dp(1f).toFloat())
         }
         private var overBin = false
+            set(value) {
+                field = value
+                bin.setImageDrawable(Glyph(context, R.drawable.key_close, if (value) palette.onBlue else palette.ink, 32))
+                bin.background = Bevel(context, palette, if (value) palette.red else palette.face, if (value) Bevel.Look.PRESSED else Bevel.Look.RAISED)
+            }
 
         private fun showBin() {
             if (bin.parent != null) return
+            overBin = false
             windows.addView(bin, LayoutParams(dp(64f), dp(64f), LayoutParams.TYPE_APPLICATION_OVERLAY,
                 RESTING or LayoutParams.FLAG_NOT_TOUCHABLE, PixelFormat.TRANSLUCENT).apply {
                 title = "SmallTalkAI close"
@@ -192,22 +197,12 @@ object FloatingReader {
             val over = x > at[0] - room && x < at[0] + bin.width + room && y > at[1] - room && y < at[1] + bin.height + room
             if (over == overBin) return
             overBin = over
-            (bin.background as Bevel).run {
-                sunken = over
-                fill(if (over) palette.ink else palette.raised)
-            }
-            bin.imageTintList = ColorStateList.valueOf(if (over) palette.paper else palette.ink)
             if (over) root.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
         }
 
         private fun hideBin() {
             if (bin.parent != null) windows.removeViewImmediate(bin)
             overBin = false
-            (bin.background as Bevel).run {
-                sunken = false
-                fill(palette.raised)
-            }
-            bin.imageTintList = ColorStateList.valueOf(palette.ink)
         }
 
         private val root = object : FrameLayout(context) {
@@ -308,18 +303,18 @@ object FloatingReader {
         }
 
         private fun button(image: Int, label: String, press: () -> Unit) = ImageView(context).apply {
-            setImageResource(image)
-            imageTintList = ColorStateList.valueOf(palette.ink)
+            setImageDrawable(Glyph(context, image, palette.ink))
             scaleType = ImageView.ScaleType.CENTER
             contentDescription = strings.t(label)
-            background = Bevel(palette, palette.raised, dp(1f).toFloat())
+            background = Bevel(context, palette, follows = true)
+            accessibilityDelegate = named(android.widget.Button::class.java)
             setOnClickListener { press() }
         }
 
         private fun move(aside: Int = 0) {
             val height = app.resources.displayMetrics.heightPixels
             if (level < 0) level = height / 3
-            level = level.coerceIn(0, (height - dp(44f)).coerceAtLeast(0))
+            level = level.coerceIn(0, (height - dp(48f)).coerceAtLeast(0))
             place.gravity = Gravity.TOP or if (atRight) Gravity.RIGHT else Gravity.LEFT
             place.x = aside.coerceIn(0, (app.resources.displayMetrics.widthPixels - root.width).coerceAtLeast(0))
             place.y = level
@@ -356,7 +351,7 @@ object FloatingReader {
             if (root.getChildAt(0) !== wanted) {
                 root.removeAllViews()
                 if (wanted === row) arrange()
-                val size = if (wanted === icon) dp(44f) else -2
+                val size = if (wanted === icon) dp(52f) else -2
                 // Held to the resting side, so nothing jumps while the window changes its width.
                 root.addView(wanted, FrameLayout.LayoutParams(size, size, if (atRight) Gravity.RIGHT else Gravity.LEFT))
             }
@@ -483,26 +478,23 @@ object FloatingReader {
             val state = Speaker.state
             val idle = state == Speaker.State.IDLE
             val waiting = idle || state == Speaker.State.PAUSED
-            play.setImageResource(if (waiting) android.R.drawable.ic_media_play else android.R.drawable.ic_media_pause)
+            play.setImageDrawable(Glyph(context, if (waiting) R.drawable.key_play else R.drawable.key_pause, if (state == Speaker.State.PREPARING) palette.off else palette.heading))
             play.contentDescription = strings.t(if (idle) "android.float.play" else if (waiting) "android.reader.resume" else "android.reader.pause")
-            play.imageAlpha = if (state == Speaker.State.PREPARING) 110 else 255
             for (key in listOf(previous, next, stop)) key.visibility = if (idle) View.GONE else View.VISIBLE
             val on = watcher != null
             val shots = prefs.floatShots.takeIf { on }
-            for ((key, active) in listOf(shotRead to (shots == Prefs.Shots.READ), shotCopy to (shots == Prefs.Shots.COPY), paste to prefs.floatCopies)) {
+            for ((key, image, active) in listOf(Triple(shotRead, R.drawable.key_screenshot, shots == Prefs.Shots.READ),
+                Triple(shotCopy, R.drawable.key_screenshot_copy, shots == Prefs.Shots.COPY), Triple(paste, R.drawable.key_paste, prefs.floatCopies))) {
                 (key.background as Bevel).apply {
-                    sunken = active
-                    fill(if (active) palette.titleBar else palette.raised)
+                    look = if (active) Bevel.Look.PRESSED else Bevel.Look.RAISED
+                    fill = if (active) palette.blue else palette.face
                 }
-                key.imageTintList = ColorStateList.valueOf(if (active) palette.titleInk else palette.ink)
+                key.setImageDrawable(Glyph(context, image, if (active) palette.onBlue else palette.ink))
                 key.isSelected = active
             }
             // The resting icon shows it too, so it is not forgotten.
-            icon.alpha = if (on) 1f else 0.6f
-            icon.background = if (on) GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setStroke(dp(3f), palette.accent)
-            } else null
+            icon.alpha = if (on) 1f else 0.7f
+            iconFrame.fill = if (on) palette.blue else palette.face
             for (key in listOf(shotRead, shotCopy, paste)) key.visibility = if (idle) View.VISIBLE else View.GONE
         }
 

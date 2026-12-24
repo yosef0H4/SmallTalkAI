@@ -43,7 +43,7 @@ class DictationRecognitionService : RecognitionService(), InferClient.Listener {
     override fun onStartListening(intent: Intent, listener: Callback) {
         reset()
         language = intent.getStringExtra(RecognizerIntent.EXTRA_LANGUAGE)
-            ?.let { Locale.forLanguageTag(it.replace('_', '-')).language }?.takeIf { it in Catalog.languages } ?: prefs.language
+            ?.let { Locale.forLanguageTag(it.replace('_', '-')).language }?.takeIf { it in Prefs.known } ?: prefs.language
         client = listener
         if (!infer.canTranscribe(allowRemote = true, language = language)) return fail(SpeechRecognizer.ERROR_CLIENT)
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED)

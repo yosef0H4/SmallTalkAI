@@ -1,12 +1,30 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <!-- The colours of Theme.kt, for what Android draws before the app does. -->
     <style name="Retro" parent="android:Theme.Material.Light.NoActionBar">
-        <item name="android:windowBackground">@color/paper</item>
-        <item name="android:statusBarColor">@color/title_bar</item>
-        <item name="android:navigationBarColor">@color/paper</item>
-        <item name="android:colorAccent">@color/accent</item>
+        <item name="android:windowBackground">@color/face</item>
+        <item name="android:statusBarColor">@color/blue</item>
+        <item name="android:navigationBarColor">@color/face</item>
+        <item name="android:colorAccent">@color/blue</item>
+        <item name="android:windowAnimationStyle">@null</item>
     </style>
-    <color name="paper">#D8D8D8</color>
-    <color name="title_bar">#194772</color>
-    <color name="accent">#214C78</color>
+    <!-- A window that draws its own frame and title. -->
+    <style name="Window" parent="Retro">
+        <item name="android:windowIsFloating">true</item>
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:windowElevation">0dp</item>
+        <item name="android:backgroundDimEnabled">true</item>
+        <item name="android:backgroundDimAmount">0.45</item>
+    </style>
+    <!-- The same over another app. -->
+    <style name="Popup" parent="Window">
+        <item name="android:windowIsFloating">false</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowCloseOnTouchOutside">false</item>
+    </style>
+    <color name="face">#DAD6D0</color>
+    <color name="blue">#22508A</color>
 </resources>

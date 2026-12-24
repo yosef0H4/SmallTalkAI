@@ -66,7 +66,7 @@ linux_shell = need(
 if 'smalltalkai-settings.desktop' in linux_shell:
     errors.append("The user service installer must expose Settings through the tray")
 need("src/capture/overlay_model.rs", 'ascii_visualizer', 'render_overlay_text', 'OverlayPrimary', 'RecordingIndicators')
-need("src/capture/overlay_windows.rs", 'windows_tooltip_text', 'crate::capture::overlay::overlay_model::ascii_visualizer')
+need("src/capture/overlay_win32.rs", 'windows_tooltip_text', 'overlay_panel')
 # KWin closes layer surfaces when their output is disabled (laptop lid). That
 # must only recreate the surface; exiting the overlay thread hides every later
 # recording indicator for the rest of the process.
@@ -153,7 +153,7 @@ need("packaging/linux/container-build.sh", 'fixtures/parakeet-smoke.wav', 'fixtu
 need("scripts/test-full.sh", 'python scripts/test-linux-package-source.py')
 if '--bins' in package_build or 'smalltalkai_mock_infer' in package_build:
     errors.append("Linux packages must explicitly select production binaries")
-need("scripts/test-linux-package.py", 'bundled-runtimes', 'instances/installed/config.json', 'data/smalltalkai/models', '--headless')
+need("scripts/test-linux-package.py", 'bundled-runtimes', 'smalltalkai/config.json', 'data/smalltalkai/models', '--headless')
 
 # Public source snapshots must exclude local agent permissions and coverage data.
 need("scripts/package-linux-release.sh", "ls-files --cached --deduplicate", "':!.claude'", "':!lcov.info'", "':!.env'")

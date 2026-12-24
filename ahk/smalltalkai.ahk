@@ -43,6 +43,8 @@ class SmallTalkAIShell {
         this.cancelHotkey := HotkeyManager(ObjBindMethod(this, "CancelAll"), ObjBindMethod(this, "NoopHotkeyUp"), this.logger, this.capsController)
         this.deliveryToggleHotkey := HotkeyManager(ObjBindMethod(this, "ToggleDeliveryModeHotkey"), ObjBindMethod(this, "NoopHotkeyUp"), this.logger, this.capsController)
         this.cleanupToggleHotkey := HotkeyManager(ObjBindMethod(this, "ToggleCleanupHotkey"), ObjBindMethod(this, "NoopHotkeyUp"), this.logger, this.capsController)
+        this.subtitlesHotkey := HotkeyManager(ObjBindMethod(this, "Subtitles", "subtitles"), ObjBindMethod(this, "NoopHotkeyUp"), this.logger, this.capsController)
+        this.subtitlesLockHotkey := HotkeyManager(ObjBindMethod(this, "Subtitles", "subtitles-lock"), ObjBindMethod(this, "NoopHotkeyUp"), this.logger, this.capsController)
         this.retryDeliveryHotkey := HotkeyManager(ObjBindMethod(this, "RetryLastDelivery"), ObjBindMethod(this, "RetryReleased"), this.logger, this.capsController)
         this.showShortcutsHotkey := HotkeyManager(ObjBindMethod(this, "ShowShortcutsDown"), ObjBindMethod(this.capsController, "HideHint"), this.logger, this.capsController)
         this.readerHotkeys := Map()
@@ -66,6 +68,8 @@ class SmallTalkAIShell {
             this.cancelHotkey.Configure(this.config.Get("cancel_hotkey", "CapsLock+X"), true, capsMode)
             this.deliveryToggleHotkey.Configure(this.config.Get("toggle_delivery_hotkey", "CapsLock+D"), true, capsMode)
             this.cleanupToggleHotkey.Configure(this.config.Get("toggle_cleanup_hotkey", "None"), true, capsMode)
+            this.subtitlesHotkey.Configure(this.config.Get("subtitles_hotkey", "None"), true, capsMode)
+            this.subtitlesLockHotkey.Configure(this.config.Get("subtitles_lock_hotkey", "None"), true, capsMode)
             hint := this.config.Get("show_shortcuts_hotkey", "CapsLock")
             bareCaps := StrLower(Trim(hint)) = "capslock"
             this.holdShortcutHint := bareCaps || this.config.Get("show_shortcuts_mode", "hold") != "press"
@@ -85,6 +89,14 @@ class SmallTalkAIShell {
             this.capsController.ShowHint()
         else if this.ipc.ready
             this.ipc.CallService("show-shortcuts")
+    }
+
+    ; The service shows in its tooltip what went wrong.
+    Subtitles(command, *) {
+        if this.ipc.ready
+            this.ipc.CallService(command)
+        else
+            this.Notice(UiText("notice.audioNotReady"), "warning")
     }
 
     ReaderAction(action, *) {
@@ -453,7 +465,7 @@ class SmallTalkAIShell {
             this.tray.Rebuild()
             this.logger.Write("info", "settings applied from config reload")
         } catch Error as err {
-            this.logger.Write("error", "browser settings apply failed: " . err.Message)
+            this.logger.Write("error", "settings apply failed: " . err.Message)
             this.Notice(UiText("notice.hotkeyReloadFailed"), "error")
         }
     }
@@ -519,15 +531,15 @@ class SmallTalkAIShell {
     }
 
     ApplyStartupRegistration() {
+        ; A copy started from a build folder leaves the installed app's shortcut alone.
+        packagedLauncher := A_ScriptDir . "\..\SmallTalkAI.exe"
+        if !FileExist(packagedLauncher)
+            return
         shortcut := A_Startup . "\SmallTalkAI.lnk"
         enabled := this.config.Bool("start_with_windows")
         if enabled {
             try {
-                packagedLauncher := A_ScriptDir . "\..\SmallTalkAI.exe"
-                if FileExist(packagedLauncher)
-                    FileCreateShortcut(packagedLauncher, shortcut, A_ScriptDir . "\..", "--background",, TrayController.IconDirectory . "\smalltalkai.ico")
-                else
-                    FileCreateShortcut(A_AhkPath, shortcut, A_ScriptDir, SmallTalkAIQuote(A_ScriptFullPath),, TrayController.IconDirectory . "\smalltalkai.ico")
+                FileCreateShortcut(packagedLauncher, shortcut, A_ScriptDir . "\..", "--background",, TrayController.IconDirectory . "\smalltalkai.ico")
             }
             catch Error as err
                 this.logger.Write("warning", "startup shortcut create failed: " . err.Message)
@@ -561,6 +573,7 @@ class SmallTalkAIShell {
 }
 
 try {
+    SmallTalkAICloseOtherCopies()
     global SmallTalkAI := SmallTalkAIShell()
     OnExit(ObjBindMethod(SmallTalkAI, "OnExit"))
     OnError(ObjBindMethod(SmallTalkAI, "OnError"))

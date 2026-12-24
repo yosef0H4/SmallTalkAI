@@ -1,6 +1,6 @@
 use crate::capture::process::force_terminate_pid;
-use crate::capture::watchdog::{Guard, Hardware, Phase, StuckError, Watchdog};
-use crate::config::{InferenceDevice, LogLevel, WatchdogConfig};
+use crate::capture::watchdog::{Guard, Hardware, Phase, Watchdog};
+use crate::config::{AppConfig, InferenceDevice, LogLevel, ModelSelectionMode, WatchdogConfig};
 use crate::infer::protocol::{read_frame, write_frame, Frame, MessageType};
 use anyhow::{Context, Result};
 use crossbeam_channel::{bounded, RecvTimeoutError};
@@ -30,12 +30,50 @@ pub struct WorkerConfig {
     pub log_level: LogLevel,
     pub inference_device: InferenceDevice,
     pub vulkan_adapter: Option<String>,
+    /// Processor threads, when the usual number is more than the job is worth.
+    pub threads: Option<usize>,
     pub speech_language: String,
     /// Language given to the model: "auto" or a supported ISO 639-1 code.
     pub transcription_language: String,
     pub idle_timeout: Duration,
     pub shutdown_grace: Duration,
     pub watchdog: WatchdogConfig,
+}
+
+impl WorkerConfig {
+    /// How the app runs `model_path` with these settings. Every part of the app that starts a
+    /// worker, and the memory demo, asks here.
+    pub fn for_model(config: &AppConfig, language: &str, model_path: PathBuf) -> Result<Self> {
+        let runtime_dir = crate::modules::stt_runtime_for_model(config, language, &model_path)
+            .or_else(|| crate::modules::stt_runtime(config, language))
+            .unwrap_or_else(|| config.parakeet_runtime_dir_path());
+        let speech = &config.speech;
+        let own_device = (speech.selection_mode == ModelSelectionMode::FollowKeyboard)
+            .then(|| speech.language_devices.get(language).copied())
+            .flatten();
+        let executable = std::env::current_exe()
+            .context("resolving current executable")?
+            .with_file_name(format!("smalltalkai-infer{}", std::env::consts::EXE_SUFFIX));
+        Ok(Self {
+            executable,
+            threads: None,
+            vulkan_adapter: crate::modules::dictation_vulkan_adapter(config, &runtime_dir),
+            runtime_dir,
+            transcription_language: crate::models::transcription_language(
+                speech,
+                language,
+                &model_path,
+            ),
+            model_path,
+            log_path: AppConfig::infer_log_path(),
+            log_level: config.diagnostics.log_level.clone(),
+            inference_device: own_device.unwrap_or(speech.inference_device),
+            speech_language: language.to_owned(),
+            idle_timeout: Duration::from_secs(speech.idle_worker_timeout_secs),
+            shutdown_grace: Duration::from_millis(speech.worker_shutdown_grace_ms),
+            watchdog: speech.watchdog,
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -90,8 +128,6 @@ pub struct WorkerSupervisor {
     policy: LifecyclePolicy,
     pid_tracker: Arc<AtomicU32>,
     watchdog: Arc<Watchdog>,
-    /// A GPU job got stuck: stay on the CPU until the device setting changes.
-    gpu_failed: bool,
 }
 struct WorkerHandle {
     child: Child,
@@ -108,20 +144,11 @@ impl WorkerSupervisor {
             worker: None,
             policy: LifecyclePolicy::default(),
             pid_tracker: Arc::new(AtomicU32::new(0)),
-            gpu_failed: false,
         }
     }
     /// Shared with the capture loop so it can show the countdown without taking the worker lock.
     pub fn watchdog(&self) -> Arc<Watchdog> {
         Arc::clone(&self.watchdog)
-    }
-    /// The device the worker runs on, after a stuck GPU job moved it to the CPU.
-    fn effective_device(&self) -> InferenceDevice {
-        if self.gpu_failed {
-            InferenceDevice::Cpu
-        } else {
-            self.config.inference_device.effective()
-        }
     }
     fn model_mb(&self) -> u64 {
         std::fs::metadata(&self.config.model_path).map_or(0, |meta| meta.len() / (1024 * 1024))
@@ -134,7 +161,7 @@ impl WorkerSupervisor {
         audio: Duration,
         operation: impl FnOnce(&mut WorkerHandle) -> Result<T>,
     ) -> Result<(T, Guard)> {
-        let hardware = Hardware::from_device(self.effective_device());
+        let hardware = Hardware::from_device(self.config.inference_device);
         let model_mb = self.model_mb();
         let worker = self.worker.as_mut().expect("worker was just ensured");
         let guard = self
@@ -168,14 +195,12 @@ impl WorkerSupervisor {
     }
     pub fn replace_config(&mut self, next: WorkerConfig) -> Result<()> {
         self.watchdog.set_settings(next.watchdog);
-        if self.config.inference_device != next.inference_device {
-            self.gpu_failed = false;
-        }
         if self.config.runtime_dir != next.runtime_dir
             || self.config.model_path != next.model_path
             || self.config.log_level != next.log_level
             || self.config.inference_device != next.inference_device
             || self.config.vulkan_adapter != next.vulkan_adapter
+            || self.config.threads != next.threads
             || self.config.idle_timeout != next.idle_timeout
             || self.config.shutdown_grace != next.shutdown_grace
         {
@@ -257,35 +282,6 @@ impl WorkerSupervisor {
     }
 
     pub fn transcribe_pcm_with_mode(
-        &mut self,
-        session_id: u64,
-        samples: &[i16],
-        mode: reader_core::processing::ProcessingMode,
-    ) -> Result<String> {
-        loop {
-            match self.transcribe_pcm_once(session_id, samples, mode) {
-                Err(error) if self.should_retry_on_cpu(&error) => {
-                    tracing::warn!(
-                        "inference worker stuck while the device was automatic; retrying on the CPU"
-                    );
-                    self.gpu_failed = true;
-                    self.watchdog.announce_gpu_retry();
-                }
-                result => return result,
-            }
-        }
-    }
-    /// A stuck job on an automatically chosen device may be a GPU hang. Retry it once on the
-    /// CPU, as Handy does; an explicitly chosen device is never overridden.
-    fn should_retry_on_cpu(&self, error: &anyhow::Error) -> bool {
-        self.config.inference_device == InferenceDevice::Auto
-            && !self.gpu_failed
-            && error
-                .downcast_ref::<StuckError>()
-                .is_some_and(|stuck| stuck.phase == Phase::Transcribing)
-    }
-
-    fn transcribe_pcm_once(
         &mut self,
         session_id: u64,
         samples: &[i16],
@@ -421,7 +417,7 @@ impl WorkerSupervisor {
             .arg("--log-level")
             .arg(self.config.log_level.as_str())
             .arg("--inference-device")
-            .arg(self.effective_device().as_str())
+            .arg(self.config.inference_device.as_str())
             .arg("--language")
             .arg(self.config.transcription_language.as_str())
             .arg("--idle-timeout-secs")
@@ -429,6 +425,9 @@ impl WorkerSupervisor {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit());
+        if let Some(threads) = self.config.threads {
+            command.arg("--threads").arg(threads.to_string());
+        }
         reader_core::native_paths::configure_worker_libraries(
             &mut command,
             &self.config.runtime_dir,
@@ -437,21 +436,16 @@ impl WorkerSupervisor {
         if let Some(adapter) = &self.config.vulkan_adapter {
             command.env("SMALLTALKAI_VULKAN_ADAPTER", adapter);
         }
-        let effective_device = self.effective_device();
         tracing::info!(
-            configured_device = self.config.inference_device.as_str(),
-            effective_device = effective_device.as_str(),
-            "resolved inference device"
+            device = self.config.inference_device.as_str(),
+            "starting the worker"
         );
-        match effective_device {
+        match self.config.inference_device {
             InferenceDevice::Cpu => {
                 command.env("PARAKEET_DEVICE", "cpu");
             }
             InferenceDevice::Gpu => {
                 command.env("PARAKEET_DEVICE", "Vulkan0");
-            }
-            InferenceDevice::Auto => {
-                command.env_remove("PARAKEET_DEVICE");
             }
         }
         let mut child = match command.spawn() {
@@ -487,7 +481,7 @@ impl WorkerSupervisor {
             stdout,
             ready: false,
         };
-        let hardware = Hardware::from_device(effective_device);
+        let hardware = Hardware::from_device(self.config.inference_device);
         let startup = self.watchdog.guard(
             worker.child.id(),
             Phase::Loading,

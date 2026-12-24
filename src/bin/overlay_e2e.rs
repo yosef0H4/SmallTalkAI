@@ -3,7 +3,10 @@
 //! Drives a real `OverlayHandle` through show -> hide -> show and screenshots
 //! the screen with Spectacle at each step so the map/unmap/remap behaviour can be
 //! inspected. Run inside a Wayland session: `cargo run --bin overlay-e2e`.
-//! Use `--offscreen` to render the same Pango/Cairo text without touching the desktop.
+//! Use `--offscreen` on Linux or Windows to render every state to PNG with the
+//! production layout and fonts, without touching the desktop.
+//! On Windows, `--measure` reports CPU time and memory for each phase;
+//! `scripts/test-windows-tooltip.py --measure` runs it on a private desktop.
 
 #[cfg(target_os = "linux")]
 use std::process::Command;
@@ -161,9 +164,10 @@ fn main() {
 /// Drive the overlay from stdin, one command per line, so an isolated harness
 /// can change the compositor's outputs between steps (for example to simulate
 /// a laptop lid closing). Commands: `record`, `notice <text>`, `hide`, `quit`.
-#[cfg(target_os = "linux")]
-fn run_scripted(overlay: &OverlayHandle) {
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+fn run_scripted(overlay: &smalltalkai::capture::overlay::OverlayHandle) {
     use std::io::BufRead;
+    use std::time::Duration;
     for line in std::io::stdin().lock().lines() {
         let Ok(line) = line else { break };
         let (command, argument) = line.trim().split_once(' ').unwrap_or((line.trim(), ""));
@@ -181,21 +185,97 @@ fn run_scripted(overlay: &OverlayHandle) {
         println!("ack {command}");
     }
     overlay.hide();
-    sleep(200);
+    std::thread::sleep(Duration::from_millis(200));
 }
 
-#[cfg(target_os = "linux")]
+/// The states users see most, in both themes, at normal and double scale.
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+fn render_states(directory: &std::path::Path) {
+    use smalltalkai::capture::overlay::{
+        pack_waveform, NoticeLevel, OverlayPrimary, OverlayView, PreviewImage, RecordingIndicators,
+    };
+    use smalltalkai::localization::{translate, Locale};
+    use NoticeLevel::{Error, Info, Warning};
+    use OverlayPrimary::{Hidden, Recording, Transcribing};
+    let shortcuts = |locale| {
+        let bindings = [("record", "CapsLock+S"), ("cancel", "CapsLock+A")];
+        let bindings = bindings.map(|(id, chord)| (id.to_owned(), chord.to_owned()));
+        smalltalkai::shortcuts::summary(&bindings.into(), locale)
+    };
+    let heard = "so the tooltip shows the voice bars and the running text at the same time, \
+                 and long text wraps onto more lines";
+    let arabic = "هذا هو النص الذي سمعه البرنامج حتى الآن مع اسم SmallTalkAI والرقم 25";
+    let (en, ar) = (Locale::En, Locale::Ar);
+    #[rustfmt::skip]
+    let states = [
+        ("idle-notice", en, Hidden, Some((Info, "notice.modelReady")), "", false, 0.0),
+        ("recording", en, Recording, None, "", false, 0.75),
+        ("recording-silent", en, Recording, None, "", false, 0.0),
+        ("recording-status", en, Recording, Some((Info, "notice.modelLoading")), "", false, 0.6),
+        ("recording-transcript", en, Recording, None, heard, true, 0.8),
+        ("recording-warning", en, Recording, Some((Warning, "notice.microphoneFallback")), "", false, 0.5),
+        ("recording-error", en, Recording, Some((Error, "notice.microphoneDisconnected")), "", true, 0.9),
+        ("transcribing", en, Transcribing, None, "", false, 0.0),
+        ("transcribing-notice", en, Transcribing, Some((Info, "notice.modelLoading")), "", true, 0.0),
+        ("warning", en, Hidden, Some((Warning, "notice.noSpeech")), "", false, 0.0),
+        ("error", en, Hidden, Some((Error, "notice.retryFailed")), "", false, 0.0),
+        ("arabic-recording", ar, Recording, Some((Warning, "notice.microphoneFallback")), arabic, true, 0.7),
+        ("arabic-transcribing", ar, Transcribing, None, "", false, 0.0),
+    ];
+    for (name, locale, primary, notice, heard, full, level) in states {
+        let notice = notice.map(|(level, id)| (level, translate(locale, id, &[])));
+        let mut view = OverlayView::new(
+            primary,
+            notice.as_ref().map(|(level, text)| (*level, text.as_str())),
+            RecordingIndicators {
+                ai_cleanup: full,
+                screen_context: full,
+            },
+            locale,
+        );
+        if !heard.is_empty() {
+            let chunk = translate(locale, "notice.recordingChunk", &[("number", "3")]);
+            view.transcript = format!("{chunk} · \u{2068}{heard}\u{2069}");
+        }
+        if full {
+            view.add_shortcuts(&shortcuts(locale));
+        }
+        for (theme, dark) in [("light", false), ("dark", true)] {
+            view.dark = dark;
+            for dpi in [96, 144, 192] {
+                let image = PreviewImage::render(&view, dpi, pack_waveform(level))
+                    .expect("render tooltip state");
+                let path = directory.join(format!("{theme}-{name}-{dpi}dpi.png"));
+                image.save_png(&path).expect("write PNG");
+            }
+        }
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 fn render_offscreen() {
     use smalltalkai::capture::overlay::{
-        empty_visualizer_levels, overlay_render, set_visualizer_level, OverlayPrimary,
-        RecordingIndicators,
+        pack_waveform, NoticeLevel, OverlayPrimary, OverlayView, PreviewImage, RecordingIndicators,
     };
     use smalltalkai::localization::{translate, Locale};
     let directory = std::env::var("SMALLTALKAI_OVERLAY_SCREENSHOT_DIR")
         .unwrap_or_else(|_| "artifacts/localization/offscreen".into());
     std::fs::create_dir_all(&directory).expect("create screenshot directory");
-    let mut waveform = empty_visualizer_levels();
-    set_visualizer_level(&mut waveform, 0.95);
+    render_states(std::path::Path::new(&directory));
+    let render = |name: &str, primary, notice: &str, locale: Locale, shortcuts: &str| {
+        let mut view = OverlayView::new(
+            primary,
+            Some((NoticeLevel::Info, notice)),
+            RecordingIndicators::default(),
+            locale,
+        );
+        view.add_shortcuts(shortcuts);
+        assert_eq!(view.recording, primary == OverlayPrimary::Recording);
+        let image = PreviewImage::render(&view, 96, pack_waveform(0.95)).expect("render tooltip");
+        let path = format!("{directory}/{}-{name}.png", locale.as_str());
+        image.save_png(path.as_ref()).expect("write PNG");
+        println!("{path}: {}×{}", image.width, image.height);
+    };
     for locale in [Locale::En, Locale::Ar] {
         let activity =
             |value: serde_json::Value| smalltalkai::reader::activity_text(&value, locale, false);
@@ -371,64 +451,123 @@ fn render_offscreen() {
                 false,
             ),
         ] {
-            let plan = overlay_render::plan_with_shortcuts(
-                primary,
-                Some(&notice),
-                &waveform,
-                RecordingIndicators::default(),
-                locale,
-                &shortcuts,
-                enabled,
-            )
-            .expect("shortcut layout");
-            if enabled {
-                assert!(plan.text.contains(&shortcuts));
-            }
-            assert!(
-                plan.height < overlay_render::MAX_HEIGHT,
-                "shortcut reminder clipped"
-            );
-            let surface = overlay_render::render_surface(&plan).expect("shortcut surface");
-            let mut file =
-                std::fs::File::create(format!("{directory}/{}-{name}.png", locale.as_str()))
-                    .unwrap();
-            surface.write_to_png(&mut file).unwrap();
+            let reminder = if enabled { shortcuts.as_str() } else { "" };
+            render(name, primary, &notice, locale, reminder);
         }
         for (name, primary, notice) in cases {
-            let plan = overlay_render::plan_for_locale(
-                primary,
-                Some(&notice),
-                &[0.6; 10],
-                RecordingIndicators::default(),
-                locale,
-            )
-            .expect("layout plan");
-            let surface = overlay_render::render_surface(&plan).expect("render tooltip");
-            let path = format!("{directory}/{}-{name}.png", locale.as_str());
-            let mut file = std::fs::File::create(&path).expect("create PNG");
-            surface.write_to_png(&mut file).expect("write PNG");
-            println!("{path}: {}×{}", plan.width, plan.height);
+            render(name, primary, &notice, locale, "");
         }
         for (name, notice) in reader_cases {
-            let plan = overlay_render::plan_for_locale(
-                OverlayPrimary::Hidden,
-                Some(&notice),
-                &[0.6; 10],
-                RecordingIndicators::default(),
-                locale,
-            )
-            .expect("reader layout plan");
-            let surface = overlay_render::render_surface(&plan).expect("reader tooltip");
-            let path = format!("{directory}/{}-{name}.png", locale.as_str());
-            let mut file = std::fs::File::create(&path).expect("create PNG");
-            surface.write_to_png(&mut file).expect("write PNG");
-            println!("{path}: {}×{}", plan.width, plan.height);
+            render(name, OverlayPrimary::Hidden, &notice, locale, "");
         }
     }
 }
 
+/// CPU time, cycles, private memory and GDI objects of this process.
+#[cfg(target_os = "windows")]
+fn usage() -> (f64, u64, f64, u32) {
+    use windows_sys::Win32::Foundation::{FILETIME, HANDLE};
+    use windows_sys::Win32::System::ProcessStatus::{
+        GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX,
+    };
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentProcess, GetGuiResources, GetProcessTimes,
+    };
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn QueryProcessCycleTime(process: HANDLE, cycles: *mut u64) -> i32;
+    }
+    let mut times = [FILETIME::default(); 4];
+    let mut memory = PROCESS_MEMORY_COUNTERS_EX::default();
+    let mut cycles = 0;
+    let [created, exited, kernel, user] = &mut times;
+    let objects = unsafe {
+        let process = GetCurrentProcess();
+        GetProcessTimes(process, created, exited, kernel, user);
+        let size = size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32;
+        let counters = (&raw mut memory).cast::<PROCESS_MEMORY_COUNTERS>();
+        GetProcessMemoryInfo(process, counters, size);
+        QueryProcessCycleTime(process, &mut cycles);
+        GetGuiResources(process, 0)
+    };
+    let milliseconds = |time: &FILETIME| {
+        (u64::from(time.dwHighDateTime) << 32 | u64::from(time.dwLowDateTime)) as f64 / 10_000.0
+    };
+    (
+        milliseconds(&times[2]) + milliseconds(&times[3]),
+        cycles,
+        memory.PrivateUsage as f64 / 1024.0,
+        objects,
+    )
+}
+
+/// The caller's own sleeping loop is part of the numbers.
+#[cfg(target_os = "windows")]
+fn measure() {
+    use smalltalkai::capture::overlay::{OverlayHandle, OverlayPrimary};
+    use std::time::Duration;
+    let before = usage();
+    println!(
+        "before the overlay: {:.0} KiB private, {} GDI",
+        before.2, before.3
+    );
+    let overlay = OverlayHandle::spawn().expect("spawn native tooltip");
+    let phase = |name: &str, seconds: u64, levels: bool| {
+        let start = usage();
+        if levels {
+            for index in 0..seconds * 50 {
+                overlay.set_level((index % 23) as f32 / 23.0);
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        } else {
+            std::thread::sleep(Duration::from_secs(seconds));
+        }
+        let end = usage();
+        println!(
+            "{name}: {seconds} s, {:.1} ms CPU, {:.2} million cycles, {:.0} KiB private ({:+.0} from start), {} GDI",
+            end.0 - start.0,
+            (end.1 - start.1) as f64 / 1e6,
+            end.2,
+            end.2 - before.2,
+            end.3
+        );
+    };
+    phase("never shown", 5, false);
+    overlay.start_recording(0, Default::default());
+    println!("recording");
+    phase("recording, changing level", 20, true);
+    phase("recording, steady level", 10, false);
+    overlay.set_recording_transcript(
+        1,
+        "a running transcript that is long enough to wrap onto a second line",
+    );
+    phase("recording with transcript", 10, true);
+    overlay.set_primary(OverlayPrimary::Transcribing);
+    phase("transcribing", 10, false);
+    overlay.hide();
+    println!("hidden");
+    phase("hidden, bitmap kept", 5, false);
+    std::thread::sleep(Duration::from_secs(6));
+    phase("hidden, bitmap freed", 10, false);
+    for index in 0..500 {
+        overlay.start_recording(0, Default::default());
+        overlay.notify_warning(format!("notice {index}"), Duration::from_secs(1));
+        std::thread::sleep(Duration::from_millis(2));
+        overlay.hide();
+    }
+    phase("after 500 show and hide cycles", 1, false);
+}
+
 #[cfg(target_os = "windows")]
 fn main() {
+    if std::env::args().any(|arg| arg == "--offscreen") {
+        render_offscreen();
+        return;
+    }
+    if std::env::args().any(|arg| arg == "--measure") {
+        measure();
+        return;
+    }
     use smalltalkai::capture::overlay::{OverlayHandle, OverlayPrimary};
     use std::time::Duration;
     let overlay = OverlayHandle::spawn().expect("spawn native tooltip");
@@ -438,6 +577,12 @@ fn main() {
         smalltalkai::localization::Locale::En
     };
     overlay.set_locale(locale);
+    if std::env::args().any(|arg| arg == "--scripted") {
+        // Reminders stay off: the list appears only while its key is held.
+        overlay.set_shortcuts("🔴 \u{2066}[F9]\u{2069}".into(), false);
+        run_scripted(&overlay);
+        return;
+    }
     if std::env::args().any(|arg| arg == "--reader") {
         use smalltalkai::{localization::Locale, reader, shortcuts};
         let passage = if locale == Locale::Ar {

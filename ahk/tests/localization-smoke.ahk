@@ -14,7 +14,7 @@ if UiText("menu.settings") != "Settings"
 UiSetLanguage("ar")
 if UiText("menu.settings") != "الإعدادات"
     Fail("Arabic catalog lookup")
-if UiText("notice.delivery", Map("mode", "Ctrl+V {mode}")) != "🎙 الإدراج: Ctrl+V {mode}"
+if UiText("notice.delivery", Map("mode", "Ctrl+V {mode}")) != "🎙 كتابة النص: Ctrl+V {mode}"
     Fail("interpolation must preserve inserted values")
 UiSetLanguage("unsupported")
 if UiText("menu.settings") != "Settings"

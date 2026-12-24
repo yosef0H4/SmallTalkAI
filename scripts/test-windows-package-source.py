@@ -28,7 +28,7 @@ if re.search(r"^AppVersion=\d", setup, re.M):
     errors.append("installer version is hardcoded")
 if "'runtime\\action-replay.ahk'" not in builder:
     errors.append("recorded keyboard action helper is not required in the package")
-if "'runtime\\smalltalkai-settings-window.exe'" not in builder:
+if "'runtime\\smalltalkai-settings.exe'" not in builder:
     errors.append("the native Settings window is not required in the package")
 if not all(part in builder for part in ("'SmallTalkAI.exe'", "smalltalkai-launcher.exe", "VersionInfo.FileDescription")):
     errors.append("the native launcher and its Windows metadata must be verified")

@@ -14,10 +14,8 @@ struct Defaults<'a> {
 }
 
 static DEFAULTS: LazyLock<Defaults<'static>> = LazyLock::new(|| {
-    serde_json::from_str(include_str!(
-        "../../../../web/settings/src/lib/provider-prompts.json"
-    ))
-    .expect("embedded provider prompt defaults")
+    serde_json::from_str(include_str!("../../../../assets/provider-prompts.json"))
+        .expect("embedded provider prompt defaults")
 });
 
 pub fn validate(prompt: &str) -> anyhow::Result<()> {

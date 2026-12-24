@@ -30,13 +30,8 @@ artifacts/*
 !artifacts/.gitkeep
 resources/bin/
 lcov.info
-.playwright-cli/
 
 # Editors
 .vscode/
 .idea/
 tmp/
-
-# Frontend development dependencies (compiled dist stays tracked)
-web/settings/node_modules/
-web/settings/.svelte-kit/

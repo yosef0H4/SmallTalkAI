@@ -1,3 +1,4 @@
+use crate::capture::inference_supervisor::{WorkerConfig, WorkerSupervisor};
 use crate::capture::state::ServiceState;
 use crate::common::shell_protocol::{
     ClientMessage, ServerMessage, ShellCommand, ShellResponse, SHELL_PROTOCOL_VERSION,
@@ -13,7 +14,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 /// otherwise owns a disposable inference worker for the lifetime of this value.
 #[derive(Default)]
 pub struct Transcriber {
-    worker: Option<crate::capture::inference_supervisor::WorkerSupervisor>,
+    worker: Option<WorkerSupervisor>,
 }
 
 impl Transcriber {
@@ -66,9 +67,7 @@ impl Transcriber {
                         worker.replace_config(next)?;
                         worker
                     }
-                    slot @ None => slot.insert(
-                        crate::capture::inference_supervisor::WorkerSupervisor::new(next),
-                    ),
+                    slot @ None => slot.insert(WorkerSupervisor::new(next)),
                 };
                 worker.transcribe_wav(0, wav)
             });
@@ -80,9 +79,7 @@ impl Transcriber {
                 worker.replace_config(next)?;
                 worker
             }
-            slot @ None => slot.insert(
-                crate::capture::inference_supervisor::WorkerSupervisor::new(next),
-            ),
+            slot @ None => slot.insert(WorkerSupervisor::new(next)),
         };
         worker.transcribe_wav(0, wav)
     }
@@ -99,10 +96,7 @@ pub fn local_fallback_language(config: &AppConfig, requested: Option<&str>) -> R
         .context("detecting keyboard language; specify --language to select a local fallback model")
 }
 
-pub fn local_fallback_worker_config(
-    config: &AppConfig,
-    language: &str,
-) -> Result<crate::capture::inference_supervisor::WorkerConfig> {
+pub fn local_fallback_worker_config(config: &AppConfig, language: &str) -> Result<WorkerConfig> {
     anyhow::ensure!(
         crate::config::valid_language_id(language),
         "invalid language identifier"
@@ -113,9 +107,11 @@ pub fn local_fallback_worker_config(
         .with_context(|| {
             format!("no installed local STT model assigned for language {language}")
         })?;
-    let runtime = crate::modules::stt_runtime(config, language)
-        .filter(|path| crate::modules::runtime_ready(Some(path)))
-        .with_context(|| format!("local STT runtime is not ready for language {language}"))?;
+    let worker = WorkerConfig::for_model(config, language, model_path.clone())?;
+    anyhow::ensure!(
+        crate::modules::runtime_ready(Some(&worker.runtime_dir)),
+        "local STT runtime is not ready for language {language}"
+    );
     if language != "single" {
         if let Some(filename) = model_path.file_name().and_then(|name| name.to_str()) {
             if let Some(model) = crate::models::catalog_for_config(config)
@@ -131,40 +127,7 @@ pub fn local_fallback_worker_config(
             }
         }
     }
-    let current = std::env::current_exe().context("resolving inference executable")?;
-    let executable = current
-        .parent()
-        .context("executable has no parent directory")?
-        .join(format!("smalltalkai-infer{}", std::env::consts::EXE_SUFFIX));
-    Ok(crate::capture::inference_supervisor::WorkerConfig {
-        executable,
-        vulkan_adapter: crate::modules::dictation_vulkan_adapter(config, &runtime),
-        runtime_dir: runtime,
-        transcription_language: crate::models::transcription_language(
-            &config.speech,
-            language,
-            &model_path,
-        ),
-        model_path,
-        log_path: AppConfig::infer_log_path(),
-        log_level: config.diagnostics.log_level.clone(),
-        inference_device: if config.speech.selection_mode
-            == crate::config::ModelSelectionMode::FollowKeyboard
-        {
-            config
-                .speech
-                .language_devices
-                .get(language)
-                .copied()
-                .unwrap_or(config.speech.inference_device)
-        } else {
-            config.speech.inference_device
-        },
-        speech_language: language.to_owned(),
-        idle_timeout: Duration::from_secs(config.speech.idle_worker_timeout_secs),
-        shutdown_grace: Duration::from_millis(config.speech.worker_shutdown_grace_ms),
-        watchdog: config.speech.watchdog,
-    })
+    Ok(worker)
 }
 
 fn normalized_language(language: Option<&str>) -> Result<Option<String>> {

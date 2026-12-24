@@ -19,7 +19,7 @@ def main():
     assert os.geteuid() != 0, 'Run the installed smoke as an ordinary user'
     assert not os.access(root, os.W_OK), 'Package directory must be root-owned'
     names = ['smalltalkai-linux', 'smalltalkai-capture', 'smalltalkai-infer',
-             'smalltalkai-ctl', 'smalltalkai-settings', 'smalltalkai-settings-window', 'smalltalkai-paste',
+             'smalltalkai-ctl', 'smalltalkai-settings', 'smalltalkai-paste',
              'smalltalkai-reader', 'smalltalkai-readerctl', 'smalltalkai-tts', 'smalltalkai-ocr', 'smalltalkai-reader-hud']
     for name in names:
         executable = root / name
@@ -123,7 +123,7 @@ def main():
                 'Origin': origin, 'X-SmallTalkAI-Token': token})
             with urlopen(request, timeout=20) as response:
                 state = json.load(response)
-            assert state['config_path'] == str(home / 'config/smalltalkai/instances/installed/config.json')
+            assert state['config_path'] == str(home / 'config/smalltalkai/config.json')
             vulkan = str(bundled / 'parakeet-vulkan')
             assert state['config']['speech']['runtime_dir'] == vulkan
             assert state['resolved_runtime_dir'] == vulkan
@@ -153,7 +153,7 @@ def main():
                 assert b'not running' in error.read(), 'Missing actionable shortcut error'
             # Exercise the real Settings -> shell request/result transport with
             # a fake portal responder. No session bus, keyboard or host UI is used.
-            shell_data = home / 'data/smalltalkai/instances/installed'
+            shell_data = home / 'data/smalltalkai'
             (shell_data / 'linux-daemon.pid').write_text(str(os.getpid()))
             request_file = shell_data / 'linux-configure-shortcuts.request'
             result_file = shell_data / 'linux-configure-shortcuts.result'

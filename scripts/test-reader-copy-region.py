@@ -57,7 +57,7 @@ def isolated(args, private):
     model = catalog['paddle-ar-en']
     service.stage_asset(assets, 'paddle-ar-en', args.ocr_model.resolve(), model['required'], model['sha256'])
     stage_runtime(assets, args.ocr_runtime.resolve(), catalog)
-    instance = data / 'smalltalkai/instances/installed'
+    instance = data / 'smalltalkai'
     instance.mkdir(parents=True)
     (instance / 'assets').symlink_to(assets)
     config = {

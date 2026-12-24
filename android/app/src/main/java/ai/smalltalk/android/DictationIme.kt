@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.inputmethodservice.InputMethodService
+import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
@@ -14,6 +15,7 @@ import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
+import android.view.WindowInsetsController
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.ExtractedTextRequest
@@ -60,6 +62,7 @@ class DictationIme : InputMethodService(), InferClient.Listener {
     }
     private lateinit var prefs: Prefs
     private lateinit var strings: Strings
+    private var spoken = ""
     private lateinit var infer: InferClient
     private var ui: KeyboardUi? = null
     private val recorder = Recorder { level -> main.post { pushLevel(level) } }
@@ -104,6 +107,7 @@ class DictationIme : InputMethodService(), InferClient.Listener {
     override fun onCreate() {
         super.onCreate()
         prefs = Prefs(this)
+        spoken = prefs.uiLanguage
         strings = Strings(this)
         infer = InferClient.forKeyboard(this, this)
     }
@@ -112,10 +116,6 @@ class DictationIme : InputMethodService(), InferClient.Listener {
         val keyboard = KeyboardUi(this, Palette.of(this, prefs), prefs, strings)
         ui = keyboard
         wire(keyboard)
-        // The bar count depends on the measured width.
-        keyboard.wave.addOnLayoutChangeListener { view, left, _, right, _, oldLeft, _, oldRight, _ ->
-            if (right - left != oldRight - oldLeft) view.post { renderWave() }
-        }
         renderAll()
         return keyboard.root
     }
@@ -147,18 +147,26 @@ class DictationIme : InputMethodService(), InferClient.Listener {
 
     private fun updatePrivateKeys(k: KeyboardUi) {
         // Editing keys keep working in password fields; only dictation is off.
-        for (key in listOf(k.talk, k.shift, k.language)) {
-            key.isEnabled = !sensitiveField
-            key.alpha = if (sensitiveField) 0.45f else 1f
-        }
+        for (key in listOf(k.talk, k.shift, k.language)) key.isEnabled = !sensitiveField
+        k.language.setTextColor(if (sensitiveField) k.palette.off else k.palette.ink)
         k.again.isEnabled = !sensitiveField
     }
 
     override fun onStartInputView(info: EditorInfo, restarting: Boolean) {
         super.onStartInputView(info, restarting)
-        // Rebuild when the theme may have changed.
+        prefs.file.reload()
+        // Rebuild when the theme or the language may have changed.
         val palette = Palette.of(this, prefs)
-        if (ui?.palette != palette) setInputView(onCreateInputView())
+        val translate = spoken != prefs.uiLanguage
+        if (translate) {
+            spoken = prefs.uiLanguage
+            strings = Strings(this)
+        }
+        if (translate || ui?.palette != palette) setInputView(onCreateInputView())
+        // Android's own two buttons below the keys.
+        if (Build.VERSION.SDK_INT >= 30) WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS.let {
+            window?.window?.insetsController?.setSystemBarsAppearance(if (palette.dark) 0 else it, it)
+        }
         if (!restarting && !followedKeyboard) {
             followedKeyboard = true
             prefs.followKeyboard()
@@ -651,7 +659,7 @@ class DictationIme : InputMethodService(), InferClient.Listener {
             EditorInfo.IME_ACTION_DONE -> R.drawable.key_done
             EditorInfo.IME_ACTION_NEXT -> R.drawable.key_next
             else -> R.drawable.key_enter
-        }, strings.t(if (action == EditorInfo.IME_ACTION_SEND) "android.key.send" else "android.key.enter"), k.palette.titleInk)
+        }, strings.t(if (action == EditorInfo.IME_ACTION_SEND) "android.key.send" else "android.key.enter"), k.palette.onThumb)
     }
 
     private fun enter() {
@@ -707,7 +715,7 @@ class DictationIme : InputMethodService(), InferClient.Listener {
         if (!infer.loading) clearNotice()
         setMode(Mode.RECORDING)
         // A server gets the whole recording, and so does a model that is set to one shot.
-        val remote = allowsRemote && prefs.remoteFor(prefs.language) != null
+        val remote = allowsRemote && prefs.route(prefs.language).online != null
         main.removeCallbacks(slice)
         main.removeCallbacks(endRecording) // left over from a recording that was cancelled
         if (!prefs.oneShot && !remote) main.postDelayed(slice, 500)
@@ -936,13 +944,18 @@ class DictationIme : InputMethodService(), InferClient.Listener {
         k.shift.setToggled(shiftOn)
         k.setReturnAfter(returnAfter, prefs.autoReturn)
         k.setAgain(cancels = mode != Mode.IDLE, available = lastTyped.isNotEmpty() && !sensitiveField)
-        k.shift.showIcon(R.drawable.key_shift, strings.t("android.key.shift"), if (shiftOn) k.palette.accent else k.palette.ink)
+        k.shift.showIcon(R.drawable.key_shift, strings.t("android.key.shift"), when {
+            sensitiveField -> k.palette.off
+            shiftOn -> k.palette.onBlue
+            else -> k.palette.ink
+        })
         k.setTalking(
             mode == Mode.RECORDING,
             when (mode) {
                 Mode.RECORDING -> strings.t("android.key.finish")
                 else -> strings.t("android.key.talk")
             },
+            usable = !sensitiveField,
         )
         renderWave()
         renderStatus()
@@ -959,10 +972,10 @@ class DictationIme : InputMethodService(), InferClient.Listener {
             mode == Mode.CLEANING -> strings.t("overlay.cleaning")
             else -> strings.t("android.status.idle")
         }
-        k.status.text = (if (recording) "● " else "○ ") + text
+        val problem = notice != null && noticeLevel != Level.INFO
+        k.showStatus(text, recording, problem)
         // Problems need the whole line.
-        k.returnAfter.visibility = if (sensitiveField || (notice != null && noticeLevel != Level.INFO)) View.GONE else View.VISIBLE
-        k.status.setTextColor(if (notice != null && noticeLevel != Level.INFO) k.palette.danger else k.palette.screenInk)
+        k.returnAfter.visibility = if (sensitiveField || problem) View.GONE else View.VISIBLE
     }
 
     private fun pushLevel(level: Float) {
@@ -973,8 +986,6 @@ class DictationIme : InputMethodService(), InferClient.Listener {
     }
 
     private fun renderWave() {
-        val keyboard = ui ?: return
-        keyboard.wave.text = Native.waveform(if (mode == Mode.RECORDING) audioLevel else 0f, keyboard.waveBars)
-        keyboard.wave.alpha = if (mode == Mode.RECORDING) 1f else 0.45f
+        ui?.wave?.show(if (mode == Mode.RECORDING) audioLevel else 0f, live = mode != Mode.IDLE)
     }
 }

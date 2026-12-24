@@ -1,3 +1,5 @@
-<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
-    <path android:pathData="M3,7V3H7 M17,3H21V7 M21,17V21H17 M7,21H3V17 M7.5,10.5H9.5L12.5,8V16L9.5,13.5H7.5Z M16,10V14" android:strokeColor="#FFFFFFFF" android:strokeWidth="2" android:strokeLineCap="square" android:strokeLineJoin="round" />
+<!-- Drawn in android/tools/icons.py. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp" android:viewportWidth="16" android:viewportHeight="16">
+    <path android:fillColor="#ffffff" android:pathData="M11 1h4v1h-4zM1 1h4v1h-4zM1 2h1v3h-1zM14 2h1v3h-1zM7 5h1v1h-1zM6 6h2v1h-2zM10 6h1v1h-1zM11 7h1v3h-1zM3 7h5v3h-5zM6 10h2v1h-2zM10 10h1v1h-1zM7 11h1v1h-1zM1 11h1v3h-1zM14 11h1v3h-1zM11 14h4v1h-4zM1 14h4v1h-4z" />
 </vector>

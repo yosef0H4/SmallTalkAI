@@ -18,6 +18,7 @@ fn worker_config(model_name: &str, idle: Duration, grace: Duration) -> WorkerCon
     let root =
         std::env::temp_dir().join(format!("smalltalkai-worker-tests-{}", std::process::id()));
     WorkerConfig {
+        threads: None,
         executable: mock_binary(),
         runtime_dir: root.join("runtime"),
         model_path: root.join(model_name),
@@ -456,22 +457,12 @@ fn stuck_model_startup_is_reported_as_loading() {
 }
 
 #[test]
-fn automatic_device_retries_a_stuck_run_once_on_the_cpu() {
-    let mut worker = quick_watchdog_worker("hang.gguf", InferenceDevice::Auto);
-    let watchdog = worker.watchdog();
-    let error = worker.transcribe_pcm(1, &[1]).unwrap_err();
-    assert!(StuckError::parse(&error.to_string()).is_some());
-    assert!(watchdog.take_gpu_retry_notice(), "the retry was announced");
-    assert!(!watchdog.take_gpu_retry_notice(), "and only once");
-}
-
-#[test]
 fn a_chosen_device_is_never_overridden_after_a_hang() {
     let mut worker = quick_watchdog_worker("hang.gguf", InferenceDevice::Gpu);
-    let watchdog = worker.watchdog();
     assert!(worker.transcribe_pcm(1, &[1]).is_err());
-    assert!(
-        !watchdog.take_gpu_retry_notice(),
-        "a pinned GPU is not silently replaced"
+    assert_eq!(
+        worker.worker_pid(),
+        None,
+        "nothing else was started in its place"
     );
 }

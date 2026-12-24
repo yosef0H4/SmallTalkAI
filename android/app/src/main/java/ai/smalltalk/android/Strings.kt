@@ -5,9 +5,8 @@ import org.json.JSONObject
 import java.util.Locale
 
 /**
- * English and Arabic text. Notices come from the desktop locale files
- * (web/settings/src/lib/locales/desktop.*.json, copied in at build time);
- * android.*.json only adds keyboard-only text.
+ * English and Arabic text. Notices come from the desktop's locale files (assets/locales/desktop.*.json,
+ * copied in at build time); android.*.json only adds what a phone needs.
  */
 class Strings(context: Context) {
     val arabic = when (Prefs(context).uiLanguage) {
@@ -29,8 +28,6 @@ class Strings(context: Context) {
             if (arabic) load("$base.ar.json")
         }
     }
-
-    fun webLabels() = JSONObject(table.filterKeys { it.startsWith("android.setup.") })
 
     fun t(key: String, vararg args: Pair<String, Any>): String {
         var text = table[key] ?: key

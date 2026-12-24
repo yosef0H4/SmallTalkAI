@@ -2,6 +2,7 @@ use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
 #[cfg(target_os = "linux")]
 use reader_core::wait;
+use smalltalkai::common::service_command::Switch;
 use smalltalkai::common::shell_protocol::{
     DeliveryPhase, NoticeLevel, ServiceEvent, ShellCommand, ShellResponse,
 };
@@ -98,6 +99,16 @@ enum LinuxCommand {
     ConfigureShortcuts,
     CycleDelivery,
     ToggleCleanup,
+    /// Turn live subtitles on or off
+    Subtitles {
+        #[arg(value_enum, default_value = "toggle")]
+        state: Switch,
+    },
+    /// Keep the subtitles in place ("on"), or let them be moved ("off")
+    SubtitlesLock {
+        #[arg(value_enum, default_value = "toggle")]
+        state: Switch,
+    },
     PrintShortcutCommands,
     InstallUserService,
 }
@@ -190,6 +201,8 @@ fn main() -> Result<()> {
         LinuxCommand::ConfigureShortcuts => configure_shortcuts(),
         LinuxCommand::CycleDelivery => toggle_linux_delivery_mode(),
         LinuxCommand::ToggleCleanup => toggle_linux_cleanup(),
+        LinuxCommand::Subtitles { state } => subtitles(state),
+        LinuxCommand::SubtitlesLock { state } => lock_subtitles(state),
         LinuxCommand::PrintShortcutCommands => print_shortcut_commands(),
         LinuxCommand::InstallUserService => install_user_service(),
     }
@@ -556,21 +569,17 @@ fn hotkey_supervisor(requested: LinuxHotkeyBackend) {
         refresh_graphical_environment();
         let wayland = is_wayland_session();
         let has_x11 = std::env::var_os("DISPLAY").is_some();
-        let resolved = match requested {
-            LinuxHotkeyBackend::Auto if wayland => LinuxHotkeyBackend::Portal,
-            LinuxHotkeyBackend::Auto if has_x11 => LinuxHotkeyBackend::X11,
-            LinuxHotkeyBackend::Auto => {
-                let _ = write_hotkey_backend_state(
-                    requested,
-                    LinuxHotkeyBackend::Auto,
-                    "waiting_for_desktop",
-                    Some("Waiting for the graphical session environment"),
-                );
-                std::thread::sleep(Duration::from_secs(1));
-                continue;
-            }
-            other => other,
-        };
+        let resolved = requested;
+        if !wayland && !has_x11 {
+            let _ = write_hotkey_backend_state(
+                requested,
+                resolved,
+                "waiting_for_desktop",
+                Some("Waiting for the graphical session environment"),
+            );
+            std::thread::sleep(Duration::from_secs(1));
+            continue;
+        }
         eprintln!(
             "[{APP}] shortcut backend={} session={} desktop={}",
             hotkey_backend_label(resolved),
@@ -594,7 +603,6 @@ fn hotkey_supervisor(requested: LinuxHotkeyBackend) {
                 let _ = write_hotkey_backend_state(requested, resolved, "needs_setup", None);
                 return;
             }
-            LinuxHotkeyBackend::Auto => unreachable!(),
         };
         let error = match result {
             // The shortcuts changed. Listen for the new ones right away.
@@ -619,7 +627,6 @@ fn hotkey_supervisor(requested: LinuxHotkeyBackend) {
 #[cfg(target_os = "linux")]
 fn hotkey_backend_label(backend: LinuxHotkeyBackend) -> &'static str {
     match backend {
-        LinuxHotkeyBackend::Auto => "automatic",
         LinuxHotkeyBackend::Portal => "portal",
         LinuxHotkeyBackend::X11 => "X11",
         LinuxHotkeyBackend::Desktop => "desktop-managed",
@@ -789,7 +796,7 @@ impl ksni::Tray for LinuxTray {
 
         static GROUPS: std::sync::LazyLock<Vec<Vec<Item<'static>>>> =
             std::sync::LazyLock::new(|| {
-                serde_json::from_str(include_str!("../../web/settings/src/lib/tray-menu.json"))
+                serde_json::from_str(include_str!("../../assets/tray-menu.json"))
                     .expect("validated shared tray menu")
             });
 
@@ -843,6 +850,8 @@ fn activate_tray_action(action: &str) -> Result<()> {
         "abort" => cancel(false),
         "settings" => settings(false),
         "unload" => unload_all_models(),
+        "subtitles" => subtitles(Switch::Toggle),
+        "subtitles_lock" => lock_subtitles(Switch::Toggle),
         "exit" => shutdown(),
         _ => bail!("unknown Linux tray action: {action}"),
     }
@@ -1305,6 +1314,16 @@ fn status() -> Result<()> {
     }
 }
 
+/// The service says in its tooltip what went wrong.
+fn subtitles(state: Switch) -> Result<()> {
+    let on = state.wanted();
+    service_request(ShellCommand::Subtitles { on }, QUICK).map(drop)
+}
+fn lock_subtitles(state: Switch) -> Result<()> {
+    let locked = state.wanted();
+    service_request(ShellCommand::SubtitlesLock { locked }, QUICK).map(drop)
+}
+
 fn print_shortcut_commands() -> Result<()> {
     let exe = find_exe("smalltalkai-linux").unwrap_or_else(|_| std::env::current_exe().unwrap());
     println!("Toggle dictation: {} toggle", exe.display());
@@ -1318,6 +1337,8 @@ fn print_shortcut_commands() -> Result<()> {
     println!("Copy screen text: {} copy-region", exe.display());
     println!("Switch delivery:  {} cycle-delivery", exe.display());
     println!("Toggle AI cleanup: {} toggle-cleanup", exe.display());
+    println!("Subtitles:        {} subtitles", exe.display());
+    println!("Move subtitles:   {} subtitles-lock", exe.display());
     println!("Unload model:     {} unload-model", exe.display());
     println!("Start program:    systemctl --user start smalltalkai-linux.service");
     println!("Close program:    {} shutdown", exe.display());
@@ -1371,11 +1392,7 @@ fn show_shortcuts() -> Result<()> {
 
 fn configure_shortcuts() -> Result<()> {
     let config = AppConfig::load()?;
-    let wayland = std::env::var("XDG_SESSION_TYPE")
-        .is_ok_and(|value| value.eq_ignore_ascii_case("wayland"))
-        || std::env::var_os("WAYLAND_DISPLAY").is_some();
-    let uses_portal = config.general.linux_hotkey_backend == LinuxHotkeyBackend::Portal
-        || (config.general.linux_hotkey_backend == LinuxHotkeyBackend::Auto && wayland);
+    let uses_portal = config.general.linux_hotkey_backend == LinuxHotkeyBackend::Portal;
     if uses_portal {
         anyhow::ensure!(
             pid_file().exists(),
@@ -1628,13 +1645,9 @@ fn x11_shortcuts_loop() -> Result<()> {
         x11rb::connect(None).context("connecting to the X11 server")?;
     let root = connection.setup().roots[screen_index].root;
     enable_x11_detectable_autorepeat(&connection)?;
-    let mut settings = wait::FileWatch::new(&[
-        &AppConfig::config_path(),
-        &reader_core::config::config_path(),
-    ]);
+    let mut settings = wait::FileWatch::new(&[&AppConfig::config_path()]);
     let config = AppConfig::load()?;
-    let reader = smalltalkai::reader::load().unwrap_or_else(|_| smalltalkai::reader::defaults());
-    let shortcuts = smalltalkai::shortcuts::configured(&config, Some(&reader.shortcuts))
+    let shortcuts = smalltalkai::shortcuts::configured(&config, Some(&config.reading.shortcuts))
         .filter(|(_, chord)| !hotkey_is_none(chord))
         .map(|(id, chord)| parse_x11_shortcut(&connection, id, chord))
         .collect::<Result<Vec<_>>>()?;
@@ -1692,10 +1705,7 @@ fn x11_shortcuts_loop() -> Result<()> {
                 // A half-written file says nothing yet. The next write wakes this again.
                 && AppConfig::load().is_ok_and(|next| {
                     next.general != config.general
-                        || smalltalkai::reader::load()
-                            .unwrap_or_else(|_| smalltalkai::reader::defaults())
-                            .shortcuts
-                            != reader.shortcuts
+                        || next.reading.shortcuts != config.reading.shortcuts
                 })
             {
                 // Release the old keys before the next connection asks for its own.
@@ -1925,6 +1935,8 @@ fn handle_portal_activation(id: &str) -> Result<()> {
         "cancel" => cancel(false),
         "delivery" => toggle_linux_delivery_mode(),
         "cleanup" => toggle_linux_cleanup(),
+        "subtitles" => subtitles(Switch::Toggle),
+        "subtitles-lock" => lock_subtitles(Switch::Toggle),
         "shortcuts" => show_shortcuts(),
         "read-selection" => smalltalkai::reader::action("read_selection", "").map(|_| ()),
         "read-region" => smalltalkai::reader::action("read_region", "").map(|_| ()),
@@ -2048,19 +2060,17 @@ fn handle_portal_deactivation(id: &str) -> Result<()> {
 
 #[cfg(target_os = "linux")]
 fn toggle_linux_delivery_mode() -> Result<()> {
-    let config_guard = smalltalkai::config::lock_config()?;
-    let mut config = AppConfig::load()?;
-    let modes = &config.output.enabled_delivery_modes;
-    let current = modes
-        .iter()
-        .position(|mode| *mode == config.output.delivery_mode);
-    let next = current.map_or(0, |index| (index + 1) % modes.len());
-    let mode = modes[next];
-    config.output.delivery_mode = mode;
-    config.save()?;
-    drop(config_guard);
+    let (mode, language) = AppConfig::update(|config| {
+        let modes = &config.output.enabled_delivery_modes;
+        let current = modes
+            .iter()
+            .position(|mode| *mode == config.output.delivery_mode);
+        let mode = modes[current.map_or(0, |index| (index + 1) % modes.len())];
+        config.output.delivery_mode = mode;
+        Ok((mode, config.general.ui_language))
+    })?;
     let _ = service_request(ShellCommand::ReloadConfig, QUICK);
-    smalltalkai::localization::set_language(config.general.ui_language);
+    smalltalkai::localization::set_language(language);
     let mode_id = match mode {
         TextDeliveryMode::SmartPaste => "delivery.smart_paste",
         TextDeliveryMode::Type => "delivery.type",
@@ -2083,15 +2093,10 @@ fn toggle_linux_delivery_mode() -> Result<()> {
 
 #[cfg(target_os = "linux")]
 fn toggle_linux_cleanup() -> Result<()> {
-    let config_guard = smalltalkai::config::lock_config()?;
-    let mut config = AppConfig::load()?;
-    config.cleanup.enabled = !config.cleanup.enabled;
-    let enabled = config.cleanup.enabled;
-    if !enabled {
-        config.cleanup.screenshot.enabled = false;
-    }
-    config.save()?;
-    drop(config_guard);
+    let enabled = AppConfig::update(|config| {
+        config.cleanup.enabled = !config.cleanup.enabled;
+        Ok(config.cleanup.enabled)
+    })?;
     service_request(ShellCommand::ReloadConfig, QUICK)?;
     println!(
         "[{APP}] AI cleanup {}",

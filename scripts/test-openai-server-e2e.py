@@ -26,7 +26,7 @@ from openai import OpenAI, AuthenticationError, BadRequestError, APITimeoutError
 
 ROOT = Path(__file__).resolve().parents[1]
 BINS = Path(os.environ.get('SMALLTALKAI_TEST_BIN_DIR', str(ROOT / 'target/debug')))
-INSTALLED = Path.home() / '.local/share/smalltalkai/instances/installed'
+INSTALLED = Path.home() / '.local/share/smalltalkai'
 VOICE_RUNTIME = os.environ.get('SMALLTALKAI_TEST_VOICE_RUNTIME', 'sherpa-cuda')
 STT_RUNTIME = os.environ.get('SMALLTALKAI_TEST_STT_RUNTIME', 'parakeet-cuda')
 folder = Path(tempfile.mkdtemp(prefix='smalltalkai-openai-e2e-'))
@@ -196,7 +196,7 @@ def assert_default_logs_redact(*sentinels):
 
 def main():
     reader = json.loads((INSTALLED / 'reader/config.json').read_text())
-    app = json.loads((Path.home() / '.config/smalltalkai/instances/installed/config.json').read_text())
+    app = json.loads((Path.home() / '.config/smalltalkai/config.json').read_text())
     # Select known installed local engines, independent of desktop UI choices.
     reader['speech']['provider'] = {'kind': 'local_kokoro'}
     reader['speech']['selection'] = {'mode': 'single_model', 'single': {'device': 'cpu', 'runtime': VOICE_RUNTIME, 'model': 'kokoro'}, 'languages': {}}

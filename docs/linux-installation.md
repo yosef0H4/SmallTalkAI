@@ -75,9 +75,9 @@ systemctl --user is-active smalltalkai-linux.service   # inactive
 ## Settings and models
 
 Settings and state use the stable `installed` profile under
-`~/.config/smalltalkai/instances/installed/` and
-`~/.local/share/smalltalkai/instances/installed/`. Downloaded optional assets default to
-`~/.local/share/smalltalkai/instances/installed/assets/`. XDG directory overrides
+`~/.config/smalltalkai/` and
+`~/.local/share/smalltalkai/`. Downloaded optional assets default to
+`~/.local/share/smalltalkai/assets/`. XDG directory overrides
 are respected. The binaries are installed under `/usr/lib/smalltalkai/`.
 
 This rebrand starts with a fresh profile. Uninstall the previous app before

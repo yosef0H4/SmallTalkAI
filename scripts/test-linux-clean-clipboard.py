@@ -178,9 +178,7 @@ def test_retry(folder, output, initial, mode="paste_ctrl_v", payload="Retry EXAC
     config.write_text(json.dumps({"schema_version": 10, "general": {"ui_language": "en"}, "output": {
             "delivery_mode": mode, "paced_typing_enabled": False,
         "preserve_clipboard": False, "lowercase": True, "remove_punctuation": True, "trailing_space": True}}))
-    hashed = 0xcbf29ce484222325
-    for byte in str(runtime).encode(): hashed = ((hashed ^ byte) * 0x100000001b3) & ((1 << 64) - 1)
-    state_root = data / "smalltalkai" / "instances" / f"runtime-{hashed:016x}"
+    state_root = runtime / "home"
     state_dir = state_root / "state"
     state_dir.mkdir(parents=True)
     (state_root / "linux-token").write_text("isolated-retry-token")

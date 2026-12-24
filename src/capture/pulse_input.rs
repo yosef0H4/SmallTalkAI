@@ -123,11 +123,62 @@ pub fn record(
     start(
         Connection::open()?,
         source,
+        None,
         sample_rate,
         channels,
         input,
         failed,
     )
+}
+
+/// Records what the computer plays, or only what one app plays.
+pub fn record_playing(
+    app: Option<&str>,
+    sample_rate: u32,
+    channels: u16,
+    input: impl FnMut(&[f32]) -> bool + Send + 'static,
+    failed: impl FnOnce(String) + Send + 'static,
+) -> Result<RecordStream> {
+    let playing = match app {
+        Some(app) => Some(
+            playing_apps()?
+                .into_iter()
+                .find(|(_, name)| name.eq_ignore_ascii_case(app.trim()))
+                .with_context(|| format!("{app} is not playing anything"))?
+                .0,
+        ),
+        None => None,
+    };
+    start(
+        Connection::open()?,
+        "@DEFAULT_MONITOR@",
+        playing,
+        sample_rate,
+        channels,
+        input,
+        failed,
+    )
+}
+
+/// The number and program name of every sound being played.
+pub fn playing_apps() -> Result<Vec<(u32, String)>> {
+    let mut connection = Connection::open()?;
+    let inputs: protocol::SinkInputInfoList = connection.ask(2, &Command::GetSinkInputInfoList)?;
+    let name = |props: &Props| {
+        let name = props
+            .get(Prop::ApplicationProcessBinary)
+            .or_else(|| props.get(Prop::ApplicationName))?;
+        Some(
+            String::from_utf8_lossy(name)
+                .trim_end_matches('\0')
+                .to_owned(),
+        )
+    };
+    Ok(inputs
+        .iter()
+        .filter_map(|input| Some((input.index, name(&input.props)?)))
+        .filter(|(_, name)| !name.to_lowercase().starts_with("smalltalkai"))
+        .collect())
 }
 
 fn packet(milliseconds: u32, sample_rate: u32, channels: u16) -> BufferAttr {
@@ -142,6 +193,7 @@ fn packet(milliseconds: u32, sample_rate: u32, channels: u16) -> BufferAttr {
 fn start(
     mut connection: Connection,
     source: &str,
+    playing: Option<u32>,
     sample_rate: u32,
     channels: u16,
     mut input: impl FnMut(&[f32]) -> bool + Send + 'static,
@@ -166,6 +218,7 @@ fn start(
             },
             channel_map,
             source_name: Some(CString::new(source)?),
+            direct_on_input_index: playing,
             buffer_attr: packet(IDLE_PACKET_MS, sample_rate, channels),
             flags,
             ..Default::default()

@@ -5,7 +5,7 @@ Release:        74%{?dist}
 # These dependencies ship inside each bundled runtime.
 %global __requires_exclude ^lib(onnxruntime|sherpa-onnx-c-api|ggml|ggml-base|ggml-cpu|ggml-vulkan|openblas|blas|gfortran|quadmath)[.]so([.][0-9]+)?[(]
 Summary:        Local dictation, read aloud, and screen text for Linux desktops
-License:        GPL-2.0-only AND MIT AND OFL-1.1 AND CC-BY-SA-3.0
+License:        MIT AND OFL-1.1 AND CC-BY-SA-3.0
 URL:            https://github.com/yosef0H4/SmallTalkAI
 BuildArch:      x86_64
 Requires:       alsa-lib
@@ -22,7 +22,10 @@ Requires:       libsecret
 Requires:       xclip
 Requires:       wl-clipboard
 Requires:       slurp
-Requires:       webkit2gtk4.1
+Requires:       libxkbcommon
+Requires:       libwayland-client
+Requires:       fontconfig
+Requires:       freetype
 Requires:       vulkan-loader
 
 %description
@@ -51,7 +54,6 @@ cp -a %{_sourcedir}/stage/. %{buildroot}/
 %attr(0755,root,root) /usr/lib/smalltalkai/smalltalkai-infer
 %attr(0755,root,root) /usr/lib/smalltalkai/smalltalkai-ctl
 %attr(0755,root,root) /usr/lib/smalltalkai/smalltalkai-settings
-%attr(0755,root,root) /usr/lib/smalltalkai/smalltalkai-settings-window
 %attr(0755,root,root) /usr/lib/smalltalkai/smalltalkai-paste
 %attr(0755,root,root) /usr/lib/smalltalkai/smalltalkai-reader
 %attr(0755,root,root) /usr/lib/smalltalkai/smalltalkai-readerctl

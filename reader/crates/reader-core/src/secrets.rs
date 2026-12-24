@@ -2,6 +2,7 @@ use anyhow::{Context, Result};
 #[cfg(target_os = "linux")]
 use std::process::{Command, Stdio};
 
+#[cfg(not(target_os = "android"))]
 const SERVICE: &str = "smalltalkai-reader";
 pub fn speech_key() -> Result<Option<String>> {
     if let Ok(value) = std::env::var("SMALLTALKAI_SPEECH_API_KEY") {
@@ -269,15 +270,32 @@ fn delete(account: &str) -> Result<()> {
     Ok(())
 }
 
-#[cfg(not(any(windows, target_os = "linux")))]
+/// Keys are encrypted by the phone's keystore, which only the app itself can ask.
+#[cfg(target_os = "android")]
+fn get(account: &str) -> Result<Option<String>> {
+    let answer = crate::phone::call("key", &serde_json::json!({"account":account}))?;
+    Ok(answer["key"].as_str().map(str::to_owned))
+}
+#[cfg(target_os = "android")]
+fn set(account: &str, key: &str) -> Result<()> {
+    let request = serde_json::json!({"account":account,"key":key.trim()});
+    crate::phone::call("key", &request).map(drop)
+}
+#[cfg(target_os = "android")]
+fn delete(account: &str) -> Result<()> {
+    let request = serde_json::json!({"account":account,"key":""});
+    crate::phone::call("key", &request).map(drop)
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "android")))]
 fn get(_: &str) -> Result<Option<String>> {
     anyhow::bail!("secure provider credentials are unsupported on this platform")
 }
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(not(any(windows, target_os = "linux", target_os = "android")))]
 fn set(_: &str, _: &str) -> Result<()> {
     anyhow::bail!("secure provider credentials are unsupported on this platform")
 }
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(not(any(windows, target_os = "linux", target_os = "android")))]
 fn delete(_: &str) -> Result<()> {
     anyhow::bail!("secure provider credentials are unsupported on this platform")
 }

@@ -1,11 +1,13 @@
-use anyhow::{Context, Result};
+#[cfg(any(windows, target_os = "linux"))]
+use anyhow::Context;
+use anyhow::Result;
 #[cfg(target_os = "linux")]
 use std::process::{Command, Stdio};
 
+#[cfg(not(target_os = "android"))]
 const SERVICE: &str = "smalltalkai";
 const COMPATIBLE_KEY_ACCOUNT: &str = "cleanup-compatible-api-key";
 const STT_KEY_ACCOUNT: &str = "stt-api-key";
-const CHATGPT_ACCOUNT: &str = "cleanup-chatgpt-oauth";
 
 pub fn compatible_api_key() -> Result<Option<String>> {
     if let Ok(value) = std::env::var("SMALLTALKAI_AI_API_KEY") {
@@ -43,18 +45,6 @@ pub fn set_stt_api_key(value: &str) -> Result<()> {
 
 pub fn delete_stt_api_key() -> Result<()> {
     delete(STT_KEY_ACCOUNT)
-}
-
-pub(crate) fn chatgpt_tokens() -> Result<Option<String>> {
-    get(CHATGPT_ACCOUNT)
-}
-
-pub(crate) fn set_chatgpt_tokens(value: &str) -> Result<()> {
-    set(CHATGPT_ACCOUNT, value)
-}
-
-pub fn delete_chatgpt_tokens() -> Result<()> {
-    delete(CHATGPT_ACCOUNT)
 }
 
 #[cfg(windows)]
@@ -202,17 +192,34 @@ fn delete(account: &str) -> Result<()> {
     Ok(())
 }
 
-#[cfg(not(any(windows, target_os = "linux")))]
+/// Keys are encrypted by the phone's keystore, which only the app itself can ask.
+#[cfg(target_os = "android")]
+fn get(account: &str) -> Result<Option<String>> {
+    let answer = reader_core::phone::call("key", &serde_json::json!({"account":account}))?;
+    Ok(answer["key"].as_str().map(str::to_owned))
+}
+#[cfg(target_os = "android")]
+fn set(account: &str, key: &str) -> Result<()> {
+    let request = serde_json::json!({"account":account,"key":key.trim()});
+    reader_core::phone::call("key", &request).map(drop)
+}
+#[cfg(target_os = "android")]
+fn delete(account: &str) -> Result<()> {
+    let request = serde_json::json!({"account":account,"key":""});
+    reader_core::phone::call("key", &request).map(drop)
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "android")))]
 fn get(_account: &str) -> Result<Option<String>> {
     anyhow::bail!("secure AI credentials are not supported on this platform")
 }
 
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(not(any(windows, target_os = "linux", target_os = "android")))]
 fn set(_account: &str, _secret: &str) -> Result<()> {
     anyhow::bail!("secure AI credentials are not supported on this platform")
 }
 
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(not(any(windows, target_os = "linux", target_os = "android")))]
 fn delete(_account: &str) -> Result<()> {
     anyhow::bail!("secure AI credentials are not supported on this platform")
 }

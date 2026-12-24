@@ -39,16 +39,12 @@ impl Locale {
 }
 type Catalog = BTreeMap<String, String>;
 static EN: LazyLock<Catalog> = LazyLock::new(|| {
-    serde_json::from_str(include_str!(
-        "../web/settings/src/lib/locales/desktop.en.json"
-    ))
-    .expect("validated English catalog")
+    serde_json::from_str(include_str!("../assets/locales/desktop.en.json"))
+        .expect("validated English catalog")
 });
 static AR: LazyLock<Catalog> = LazyLock::new(|| {
-    serde_json::from_str(include_str!(
-        "../web/settings/src/lib/locales/desktop.ar.json"
-    ))
-    .expect("validated Arabic catalog")
+    serde_json::from_str(include_str!("../assets/locales/desktop.ar.json"))
+        .expect("validated Arabic catalog")
 });
 static CURRENT: AtomicU8 = AtomicU8::new(0);
 
@@ -202,31 +198,9 @@ mod tests {
         assert_eq!(EN.keys().collect::<Vec<_>>(), AR.keys().collect::<Vec<_>>());
         assert_eq!(
             translate(Locale::Ar, "notice.heard", &[("text", "abc {seconds}")]),
-            "المسموع: abc {seconds}"
+            "سمعت: abc {seconds}"
         );
         assert_eq!(translate(Locale::Ar, "unknown", &[]), "unknown");
-        assert_eq!(translate(Locale::En, "notice.cancelled", &[]), "Cancelled");
-    }
-    #[test]
-    fn additive_language_config() {
-        for value in [
-            serde_json::json!({"general":{}}),
-            serde_json::json!({"general":{"ui_language":"invalid"}}),
-        ] {
-            assert_eq!(
-                crate::config::AppConfig::normalize_json(&value)
-                    .general
-                    .ui_language,
-                UiLanguage::Auto
-            );
-        }
-        let config = crate::config::AppConfig::normalize_json(
-            &serde_json::json!({"schema_version":10,"general":{"ui_language":"ar"}}),
-        );
-        assert_eq!(config.general.ui_language, UiLanguage::Ar);
-        assert_eq!(
-            crate::config::AppConfig::normalize_json(&serde_json::to_value(&config).unwrap()),
-            config
-        );
+        assert_eq!(translate(Locale::En, "notice.cancelled", &[]), "Canceled");
     }
 }

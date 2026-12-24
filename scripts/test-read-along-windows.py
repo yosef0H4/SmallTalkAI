@@ -52,7 +52,7 @@ def reader_tooltip(executable):
     @callback
     def visit(hwnd, _):
         name = C.create_unicode_buffer(64)
-        if not user32.IsWindowVisible(hwnd) or not user32.GetClassNameW(hwnd, name, len(name)) or name.value != "tooltips_class32":
+        if not user32.IsWindowVisible(hwnd) or not user32.GetClassNameW(hwnd, name, len(name)) or name.value != "SmallTalkAITooltip":
             return True
         pid = W.DWORD()
         user32.GetWindowThreadProcessId(hwnd, C.byref(pid))

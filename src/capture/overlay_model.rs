@@ -46,9 +46,7 @@ pub enum NoticeLevel {
 #[derive(Debug, Clone)]
 pub(super) enum OverlayCommand {
     SetLocale(Locale),
-    #[cfg(target_os = "linux")]
     SetTheme(crate::config::UiTheme),
-    #[cfg(target_os = "linux")]
     SystemDark(bool),
     SetShortcuts(String, bool),
     StartRecording(RecordingIndicators),
@@ -63,16 +61,6 @@ pub(super) enum OverlayCommand {
     Hide,
 }
 
-impl OverlayCommand {
-    pub(super) fn resets_waveform(&self) -> bool {
-        match self {
-            Self::StartRecording(_) | Self::Hide => true,
-            Self::SetPrimary(primary) => *primary != OverlayPrimary::Recording,
-            _ => false,
-        }
-    }
-}
-
 struct Notice {
     level: NoticeLevel,
     text: String,
@@ -82,9 +70,7 @@ struct Notice {
 pub(super) struct OverlayContent {
     pub(super) primary: OverlayPrimary,
     pub(super) locale: Locale,
-    #[cfg(target_os = "linux")]
     theme: crate::config::UiTheme,
-    #[cfg(target_os = "linux")]
     system_dark: bool,
     shortcuts: String,
     shortcut_reminders: bool,
@@ -98,9 +84,7 @@ impl Default for OverlayContent {
         Self {
             primary: OverlayPrimary::Hidden,
             locale: Locale::En,
-            #[cfg(target_os = "linux")]
             theme: crate::config::UiTheme::default(),
-            #[cfg(target_os = "linux")]
             system_dark: false,
             shortcuts: String::new(),
             shortcut_reminders: true,
@@ -114,9 +98,7 @@ impl Default for OverlayContent {
 impl OverlayContent {
     pub(super) fn apply(&mut self, command: OverlayCommand, now: Instant) {
         match command {
-            #[cfg(target_os = "linux")]
             OverlayCommand::SetTheme(theme) => self.theme = theme,
-            #[cfg(target_os = "linux")]
             OverlayCommand::SystemDark(dark) => self.system_dark = dark,
             OverlayCommand::SetLocale(locale) => {
                 if self.locale != locale {
@@ -189,53 +171,165 @@ impl OverlayContent {
         expired
     }
 
-    #[cfg(target_os = "linux")]
+    /// When the current notice disappears by itself.
+    pub(super) fn notice_deadline(&self) -> Option<Instant> {
+        self.notice.as_ref().and_then(|notice| notice.expires_at)
+    }
+
+    #[cfg(windows)]
+    pub(super) fn follows_system_theme(&self) -> bool {
+        self.theme == crate::config::UiTheme::Auto
+    }
+
     pub(super) fn dark_theme(&self) -> bool {
         use crate::config::UiTheme;
         self.theme == UiTheme::Dark || (self.theme == UiTheme::Auto && self.system_dark)
     }
 
-    #[cfg(windows)]
-    pub(super) fn has_status(&self) -> bool {
-        self.primary != OverlayPrimary::Hidden || self.notice.is_some()
-    }
-
-    #[cfg(windows)]
-    pub(super) fn has_shortcuts(&self) -> bool {
-        !self.shortcuts.is_empty()
-    }
-
-    pub(super) fn text(&self, levels: &VisualizerLevels, show_shortcuts: bool) -> String {
-        let mut content = render_overlay_text_with_locale(
+    /// Everything the tooltip shows now, apart from the live bar heights.
+    pub(super) fn view(&self, show_shortcuts: bool) -> OverlayView {
+        let mut view = OverlayView::new(
             self.primary,
-            self.notice.as_ref().map(|notice| notice.text.as_str()),
-            levels,
+            self.notice
+                .as_ref()
+                .map(|notice| (notice.level, notice.text.as_str())),
             self.indicators,
             self.locale,
         );
+        view.dark = self.dark_theme();
         if let Some((number, text)) = &self.recording_transcript {
-            content.push('\n');
-            content.push_str(&translate(
+            view.transcript = translate(
                 self.locale,
                 "notice.recordingChunk",
                 &[("number", &number.to_string())],
-            ));
+            );
             if !text.is_empty() {
-                content.push_str(" · \u{2068}");
-                content.push_str(text);
-                content.push('\u{2069}');
+                view.transcript.push_str(" · \u{2068}");
+                view.transcript.push_str(text);
+                view.transcript.push('\u{2069}');
             }
         }
-        if show_shortcuts && content.is_empty() {
-            self.shortcuts.clone()
-        } else {
-            crate::shortcuts::append(
-                content,
-                &self.shortcuts,
-                self.shortcut_reminders || show_shortcuts,
-            )
+        if show_shortcuts || (self.shortcut_reminders && !view.is_empty()) {
+            view.add_shortcuts(&self.shortcuts);
+        }
+        view
+    }
+
+    #[cfg(test)]
+    pub(super) fn text(&self, levels: &VisualizerLevels, show_shortcuts: bool) -> String {
+        self.view(show_shortcuts).text(levels)
+    }
+}
+
+/// One tooltip's content. A recording always carries its voice bars; the
+/// notice, transcript and shortcuts sit below them and never replace them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OverlayView {
+    pub recording: bool,
+    /// AI and screen privacy indicators beside the bars.
+    pub indicators: String,
+    /// Localized phase text when not recording.
+    pub status: String,
+    pub notice: Option<(NoticeLevel, String)>,
+    pub transcript: String,
+    pub shortcuts: String,
+    pub locale: Locale,
+    pub dark: bool,
+}
+
+impl OverlayView {
+    pub fn new(
+        primary: OverlayPrimary,
+        notice: Option<(NoticeLevel, &str)>,
+        indicators: RecordingIndicators,
+        locale: Locale,
+    ) -> Self {
+        let recording = primary == OverlayPrimary::Recording;
+        Self {
+            recording,
+            indicators: if recording {
+                indicator_text(indicators, locale)
+            } else {
+                String::new()
+            },
+            status: status_key(primary)
+                .map(|key| compact_notice(&translate(locale, key, &[]), locale))
+                .unwrap_or_default(),
+            notice: notice
+                .map(|(level, text)| (level, compact_notice(text, locale)))
+                .filter(|(_, text)| !text.is_empty()),
+            transcript: String::new(),
+            shortcuts: String::new(),
+            locale,
+            dark: false,
         }
     }
+
+    /// An explicit shortcut list in a notice is not repeated below it.
+    pub fn add_shortcuts(&mut self, shortcuts: &str) {
+        if !self
+            .notice
+            .as_ref()
+            .is_some_and(|(_, text)| text.contains(shortcuts))
+        {
+            self.shortcuts = shortcuts.to_owned();
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        !self.recording
+            && self.status.is_empty()
+            && self.notice.is_none()
+            && self.transcript.is_empty()
+            && self.shortcuts.is_empty()
+    }
+
+    /// The same content as plain text, with block glyphs for the bars.
+    pub fn text(&self, levels: &VisualizerLevels) -> String {
+        let mut header = self.status.clone();
+        if self.recording {
+            header = format!("🎙{} {}", self.indicators, ascii_visualizer(levels));
+            if self.locale == Locale::Ar {
+                header = format!("\u{2066}{header}\u{2069}");
+            }
+        }
+        let notice = self.notice.as_ref().map_or("", |(_, text)| text);
+        let content = [header.as_str(), notice, &self.transcript]
+            .into_iter()
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n");
+        if content.is_empty() {
+            self.shortcuts.clone()
+        } else {
+            crate::shortcuts::append(content, &self.shortcuts, true)
+        }
+    }
+}
+
+fn indicator_text(indicators: RecordingIndicators, locale: Locale) -> String {
+    let mut line = String::new();
+    if indicators.ai_cleanup {
+        line.push_str(" AI");
+        if indicators.screen_context {
+            line.push(' ');
+            line.push_str(&translate(locale, "overlay.screenContext", &[]));
+        }
+    }
+    line
+}
+
+fn status_key(primary: OverlayPrimary) -> Option<&'static str> {
+    Some(match primary {
+        OverlayPrimary::Hidden | OverlayPrimary::Recording => return None,
+        OverlayPrimary::Transcribing => "overlay.transcribing",
+        OverlayPrimary::Typing => "overlay.typing",
+        OverlayPrimary::Cleaning => "overlay.cleaning",
+        OverlayPrimary::PreparingClipboard => "overlay.preparingClipboard",
+        OverlayPrimary::Pasting => "overlay.pasting",
+        OverlayPrimary::WaitingForPaste => "overlay.waitingForPaste",
+        OverlayPrimary::WaitingForKeys => "overlay.waitingForKeys",
+    })
 }
 
 pub type VisualizerLevels = [f32; BAR_COUNT];
@@ -297,85 +391,17 @@ pub fn render_overlay_text_with_locale(
     indicators: RecordingIndicators,
     locale: crate::localization::Locale,
 ) -> String {
-    let recording = primary == OverlayPrimary::Recording;
-    let primary = match primary {
-        OverlayPrimary::Hidden => None,
-        OverlayPrimary::Recording => {
-            let mut line = String::from("🎙");
-            if indicators.ai_cleanup {
-                line.push_str(" AI");
-                if indicators.screen_context {
-                    line.push(' ');
-                    line.push_str(&crate::localization::translate(
-                        locale,
-                        "overlay.screenContext",
-                        &[],
-                    ));
-                }
-            }
-            line.push(' ');
-            line.push_str(&ascii_visualizer(visualizer));
-            Some(if locale == crate::localization::Locale::Ar {
-                format!("\u{2066}{line}\u{2069}")
-            } else {
-                line
-            })
-        }
-        OverlayPrimary::Transcribing => Some(crate::localization::translate(
-            locale,
-            "overlay.transcribing",
-            &[],
-        )),
-        OverlayPrimary::Cleaning => Some(crate::localization::translate(
-            locale,
-            "overlay.cleaning",
-            &[],
-        )),
-        OverlayPrimary::PreparingClipboard => Some(crate::localization::translate(
-            locale,
-            "overlay.preparingClipboard",
-            &[],
-        )),
-        OverlayPrimary::Pasting => Some(crate::localization::translate(
-            locale,
-            "overlay.pasting",
-            &[],
-        )),
-        OverlayPrimary::WaitingForPaste => Some(crate::localization::translate(
-            locale,
-            "overlay.waitingForPaste",
-            &[],
-        )),
-        OverlayPrimary::WaitingForKeys => Some(crate::localization::translate(
-            locale,
-            "overlay.waitingForKeys",
-            &[],
-        )),
-        OverlayPrimary::Typing => Some(crate::localization::translate(
-            locale,
-            "overlay.typing",
-            &[],
-        )),
-    };
-    let primary = primary.map(|text| {
-        // Keep the microphone marker on the live waveform.
-        if recording {
-            text
-        } else {
-            compact_notice(&text, locale)
-        }
-    });
-    let notice = notice_text.map(|text| compact_notice(text, locale));
-    match (primary, notice.filter(|text| !text.is_empty())) {
-        (Some(primary), Some(notice)) => format!("{primary}\n{notice}"),
-        (Some(primary), None) => primary,
-        (None, Some(notice)) => notice,
-        (None, None) => String::new(),
-    }
+    OverlayView::new(
+        primary,
+        notice_text.map(|text| (NoticeLevel::Info, text)),
+        indicators,
+        locale,
+    )
+    .text(visualizer)
 }
 
-fn is_shortcut_row(text: &str) -> bool {
-    text.contains(" \u{2066}[") && text.ends_with("]\u{2069}")
+pub(super) fn is_shortcut_row(text: &str) -> bool {
+    text.contains(" \u{2066}[") && text.trim_end_matches('\u{2069}').ends_with(']')
 }
 
 /// Use the same text for status and reading progress in both presenters.
@@ -414,30 +440,32 @@ fn compact_notice(text: &str, locale: Locale) -> String {
     result.trim_end().to_owned()
 }
 
-// Common Controls needs explicit LTR embeddings and spaces for shortcut rows.
-// Keep Pango's Unicode isolates and tabs in the shared text.
+/// GDI text shaping predates Unicode isolates. Embeddings give a passage the
+/// same direction and keep neighbouring counts and punctuation in place.
 #[cfg(any(windows, test))]
-pub(super) fn windows_tooltip_text(text: &str, locale: Locale) -> String {
+pub(super) fn windows_tooltip_text(text: &str) -> String {
     let mut result = String::with_capacity(text.len());
-    for line in text.lines() {
-        let rtl_shortcuts = locale == Locale::Ar && is_shortcut_row(line);
-        if rtl_shortcuts {
-            result.push('\u{202a}');
-        }
-        for ch in line.chars() {
-            match ch {
-                '\u{2066}'..='\u{2069}' | '\u{fe0f}' => (),
-                '\t' => result.push_str("   "),
-                _ => result.push(ch),
-            }
-        }
-        if rtl_shortcuts {
-            result.push('\u{202c}');
-        }
-        result.push('\n');
+    for (index, ch) in text.char_indices() {
+        result.push(match ch {
+            '\u{2066}' => '\u{202a}',
+            '\u{2067}' => '\u{202b}',
+            '\u{2068}' if starts_right_to_left(&text[index..]) => '\u{202b}',
+            '\u{2068}' => '\u{202a}',
+            '\u{2069}' => '\u{202c}',
+            '\u{fe0f}' => continue,
+            _ => ch,
+        });
     }
-    result.trim_end().to_owned()
+    result
 }
+
+#[cfg(any(windows, test))]
+fn starts_right_to_left(text: &str) -> bool {
+    text.chars()
+        .find(|ch| ch.is_alphabetic())
+        .is_some_and(|ch| matches!(ch, '\u{590}'..='\u{8ff}' | '\u{fb1d}'..='\u{fefc}'))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -460,26 +488,25 @@ mod tests {
         );
         let visible = content.text(&levels, false);
         assert!(visible.starts_with("🎙"));
-        assert!(visible.ends_with("\nChunk 1 · \u{2068}first مرحبا\u{2069}"));
+        assert!(visible.ends_with("\nPart 1 · \u{2068}first مرحبا\u{2069}"));
         let next = format!("{}last words", "earlier words ".repeat(20));
         content.apply(
             OverlayCommand::RecordingTranscript(2, crate::infer::chunks::recording_excerpt(&next)),
             now,
         );
         let visible = content.text(&levels, false);
-        assert!(visible.contains("\nChunk 2 · \u{2068}…"));
+        assert!(visible.contains("\nPart 2 · \u{2068}…"));
         assert!(visible.ends_with("last words\u{2069}"));
-        assert!(!visible.contains("Chunk 1"));
+        assert!(!visible.contains("Part 1"));
         content.apply(
             OverlayCommand::SetPrimary(OverlayPrimary::Transcribing),
             now,
         );
-        assert!(!content.text(&levels, false).contains("Chunk 2"));
+        assert!(!content.text(&levels, false).contains("Part 2"));
         content.apply(OverlayCommand::StartRecording(Default::default()), now);
-        assert!(!content.text(&levels, false).contains("Chunk 2"));
+        assert!(!content.text(&levels, false).contains("Part 2"));
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
     fn explicit_themes_win_over_system_preference() {
         use crate::config::UiTheme;
@@ -539,7 +566,7 @@ mod tests {
                 );
                 let expected = crate::localization::translate(locale, key, &[]);
                 assert_eq!(text, expected.trim_start_matches("🎙 "));
-                assert_eq!(windows_tooltip_text(&text, locale), text);
+                assert_eq!(windows_tooltip_text(&text), text);
             }
         }
     }
@@ -562,15 +589,18 @@ mod tests {
             "Paused · \u{2068}A passage.\u{2069} · 2/6\nNext page · ready"
         );
         assert_eq!(
-            windows_tooltip_text(&text, Locale::En),
-            "Paused · A passage. · 2/6\nNext page · ready"
+            windows_tooltip_text(&text),
+            "Paused · \u{202a}A passage.\u{202c} · 2/6\nNext page · ready"
         );
         let arabic = compact_notice(
             "🔊 \u{2068}نص \u{2066}SmallTalkAI\u{2069}\u{2069}",
             Locale::Ar,
         );
         assert_eq!(arabic, "\u{2068}نص \u{2066}SmallTalkAI\u{2069}\u{2069}");
-        assert_eq!(windows_tooltip_text(&arabic, Locale::Ar), "نص SmallTalkAI");
+        assert_eq!(
+            windows_tooltip_text(&arabic),
+            "\u{202b}نص \u{202a}SmallTalkAI\u{202c}\u{202c}"
+        );
     }
 
     #[test]
@@ -600,24 +630,44 @@ mod tests {
     }
 
     #[test]
-    fn native_tooltip_keeps_emoji_shortcuts_in_compact_rows() {
-        let bindings = [
-            ("record".to_owned(), "CapsLock+S".to_owned()),
-            ("cancel".to_owned(), "CapsLock+A".to_owned()),
-            ("copy-region".to_owned(), "CapsLock+Z".to_owned()),
-        ]
-        .into();
+    fn recording_keeps_its_bars_beside_every_notice_level_and_transcript() {
+        let now = Instant::now();
+        let levels = empty_visualizer_levels();
+        let bars = ascii_visualizer(&levels);
         for locale in [Locale::En, Locale::Ar] {
-            let shortcuts = crate::shortcuts::summary(&bindings, locale);
-            let text = windows_tooltip_text(&shortcuts, locale);
-            let rows: Vec<_> = text
-                .lines()
-                .map(|line| line.trim_matches(['\u{202a}', '\u{202c}']))
-                .collect();
-            assert_eq!(
-                rows,
-                ["🔴 [CapsLock][S]   ❌ [CapsLock][A]", "📋 [CapsLock][Z]"]
-            );
+            for level in [NoticeLevel::Info, NoticeLevel::Warning, NoticeLevel::Error] {
+                let mut content = OverlayContent {
+                    locale,
+                    ..Default::default()
+                };
+                content.apply(OverlayCommand::StartRecording(Default::default()), now);
+                let view = content.view(false);
+                assert!(view.recording && view.notice.is_none() && view.status.is_empty());
+                for command in [
+                    OverlayCommand::Notify {
+                        level,
+                        text: "⚠️ Microphone changed".into(),
+                        duration: None,
+                    },
+                    OverlayCommand::RecordingTranscript(2, "words".into()),
+                    OverlayCommand::SetShortcuts("🔴 \u{2066}[F9]\u{2069}".into(), true),
+                    // A finished older dictation restores the running recording.
+                    OverlayCommand::SetPrimary(OverlayPrimary::Recording),
+                ] {
+                    content.apply(command, now);
+                    let view = content.view(false);
+                    assert!(view.recording);
+                    assert_eq!(
+                        view.notice,
+                        Some((level, "Microphone changed".to_owned())),
+                        "the status must stay next to the bars"
+                    );
+                    let text = content.text(&levels, false);
+                    assert!(text.contains(&bars) && text.contains("Microphone changed"));
+                }
+                assert!(content.view(false).transcript.contains("words"));
+                assert!(!content.view(false).shortcuts.is_empty());
+            }
         }
     }
 
@@ -645,7 +695,7 @@ mod tests {
             &empty_visualizer_levels(),
             RecordingIndicators::default(),
         );
-        assert!(text.contains("Transcribing"));
+        assert!(text.contains("Writing"));
         assert!(text.contains("Loading speech model..."));
     }
 

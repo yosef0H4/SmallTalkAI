@@ -186,7 +186,7 @@ def install_payload(iscc, version):
         ).strip()
         shortcut = Path(startup_dir) / f"{startup_name}.lnk"
         assert startup_dir and not shortcut.exists(), shortcut
-        env = dict(os.environ, SMALLTALKAI_CONFIG=str(config))
+        env = dict(os.environ, SMALLTALKAI_CONFIG=str(config), SMALLTALKAI_HOME=str(config.parent / "home"))
         try:
             subprocess.run(
                 [str(OUT / "setup-isolated.exe"), "/VERYSILENT", "/SP-", "/SUPPRESSMSGBOXES",
@@ -226,12 +226,11 @@ def verify_installed_payload(target):
     assert not any(path.name.startswith(("cudart", "cublas", "cudnn", "curand"))
                    for path in target.rglob("*.dll"))
     assert (target / "runtime/action-replay.ahk").is_file()
-    assert (target / "runtime/smalltalkai-settings-window.exe").is_file()
     assert (target / "licenses/settings-sans-license.txt").is_file()
     assert (target / "runtime/smalltalkai.ahk").is_file()
     verify_launcher(target)
     executable = target / "runtime/smalltalkai-ctl.exe"
-    env = dict(os.environ, SMALLTALKAI_CONFIG=str(target / "unused-test-config.json"))
+    env = dict(os.environ, SMALLTALKAI_HOME=str(target / "unused-home"))
     for scope in ["app", "reader"]:
         result = json.loads(subprocess.check_output([str(executable), "config", "--scope", scope, "defaults"], env=env, timeout=15))
         result = result.get("config", result)

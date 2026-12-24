@@ -131,13 +131,22 @@ impl CrispAsr {
         Ok(())
     }
 
-    pub fn load(runtime: &Path, model: &Path, use_gpu: bool, language: &str) -> Result<Self> {
+    pub fn load(
+        runtime: &Path,
+        model: &Path,
+        use_gpu: bool,
+        language: &str,
+        threads: Option<usize>,
+    ) -> Result<Self> {
         let path = library_path(runtime);
+        let engine = crate::models::crispasr_backend(model)
+            .map(CString::new)
+            .transpose()?;
         let model = CString::new(model.to_string_lossy().as_bytes())?;
         let language = CString::new(language)?;
         let backend = if use_gpu { gpu_backend(runtime)? } else { None };
         let most = if cfg!(target_os = "android") { 4 } else { 8 };
-        let threads = super::processor::fast_cores().min(most);
+        let threads = threads.unwrap_or(super::processor::fast_cores().min(most));
         let params = OpenParams {
             abi_version: 1,
             threads: threads as c_int,
@@ -213,8 +222,14 @@ impl CrispAsr {
                 // with the same text. On the CPU the text can change, so it stays off there.
                 set_native_env("CRISPASR_COHERE_V2_GRAPH_CACHE", "1")?;
             }
-            let session = NonNull::new(open(model.as_ptr(), std::ptr::null(), &params))
-                .context("CrispASR could not open the model")?;
+            let session = NonNull::new(open(
+                model.as_ptr(),
+                engine
+                    .as_ref()
+                    .map_or(std::ptr::null(), |name| name.as_ptr()),
+                &params,
+            ))
+            .context("CrispASR could not open the model")?;
             // Only the text is used, and some models work out word times separately.
             if let Ok(word_times) = library.get::<unsafe extern "C" fn(Handle, c_int) -> c_int>(
                 b"crispasr_session_set_word_timestamps",

@@ -12,6 +12,7 @@ import android.os.Messenger
 import android.os.Process
 import android.os.SystemClock
 import java.io.File
+import org.json.JSONObject
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.atomic.AtomicInteger
@@ -37,12 +38,6 @@ open class InferService : Service() {
             file.writeBytes(bytes.array())
         }
 
-        fun readPcm(file: File): ShortArray {
-            val bytes = file.readBytes()
-            val pcm = ShortArray(bytes.size / 2)
-            ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(pcm)
-            return pcm
-        }
     }
 
     private lateinit var worker: Handler
@@ -109,7 +104,7 @@ open class InferService : Service() {
                 val started = SystemClock.elapsedRealtime()
                 Log.add(this, "Loading ${File(model).name} on ${if (gpu) "GPU" else "CPU"} (${File(model).length() shr 20} MB)")
                 val error = Native.load(applicationInfo.nativeLibraryDir, model, data.getString("language") ?: "en", gpu,
-                    Catalog.variant(File(model).name)?.engine == "parakeet")
+                    data.getBoolean("parakeet"), 0)
                 Log.add(this, if (error == null) "Loaded in ${SystemClock.elapsedRealtime() - started} ms" else "Load failed: $error")
                 if (error == null) {
                     loadedKey = key
@@ -133,14 +128,13 @@ open class InferService : Service() {
                     if (what == MSG_REMOTE) "remote" else loadedKey.orEmpty().substringAfterLast('/').replace("|true", " on GPU").replace("|false", " on CPU"))
                 val text = when {
                     what == MSG_REMOTE -> runCatching {
-                        RemoteSpeech(data.getString("url").orEmpty(), data.getString("model").orEmpty(),
-                            data.getString("token").orEmpty(), data.getString("prompt").orEmpty()).transcribe(readPcm(file), language)
-                    }.getOrElse { "\u0001remote_failed" }
-                    else -> {
-                        val model = loadedKey?.substringBeforeLast('|')?.let(::File)?.name
-                        val supported = model?.let(Catalog::variant)?.languages.orEmpty()
-                        Native.transcribe(file.path, language.takeIf { it in supported } ?: "auto", data.getBoolean("oneShot"), data.getLong("start"))
+                        Native.ask("transcribe-online", JSONObject().put("connection", JSONObject(data.getString("connection").orEmpty()))
+                            .put("key", data.getString("key")).put("pcm", file.path).put("language", language)).getJSONObject("ok").getString("text")
+                    }.getOrElse {
+                        Log.add(this, "The online service failed: ${it.message}")
+                        "\u0001remote_failed"
                     }
+                    else -> Native.transcribe(file.path, language, data.getBoolean("oneShot"), data.getLong("start"))
                 }
                 if (!data.getBoolean("keep")) file.delete()
                 val took = SystemClock.elapsedRealtime() - started

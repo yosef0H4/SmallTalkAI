@@ -178,59 +178,10 @@ impl RequestLifetime {
     }
 }
 
-/// Finite exponential retry policy. `max_attempts` includes the first attempt.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RetryPolicy {
-    max_attempts: u32,
-    initial_backoff: Duration,
-    max_backoff: Duration,
-}
-
-impl RetryPolicy {
-    pub const fn new(max_attempts: u32, initial_backoff: Duration, max_backoff: Duration) -> Self {
-        Self {
-            max_attempts,
-            initial_backoff,
-            max_backoff,
-        }
-    }
-
-    /// One retry maximum, after 100 ms, for a total of two attempts.
-    pub const fn default_network() -> Self {
-        Self::new(2, Duration::from_millis(100), Duration::from_millis(500))
-    }
-
-    /// Returns a retry delay only for transport failures and only while both
-    /// the attempt budget and current request phase deadline permit retry.
-    /// `failed_attempt` is one-based and includes the attempt that just failed.
-    pub fn delay_before_retry(
-        self,
-        failed_attempt: u32,
-        lifetime: &RequestLifetime,
-    ) -> Option<Duration> {
-        if self.max_attempts == 0
-            || failed_attempt == 0
-            || failed_attempt >= self.max_attempts
-            || lifetime.check().is_err()
-        {
-            return None;
-        }
-
-        let shift = failed_attempt.saturating_sub(1).min(31);
-        let factor = 1u32 << shift;
-        let proposed = self
-            .initial_backoff
-            .checked_mul(factor)
-            .unwrap_or(self.max_backoff)
-            .min(self.max_backoff);
-        (lifetime.remaining()? > proposed).then_some(proposed)
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{LifetimeFailure, RequestLifetime, RetryPolicy};
-    use reader_core::request_budget::{BudgetExpiry, RequestBudgets, RequestStage};
+    use super::{LifetimeFailure, RequestLifetime};
+    use reader_core::request_budget::{RequestBudgets, RequestStage};
     use std::time::Duration;
 
     #[test]
@@ -263,47 +214,6 @@ mod tests {
         );
         assert!(!b.is_cancelled());
         assert!(b.check().is_ok());
-    }
-
-    #[test]
-    fn retry_budget_is_finite_and_phase_deadline_bounded() {
-        let budgets = RequestBudgets {
-            warm_inference: Duration::from_secs(1),
-            ..RequestBudgets::default()
-        };
-        let lifetime = RequestLifetime::new("request-a", false, budgets);
-        lifetime.set_stage(RequestStage::Inference);
-        let policy = RetryPolicy::new(3, Duration::from_millis(10), Duration::from_millis(30));
-
-        assert_eq!(
-            policy.delay_before_retry(1, &lifetime),
-            Some(Duration::from_millis(10))
-        );
-        assert_eq!(
-            policy.delay_before_retry(2, &lifetime),
-            Some(Duration::from_millis(20))
-        );
-        assert_eq!(policy.delay_before_retry(3, &lifetime), None);
-    }
-
-    #[test]
-    fn retries_stop_after_cancel_or_stage_expiry() {
-        let policy = RetryPolicy::default_network();
-        let cancelled = RequestLifetime::new("cancelled", false, RequestBudgets::default());
-        cancelled.cancel();
-        assert_eq!(policy.delay_before_retry(1, &cancelled), None);
-
-        let budgets = RequestBudgets {
-            warm_inference: Duration::ZERO,
-            ..RequestBudgets::default()
-        };
-        let expired = RequestLifetime::new("expired", false, budgets);
-        expired.set_stage(RequestStage::Inference);
-        assert_eq!(
-            expired.check().unwrap_err().failure,
-            LifetimeFailure::Deadline(BudgetExpiry::Inference)
-        );
-        assert_eq!(policy.delay_before_retry(1, &expired), None);
     }
 
     #[test]

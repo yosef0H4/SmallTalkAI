@@ -2,13 +2,15 @@
 
 Usage: python android/build-apk.py
 Fetches the CrispASR Android runtime (same release as the desktop catalog),
-builds the Rust bridge with cargo-ndk, copies the shared desktop locale files
-and font, then runs Gradle. Output: artifacts/android/smalltalkai-android.apk
+builds the shared Rust code with cargo-ndk, copies the desktop's strings,
+then runs Gradle. Output: artifacts/android/smalltalkai-android.apk
 """
 
 import argparse
 import hashlib
+import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -75,7 +77,8 @@ def package_dawn(runtime: Path, strip: Path, jni: Path, cache: Path) -> None:
 
 
 def package_workers(abi: str, env: dict, strip: Path, jni: Path, cache: Path) -> None:
-    """The desktop speech and OCR workers with their runtime. Android installs only lib*.so, so they carry that name."""
+    """The shared library, and the desktop's speech and OCR workers with their runtime.
+    Android installs only lib*.so, so the workers carry that name."""
     archive = cache / SHERPA.rsplit("/", 1)[1]
     if not archive.exists():
         print("downloading", SHERPA)
@@ -95,12 +98,68 @@ def package_workers(abi: str, env: dict, strip: Path, jni: Path, cache: Path) ->
     triple = {"arm64-v8a": "aarch64-linux-android", "x86_64": "x86_64-linux-android"}[abi]
     target = cache / "workers"
     # One self-contained program each: the C++ runtime is linked in.
-    env = dict(env, CARGO_TARGET_DIR=str(target), CXXSTDLIB="c++_static",
+    env = dict(env, CARGO_TARGET_DIR=str(target),
                CARGO_PROFILE_RELEASE_LTO="fat", CARGO_PROFILE_RELEASE_CODEGEN_UNITS="1", CARGO_PROFILE_RELEASE_PANIC="abort")
-    env[f"CARGO_TARGET_{triple.upper().replace('-', '_')}_RUSTFLAGS"] = "-C link-arg=-lc++abi"
-    run("cargo", "ndk", "-t", abi, "-P", "29", "build", "--release", "-p", "smalltalkai-tts", "-p", "smalltalkai-ocr", cwd=ROOT, env=env)
+    for name in {triple, "aarch64-linux-android"}:
+        name = name.replace("-", "_")
+        env[f"CXXSTDLIB_{name}"] = "c++_static"
+        env[f"CARGO_TARGET_{name.upper()}_RUSTFLAGS"] = "-C link-arg=-lc++abi"
+    run("cargo", "ndk", "-t", abi, "-P", "29", "build", "--release", "--locked", "-p", "smalltalkai-tts", "-p", "smalltalkai-ocr", cwd=ROOT, env=env)
     for name in ("smalltalkai-tts", "smalltalkai-ocr"):
         run(strip, "--strip-all", "-o", jni / f"lib{name}.so", target / triple / "release" / name)
+    triple = "aarch64-linux-android"
+    # The engines are C++ libraries of their own, so this one can be built small: a third less to download.
+    target = cache / "small"
+    env.update(CARGO_TARGET_DIR=str(target), CARGO_PROFILE_RELEASE_OPT_LEVEL="s")
+    run("cargo", "ndk", "-t", "arm64-v8a", "-P", "29", "build", "--release", "--locked", "-p", "smalltalkai-android", cwd=ROOT, env=env)
+    run(strip, "--strip-unneeded", "-o", jni / "libsmalltalkai_android.so", target / triple / "release/libsmalltalkai_android.so")
+
+
+def read_json(path: Path):
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def write_json(path: Path, value) -> None:
+    path.write_text(json.dumps(value, ensure_ascii=False), encoding="utf-8")
+
+
+def check_strings(lang: str, texts: dict) -> None:
+    """The shared strings change with the desktop. A missing one would show its name in the app."""
+    code = "\n".join(path.read_text(encoding="utf-8") for path in (ANDROID / "app/src/main/java").rglob("*.kt"))
+    used = set(re.findall(r'\b(?:t|say)\((?:if \([^"\n]*\) )?"([a-z]+\.[\w.]+)"', code)) | set(re.findall(r'"((?:ui|module|setup|assets|api|menu)\.[\w.]+)"', code))
+    missing = sorted(used - texts.keys())
+    if missing:
+        sys.exit(f"Missing in the {lang} strings: {', '.join(missing)}")
+
+
+def copy_assets() -> None:
+    """What the keyboard and the reader need. Settings has everything else inside its library."""
+    assets = ANDROID / "app/src/main/assets"
+    shutil.rmtree(assets, ignore_errors=True)  # Nothing here is a source.
+    (assets / "locales").mkdir(parents=True)
+    locales = ROOT / "assets/locales"
+    for lang in ("en", "ar"):
+        settings = read_json(locales / f"{lang}.json")
+        desktop = read_json(locales / f"desktop.{lang}.json")
+        android = read_json(ANDROID / f"app/src/main/locales/android.{lang}.json")
+        for key in ("reader.save_audio", "reader.share_audio", "reader.making_audio", "reader.cancel_audio", "reading.failed", "assets.cancelled"):
+            android.setdefault(key, settings[key])
+        write_json(assets / f"locales/desktop.{lang}.json", desktop)
+        write_json(assets / f"locales/android.{lang}.json", android)
+        check_strings(lang, {**desktop, **android})
+    shutil.copy(ROOT / "assets/language/lid.176.ftz", assets / "lid.176.ftz")
+    # What "Test" transcribes, 16 kHz mono like a recording.
+    shutil.copy(ROOT / "fixtures/parakeet-smoke.wav", assets / "sample.wav")
+    shutil.copy(ROOT / "icons/hicolor/256x256/apps/smalltalkai.png", ANDROID / "app/src/main/res/drawable/smalltalkai.png")
+
+
+def rune_sources() -> Path:
+    """The Kotlin half of the window toolkit, in the copy that Cargo downloaded for its Rust half."""
+    found = subprocess.check_output(["cargo", "metadata", "--format-version", "1", "--locked"], cwd=ROOT)
+    rune = next(package for package in json.loads(found)["packages"] if package["name"] == "rune")
+    copy = ANDROID / ".cache/rune"  # Kotlin compiles incrementally only on its own drive.
+    shutil.copytree(Path(rune["manifest_path"]).parent / "android/src/main/java", copy, dirs_exist_ok=True)
+    return copy
 
 
 def main() -> None:
@@ -171,51 +230,12 @@ def main() -> None:
     package_workers(args.worker_abi, env, strip, jni, cache)
     if args.dawn:
         package_dawn(args.dawn.resolve(), strip, jni, cache)
-    run("cargo", "ndk", "-t", "arm64-v8a", "-P", "29", "-o", ANDROID / "app" / "src" / "main" / "jniLibs",
-        "build", "--release", cwd=ANDROID / "rust", env=env)
 
-    assets = ANDROID / "app" / "src" / "main" / "assets"
-    (assets / "locales").mkdir(parents=True, exist_ok=True)
-    (assets / "fonts").mkdir(parents=True, exist_ok=True)
-    (assets / "catalog").mkdir(parents=True, exist_ok=True)
-    for name in ("cohere-models.json", "crispasr-models.json", "parakeet-models.json"):
-        shutil.copy(ROOT / "assets" / "catalog" / name, assets / "catalog" / name)
-    # Voices and recognition models: the desktop catalog's own entries.
-    import json
-    modules = json.loads((ROOT / "assets/catalog/modules.json").read_text(encoding="utf-8"))["models"]
-    downloads = {row["id"]: row for row in json.loads((ROOT / "assets/catalog/downloads.json").read_text(encoding="utf-8"))}
-    features = {model["asset"]: model["feature"] for model in modules if model["feature"] in ("tts", "ocr")}
-    rows = {part: dict(downloads[part]) for asset in features for part in downloads[asset]["dependencies"]}
-    rows.update({asset: dict(downloads[asset], feature=feature) for asset, feature in features.items()})
-    (assets / "catalog" / "reader-assets.json").write_text(json.dumps(list(rows.values()), ensure_ascii=False), encoding="utf-8")
-    shutil.copy(ROOT / "assets/language/lid.176.ftz", assets / "lid.176.ftz")
-    shutil.copy(ROOT / "icons/hicolor/256x256/apps/smalltalkai.png",
-                ANDROID / "app/src/main/res/drawable/smalltalkai.png")
-    locales = ROOT / "web" / "settings" / "src" / "lib" / "locales"
-    for lang in ("en", "ar"):
-        shutil.copy(locales / f"desktop.{lang}.json", assets / "locales" / f"desktop.{lang}.json")
-        shutil.copy(ANDROID / "app" / "src" / "main" / "locales" / f"android.{lang}.json", assets / "locales" / f"android.{lang}.json")
-    # Settings strings the keyboard setup reuses (toggle labels).
-    for lang in ("en", "ar"):
-        settings = json.loads((locales / f"{lang}.json").read_text(encoding="utf-8"))
-        android = json.loads((assets / "locales" / f"android.{lang}.json").read_text(encoding="utf-8"))
-        for key in ("reader.save_audio", "reader.share_audio", "reader.making_audio", "reader.cancel_audio", "reading.failed"):
-            android.setdefault(key, settings[key])
-        (assets / "locales" / f"android.{lang}.json").write_text(json.dumps(android, ensure_ascii=False, indent=1), encoding="utf-8")
-    shutil.copy(ROOT / "assets" / "fonts" / "JetBrainsMono-Regular.ttf", assets / "fonts" / "JetBrainsMono-Regular.ttf")
-
-    web = ROOT / "web" / "settings"
-    npm = "npm.cmd" if os.name == "nt" else "npm"
-    if not (web / "node_modules" / "vite").is_dir():
-        run(npm, "ci", cwd=web)
-    run(npm, "exec", "--", "vite", "build", "--config", "android/vite.config.ts",
-        cwd=web)
-    shutil.copy(ROOT / "icons/hicolor/64x64/apps/smalltalkai.png", assets / "settings/smalltalkai.png")
-
+    copy_assets()
     (ANDROID / "local.properties").write_text(f"sdk.dir={SDK.as_posix()}\n", encoding="utf-8")
     env = dict(os.environ, JAVA_HOME=str(JAVA), ANDROID_HOME=str(SDK))
     gradle = ANDROID / ("gradlew.bat" if os.name == "nt" else "gradlew")
-    run(gradle, "assembleRelease", f"-PversionCode={int(time.time() // 60)}", "--console=plain", cwd=ANDROID, env=env)
+    run(gradle, "assembleRelease", f"-PversionCode={int(time.time() // 60)}", f"-PruneSources={rune_sources().as_posix()}", "--console=plain", cwd=ANDROID, env=env)
 
     apk = ANDROID / "app" / "build" / "outputs" / "apk" / "release" / "app-release.apk"
     out = ROOT / "artifacts" / "android"

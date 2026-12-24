@@ -23,7 +23,7 @@ struct Args {
     model_dir: PathBuf,
     #[arg(long)]
     runtime_dir: PathBuf,
-    #[arg(long, default_value = "auto")]
+    #[arg(long, default_value = "cpu", value_parser = ["cpu", "gpu"])]
     device: String,
     /// Defaults to a share of the processor that leaves other programs responsive.
     #[arg(long, default_value_t = default_threads())]
@@ -1361,29 +1361,21 @@ fn load_engine(args: &Args, state: &mut EngineState, device: &str) -> Result<()>
         .into();
         return Ok(());
     }
-    let prefer_cuda = matches!(device, "cuda" | "auto");
-    match NativeTts::load(args, if prefer_cuda { "cuda" } else { "cpu" }) {
-        Ok(loaded) => {
-            state.engine = Some(loaded);
-            state.provider = if prefer_cuda { "cuda" } else { "cpu" }.into();
-            state.device = if prefer_cuda {
-                "Model loaded · CUDA inference pending"
-            } else {
-                "CPU model loaded"
-            }
-            .into();
-        }
-        Err(error) if prefer_cuda && device == "auto" => {
-            tracing::warn!(error=%error,"CUDA model setup failed; selecting CPU");
-            state.engine = Some(NativeTts::load(args, "cpu")?);
-            state.provider = "cpu".into();
-            state.device = "CPU model loaded · CUDA setup failed".into();
-        }
-        Err(error) if device == "cuda" => {
-            return Err(error).context("gpu_unavailable: CUDA speech could not initialize");
-        }
-        Err(error) => return Err(error),
+    let cuda = device == "gpu";
+    let provider = if cuda { "cuda" } else { "cpu" };
+    let loaded = NativeTts::load(args, provider);
+    state.engine = Some(if cuda {
+        loaded.context("gpu_unavailable: CUDA speech could not initialize")?
+    } else {
+        loaded?
+    });
+    state.provider = provider.into();
+    state.device = if cuda {
+        "Model loaded · CUDA inference pending"
+    } else {
+        "CPU model loaded"
     }
+    .into();
     Ok(())
 }
 
@@ -1393,91 +1385,35 @@ fn synthesize_local(
     request: LocalSynthesisRequest<'_>,
     cancelled: &AtomicBool,
 ) -> Result<Option<Vec<i16>>> {
-    let prefer_cuda = !args.webgpu && matches!(request.device, "cuda" | "auto");
     if state.engine.is_none() {
         load_engine(args, state, request.device)?;
     }
-    let mut samples = match state.engine.as_ref().unwrap().synthesize(
+    let samples = state.engine.as_ref().unwrap().synthesize(
         request.text,
         request.voice,
         request.speed,
         request.language,
         request.steps,
         cancelled,
-    ) {
-        Ok(None) => return Ok(None),
-        Ok(Some(audio)) => audio,
-        Err(error) if prefer_cuda && request.device == "auto" => {
-            if cancelled.load(Ordering::Acquire) {
-                return Ok(None);
-            }
-            tracing::warn!(error=%error,"CUDA inference failed; recreating the worker model on CPU");
-            state.engine.take();
-            state.engine = Some(NativeTts::load(args, "cpu")?);
-            state.provider = "cpu".into();
-            state.cuda_proven = false;
-            state.device = "CPU (CUDA inference failed)".into();
-            state
-                .engine
-                .as_ref()
-                .unwrap()
-                .synthesize(
-                    request.text,
-                    request.voice,
-                    request.speed,
-                    request.language,
-                    request.steps,
-                    cancelled,
-                )?
-                .context("Kokoro synthesis was canceled")?
-        }
-        Err(error) => return Err(error),
-    };
-    if cancelled.load(Ordering::Acquire) {
+    )?;
+    if samples.is_none() || cancelled.load(Ordering::Acquire) {
         return Ok(None);
     }
-    verify_cuda_or_fallback(args, state, &request, cancelled, &mut samples)?;
-    Ok(Some(samples))
+    verify_cuda(state)?;
+    Ok(samples)
 }
 
-fn verify_cuda_or_fallback(
-    args: &Args,
-    state: &mut EngineState,
-    request: &LocalSynthesisRequest<'_>,
-    cancelled: &AtomicBool,
-    samples: &mut Vec<i16>,
-) -> Result<()> {
-    if !matches!(request.device, "cuda" | "auto") || state.provider != "cuda" || state.cuda_proven {
+/// A CUDA choice that quietly ran on the processor is an error, not a slower success.
+fn verify_cuda(state: &mut EngineState) -> Result<()> {
+    if state.provider != "cuda" || state.cuda_proven {
         return Ok(());
     }
-    if reader_core::cuda::onnx_cuda_verified() {
-        state.cuda_proven = true;
-        state.device = "CUDA verified · Sherpa provider + NVIDIA allocation".into();
-        return Ok(());
-    }
-    if request.device != "auto" {
-        anyhow::bail!(
-            "gpu_unavailable: CUDA was requested but this worker could not prove its own NVIDIA allocation after inference"
-        );
-    }
-    tracing::warn!("CUDA provider did not prove an allocation for this worker; switching to CPU");
-    state.engine.take();
-    state.engine = Some(NativeTts::load(args, "cpu")?);
-    state.provider = "cpu".into();
-    state.device = "CPU (CUDA execution not proven)".into();
-    *samples = state
-        .engine
-        .as_ref()
-        .unwrap()
-        .synthesize(
-            request.text,
-            request.voice,
-            request.speed,
-            request.language,
-            request.steps,
-            cancelled,
-        )?
-        .context("Kokoro synthesis was canceled")?;
+    anyhow::ensure!(
+        reader_core::cuda::onnx_cuda_verified(),
+        "gpu_unavailable: CUDA was requested but this worker could not prove its own NVIDIA allocation after inference"
+    );
+    state.cuda_proven = true;
+    state.device = "CUDA verified · Sherpa provider + NVIDIA allocation".into();
     Ok(())
 }
 
@@ -1608,12 +1544,6 @@ fn main() -> Result<()> {
         .with_env_filter(EnvFilter::from_default_env())
         .with_writer(std::io::stderr)
         .init();
-    if std::env::args_os()
-        .nth(1)
-        .is_some_and(|arg| arg == "--plan")
-    {
-        return reader_core::launch::run_plan();
-    }
     let args = Args::parse();
     let budgets = request_budgets(&args);
     let client = system_roots(reqwest::blocking::Client::builder())
@@ -1778,7 +1708,7 @@ mod tests {
             steps: None,
             language: "en-us".into(),
             speed: 1.0,
-            device: "auto".into(),
+            device: "cpu".into(),
         };
         activate_request(&request, &control, &canceled);
         assert!(canceled.load(Ordering::Acquire));

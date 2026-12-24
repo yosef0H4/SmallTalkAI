@@ -3,6 +3,10 @@ SmallTalkAIQuote(value) {
 }
 
 SmallTalkAIResolveExe(stem) {
+    ; The launcher of a build folder names that folder.
+    chosen := EnvGet("SMALLTALKAI_BIN") . "\" . stem . ".exe"
+    if EnvGet("SMALLTALKAI_BIN") != "" && FileExist(chosen)
+        return chosen
     sameDir := A_ScriptDir . "\" . stem . ".exe"
     if FileExist(sameDir)
         return sameDir
@@ -22,6 +26,21 @@ SmallTalkAIResolveExe(stem) {
     if FileExist(debugFromParent)
         return debugFromParent
     return sameDir
+}
+
+; The installed app and a copy from a build folder share settings, shortcuts and models, so only
+; the newest one stays open.
+SmallTalkAICloseOtherCopies() {
+    DetectHiddenWindows(true)
+    for window in WinGetList("\smalltalkai.ahk ahk_class AutoHotkey") {
+        if window = A_ScriptHwnd
+            continue
+        try {
+            WinClose(window)
+            WinWaitClose(window,, 5)
+        }
+    }
+    DetectHiddenWindows(false)
 }
 
 SmallTalkAITempFile(prefix := "smalltalkai") {

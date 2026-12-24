@@ -1,4 +1,7 @@
 pub mod audio;
+pub mod computer_sound;
+pub mod downloads;
+pub mod events;
 pub mod inference_supervisor;
 pub mod input_language;
 pub mod ipc_server;

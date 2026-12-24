@@ -36,7 +36,7 @@ for language in ["en", "ar"] {
         if !NumGet(info, info.Size - A_PtrSize, "Ptr")
             throw Error("Missing native menu icon",, label)
         bitmapCount += 1
-        readAlongFound := readAlongFound || label = (language = "ar" ? "بدء القراءة مع التنقل" : "Start read-along")
+        readAlongFound := readAlongFound || label = (language = "ar" ? "قراءة صفحة بعد صفحة" : "Read page by page")
     }
     if !readAlongFound || bitmapCount < 10
         throw Error("Incomplete localized tray menu",, language)

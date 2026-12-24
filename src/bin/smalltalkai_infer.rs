@@ -22,12 +22,14 @@ struct Args {
     log_path: PathBuf,
     #[arg(long, value_enum, default_value = "normal")]
     log_level: LogLevel,
-    #[arg(long, value_enum, default_value = "auto")]
+    #[arg(long, value_enum, default_value = "cpu")]
     inference_device: InferenceDevice,
     #[arg(long, default_value = "auto")]
     language: String,
     #[arg(long, default_value_t = 180)]
     idle_timeout_secs: u64,
+    #[arg(long)]
+    threads: Option<usize>,
 }
 
 fn main() -> Result<()> {
@@ -172,10 +174,9 @@ fn main() -> Result<()> {
 }
 
 fn apply_inference_device(device: &InferenceDevice) {
-    match device.effective() {
+    match device {
         InferenceDevice::Cpu => std::env::set_var("PARAKEET_DEVICE", "cpu"),
         InferenceDevice::Gpu => std::env::set_var("PARAKEET_DEVICE", "Vulkan0"),
-        InferenceDevice::Auto => std::env::remove_var("PARAKEET_DEVICE"),
     }
 }
 
@@ -214,8 +215,9 @@ fn ensure_engine(engine: &mut Option<Engine>, args: &Args) -> Result<()> {
                     CrispAsr::load(
                         &args.runtime_dir,
                         &args.model_path,
-                        args.inference_device.effective() != InferenceDevice::Cpu,
+                        args.inference_device != InferenceDevice::Cpu,
                         &args.language,
+                        args.threads,
                     )
                     .context("loading CrispASR model")?,
                 )

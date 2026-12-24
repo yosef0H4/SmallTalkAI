@@ -400,7 +400,20 @@ pub fn active_keyboard_language() -> Result<String> {
     Ok(language_from_layout(layout, variant, label, xkb_metadata().as_deref()).id)
 }
 
-#[cfg(not(any(windows, target_os = "linux")))]
+/// The languages chosen for the keyboard, or else those of the phone and its other keyboards.
+#[cfg(target_os = "android")]
+fn configured_languages() -> Result<Vec<KeyboardLanguage>> {
+    let mut codes = crate::config::AppConfig::load()?.android.languages;
+    if codes.is_empty() {
+        let answer = reader_core::phone::call("languages", &serde_json::Value::Null)?;
+        codes = serde_json::from_value(answer)?;
+    }
+    Ok(codes
+        .iter()
+        .filter_map(|code| normalize_language(code))
+        .collect())
+}
+#[cfg(not(any(windows, target_os = "linux", target_os = "android")))]
 fn configured_languages() -> Result<Vec<KeyboardLanguage>> {
     bail!("Unsupported desktop")
 }

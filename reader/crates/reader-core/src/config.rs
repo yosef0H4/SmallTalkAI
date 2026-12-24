@@ -1,16 +1,23 @@
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum DevicePreference {
     #[default]
-    Auto,
     Cpu,
-    Cuda,
+    Gpu,
+}
+impl DevicePreference {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Cpu => "cpu",
+            Self::Gpu => "gpu",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -51,10 +58,9 @@ pub enum OcrApi {
     Responses,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct AppConfig {
-    pub revision: u64,
     pub speech: SpeechSettings,
     pub ocr: OcrSettings,
     pub playback: PlaybackSettings,
@@ -65,24 +71,6 @@ pub struct AppConfig {
     pub privacy: PrivacySettings,
     pub server: ServerSettings,
     pub request_budgets: crate::request_budget::RequestBudgets,
-}
-
-impl Default for AppConfig {
-    fn default() -> Self {
-        Self {
-            revision: 1,
-            speech: SpeechSettings::default(),
-            ocr: OcrSettings::default(),
-            playback: PlaybackSettings::default(),
-            read_along: ReadAlongSettings::default(),
-            shortcuts: ShortcutSettings::default(),
-            selection_copy: SelectionCopySettings::default(),
-            selection_copy_overrides: Vec::new(),
-            privacy: PrivacySettings::default(),
-            server: ServerSettings::default(),
-            request_budgets: crate::request_budget::RequestBudgets::default(),
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -174,7 +162,7 @@ impl Default for SpeechSettings {
             voice: "af_heart".into(),
             language: "en-us".into(),
             speed: 1.0,
-            device: DevicePreference::Auto,
+            device: DevicePreference::Cpu,
             model_dir: data_dir().join("models/kokoro-multi-lang-v1_0"),
             runtime_dir: data_dir().join("runtime"),
             worker_library: None,
@@ -209,7 +197,7 @@ impl Default for OcrSettings {
             language: "eng".into(),
             model_dir: data_dir().join("../assets/paddle-ar-en"),
             runtime_dir: data_dir().join("../assets/sherpa-cpu"),
-            device: DevicePreference::Auto,
+            device: DevicePreference::Cpu,
             worker_library: None,
         }
     }
@@ -549,6 +537,10 @@ pub fn data_dir() -> PathBuf {
     if let Some(path) = std::env::var_os("SMALLTALKAI_READER_DATA") {
         return PathBuf::from(path);
     }
+    #[cfg(target_os = "android")]
+    if let Some(home) = crate::phone::home() {
+        return home.join("reader");
+    }
     dirs::data_local_dir()
         .unwrap_or_else(std::env::temp_dir)
         .join("smalltalkai/reader")
@@ -560,85 +552,70 @@ pub fn config_path() -> PathBuf {
         .unwrap_or_else(|| {
             dirs::config_dir()
                 .unwrap_or_else(std::env::temp_dir)
-                .join("smalltalkai/reader/config.json")
+                .join("smalltalkai/config.json")
         })
 }
 
+/// Reads the "reading" section of the settings file. The host app is the only writer.
 #[derive(Debug, Clone)]
 pub struct ConfigStore {
     path: PathBuf,
+    last_good: Arc<Mutex<Option<(FileStamp, AppConfig)>>>,
 }
+
+type FileStamp = Option<(std::time::SystemTime, u64)>;
 
 impl ConfigStore {
     pub fn new(path: impl Into<PathBuf>) -> Self {
-        Self { path: path.into() }
+        Self {
+            path: path.into(),
+            last_good: Default::default(),
+        }
     }
     pub fn path(&self) -> &Path {
         &self.path
     }
+    /// While the file has a mistake, a running reader keeps its last good settings.
     pub fn load(&self) -> Result<AppConfig> {
-        if !self.path.exists() {
-            return Ok(AppConfig::default());
+        let stamp = fs::metadata(&self.path)
+            .and_then(|file| Ok((file.modified()?, file.len())))
+            .ok();
+        let mut last_good = self
+            .last_good
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((_, config)) = last_good
+            .as_ref()
+            .filter(|(saved, _)| stamp.is_some() && *saved == stamp)
+        {
+            return Ok(config.clone());
         }
-        let config: AppConfig =
-            serde_json::from_slice(&fs::read(&self.path).context("reading config")?)
-                .context("parsing config")?;
-        config.validate()?;
-        Ok(config)
+        match (self.read(), last_good.as_ref()) {
+            (Ok(config), _) => {
+                *last_good = Some((stamp, config.clone()));
+                Ok(config)
+            }
+            (Err(_), Some((_, config))) => Ok(config.clone()),
+            (Err(error), None) => Err(error),
+        }
     }
-    pub fn save(&self, mut next: AppConfig, expected_revision: u64) -> Result<AppConfig> {
-        if let Some(parent) = self.path.parent() {
-            fs::create_dir_all(parent).context("creating config directory")?;
+    fn read(&self) -> Result<AppConfig> {
+        #[derive(Deserialize, Default)]
+        #[serde(default)]
+        struct File {
+            reading: AppConfig,
         }
-        let mut lock_name = self
-            .path
-            .file_name()
-            .unwrap_or_else(|| std::ffi::OsStr::new("config"))
-            .to_os_string();
-        lock_name.push(".lock");
-        let lock_path = self
-            .path
-            .parent()
-            .unwrap_or_else(|| Path::new("."))
-            .join(lock_name);
-        let lock = fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .open(lock_path)
-            .context("opening config update lock")?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            lock.set_permissions(fs::Permissions::from_mode(0o600))
-                .context("protecting config update lock")?;
-        }
-        lock.lock().context("locking config update")?;
-        let current = self.load()?;
-        if current.revision != expected_revision {
-            bail!(
-                "configuration revision conflict: expected {expected_revision}, current {}",
-                current.revision
-            );
-        }
-        next.revision = current.revision.saturating_add(1);
-        next.validate()?;
-        let tmp = self
-            .path
-            .with_extension(format!("tmp-{}", std::process::id()));
-        let mut file = fs::File::create(&tmp).context("creating config temporary file")?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            file.set_permissions(fs::Permissions::from_mode(0o600))
-                .context("protecting config file")?;
-        }
-        serde_json::to_writer_pretty(&mut file, &next).context("writing config")?;
-        file.write_all(b"\n")?;
-        file.sync_all().context("syncing config")?;
-        fs::rename(&tmp, &self.path).context("committing config")?;
-        Ok(next)
+        let raw = match fs::read_to_string(&self.path) {
+            Ok(raw) => raw,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(AppConfig::default())
+            }
+            Err(error) => return Err(error).context("reading config"),
+        };
+        let file: File =
+            serde_json::from_str(raw.trim_start_matches('\u{feff}')).context("parsing config")?;
+        file.reading.validate()?;
+        Ok(file.reading)
     }
 }
 
@@ -817,37 +794,24 @@ mod tests {
     }
 
     #[test]
-    fn revisions_prevent_silent_overwrite() {
+    fn store_reads_its_section_and_names_the_wrong_line() {
         let temp = tempfile::tempdir().unwrap();
         let store = ConfigStore::new(temp.path().join("config.json"));
-        let first = store.save(AppConfig::default(), 1).unwrap();
-        assert_eq!(first.revision, 2);
-        assert!(store.save(AppConfig::default(), 1).is_err());
-    }
-
-    #[test]
-    fn concurrent_saves_serialize_the_revision_check() {
-        let temp = tempfile::tempdir().unwrap();
-        let store = ConfigStore::new(temp.path().join("config.json"));
-        let barrier = std::sync::Arc::new(std::sync::Barrier::new(3));
-        let writers = (0..2)
-            .map(|_| {
-                let store = store.clone();
-                let barrier = std::sync::Arc::clone(&barrier);
-                std::thread::spawn(move || {
-                    barrier.wait();
-                    store.save(AppConfig::default(), 1)
-                })
-            })
-            .collect::<Vec<_>>();
-        barrier.wait();
-        let successes = writers
-            .into_iter()
-            .map(|writer| writer.join().unwrap().is_ok())
-            .filter(|success| *success)
-            .count();
-        assert_eq!(successes, 1);
-        assert_eq!(store.load().unwrap().revision, 2);
+        assert_eq!(store.load().unwrap(), AppConfig::default());
+        fs::write(
+            store.path(),
+            r#"{"general":{},"reading":{"playback":{"keep_warm_seconds":60}}}"#,
+        )
+        .unwrap();
+        assert_eq!(store.load().unwrap().playback.keep_warm_seconds, 60);
+        fs::write(
+            store.path(),
+            "{\"reading\":{\n\"playback\":{\"keep_warm_seconds\":\"x\"}}}",
+        )
+        .unwrap();
+        assert_eq!(store.load().unwrap().playback.keep_warm_seconds, 60);
+        let fresh = ConfigStore::new(store.path());
+        assert!(format!("{:#}", fresh.load().unwrap_err()).contains("line 2"));
     }
 
     #[test]

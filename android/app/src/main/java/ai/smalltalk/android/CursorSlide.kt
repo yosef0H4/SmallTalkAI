@@ -1,14 +1,10 @@
 package ai.smalltalk.android
 
-import android.animation.ValueAnimator
+import android.content.Context
 import android.graphics.Canvas
-import android.graphics.ColorFilter
 import android.graphics.Paint
 import android.graphics.Path
-import android.graphics.PixelFormat
-import android.graphics.drawable.Drawable
 import android.icu.text.BreakIterator
-import android.os.SystemClock
 import android.text.Layout
 import android.text.SpannableString
 import android.text.Spanned
@@ -23,7 +19,6 @@ import kotlin.math.abs
 private val SIZES = listOf(26f, 23f, 20f, 18f)
 /** Smaller than this only to keep a line of the text on one line. */
 private const val SMALLEST = 15f
-private const val GROW_MS = 110f
 
 /**
  * The text around the cursor as the display shows it, and the places in it where a slide can stop: before each word and at the end of each
@@ -106,19 +101,19 @@ class SlideText(val text: String, val base: Int, val start: Int, letters: Boolea
 }
 
 /**
- * Over the keys during a hold on Space. The display grows down to the row of the Space key and holds the text, with a pointer that
+ * Over the keys during a hold on Space. The display reaches down to the row of the Space key and holds the text, with a pointer that
  * goes the way of the finger and the cursor at the place nearest to it. The finger has the row below, which
  * it may leave, so it covers nothing. An app that shares no text gets arrow keys, one for each cell of a grid.
  */
-class CursorSlide(private val palette: Palette, private val density: Float) : Drawable() {
+class CursorSlide(context: Context, private val palette: Palette) : Flat() {
+    private val density = context.resources.displayMetrics.density
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val path = Path()
-    private val unit = maxOf(1f, density.coerceAtMost(3f) * 0.75f)
-    private val screen = Bevel(palette, palette.screen, unit).apply { sunken = true }
-    private val pad = Bevel(palette, palette.raised, unit).apply { sunken = true }
+    private val unit = context.line
+    private val screen = Bevel(context, palette, palette.field, Bevel.Look.SUNKEN)
+    private val pad = Bevel(context, palette, look = Bevel.Look.PRESSED)
     private var rowTop = 0f
     private var rowBottom = 0f
-    private var small = 0f
     private var shown = false
     private var text: SlideText? = null
     private var grid = false
@@ -129,8 +124,6 @@ class CursorSlide(private val palette: Palette, private val density: Float) : Dr
     private var goX = 0f
     private var goY = 0f
     private var scroll = 0f
-    private var grownAt = 0L
-    private val step = Runnable { invalidateSelf() }
 
     private val side get() = 2f * density
     private val margin get() = 12f * density
@@ -138,17 +131,15 @@ class CursorSlide(private val palette: Palette, private val density: Float) : Dr
     val textWidth get() = (bounds.width() - 2 * side - 2 * margin).toInt()
     val textHeight get() = low - 2 * margin
 
-    /** The row of the Space key, and the height of the display before it grows. */
-    fun stand(rowTop: Float, rowBottom: Float, small: Float) {
+    /** The row of the Space key. */
+    fun stand(rowTop: Float, rowBottom: Float) {
         this.rowTop = rowTop
         this.rowBottom = rowBottom
-        this.small = small
     }
 
     /** [goX] and [goY] are the pointer in the text. */
     fun show(text: SlideText, goX: Float, goY: Float, cursor: Int, anchor: Int) {
         val fresh = this.text !== text
-        if (fresh && this.text == null) grownAt = SystemClock.uptimeMillis()
         this.text = text
         this.cursor = cursor
         this.anchor = anchor
@@ -164,7 +155,6 @@ class CursorSlide(private val palette: Palette, private val density: Float) : Dr
     }
 
     fun showGrid(goX: Float, goY: Float, cellX: Float, cellY: Float) {
-        if (!grid) grownAt = SystemClock.uptimeMillis()
         grid = true
         this.goX = goX
         this.goY = goY
@@ -184,16 +174,13 @@ class CursorSlide(private val palette: Palette, private val density: Float) : Dr
     override fun draw(canvas: Canvas) {
         if (!shown) return
         val width = bounds.width().toFloat()
-        paint.color = palette.paper
+        paint.color = palette.face
         canvas.drawRect(0f, 0f, width, bounds.height().toFloat(), paint)
-        val now = SystemClock.uptimeMillis()
-        val part = if (ValueAnimator.areAnimatorsEnabled()) ((now - grownAt) / GROW_MS).coerceIn(0f, 1f) else 1f
-        if (part < 1f) scheduleSelf(step, now + 8)
-        val bottom = small + (low - small) * (1f - (1f - part) * (1f - part))
+        val bottom = low
         screen.setBounds(side.toInt(), 0, (width - side).toInt(), bottom.toInt())
         screen.draw(canvas)
         canvas.save()
-        canvas.clipRect(side + 2 * unit, 2 * unit, width - side - 2 * unit, bottom - 2 * unit)
+        canvas.clipRect(side + 2f * unit, 2f * unit, width - side - 2f * unit, bottom - 2f * unit)
         text?.let {
             canvas.translate(side + margin, margin - scroll)
             words(canvas, it)
@@ -209,52 +196,50 @@ class CursorSlide(private val palette: Palette, private val density: Float) : Dr
     private fun finger(canvas: Canvas, width: Float) {
         pad.setBounds(side.toInt(), rowTop.toInt(), (width - side).toInt(), rowBottom.toInt())
         pad.draw(canvas)
-        paint.color = palette.line
-        paint.alpha = 150
+        paint.color = palette.off
         val gap = 14f * density
         val middle = (rowTop + rowBottom) / 2
         val across = ((width / 2 - margin) / gap).toInt()
         for (column in -across..across) for (row in -1..1)
-            canvas.drawCircle(width / 2 + column * gap, middle + row * gap, 1.25f * density, paint)
+            dot(canvas, width / 2 + column * gap, middle + row * gap)
     }
 
     private fun words(canvas: Canvas, text: SlideText) {
         val layout = text.layout
+        text.paint.color = palette.ink
+        layout.draw(canvas)
         if (anchor != cursor) {
             path.rewind()
             layout.getSelectionPath(minOf(anchor, cursor), maxOf(anchor, cursor), path)
-            paint.color = palette.screenInk
-            paint.alpha = 75
-            canvas.drawPath(path, paint)
+            canvas.save()
+            canvas.clipPath(path)
+            canvas.drawColor(palette.blue)
+            text.paint.color = palette.onBlue
+            layout.draw(canvas)
+            canvas.restore()
         }
-        text.paint.color = palette.screenInk
-        layout.draw(canvas)
         // The pointer goes with the finger and is faint. The cursor is where letting go leaves it.
         val half = text.paint.textSize * 0.62f
-        paint.color = palette.pointer
+        paint.color = (if (palette.dark) palette.redInk else palette.red)
         paint.alpha = 95
         canvas.drawRect(goX - 2f * density, goY - half, goX + 2f * density, goY + half, paint)
         caret(canvas, text.x(cursor), text.middle(text.line(cursor)), half)
     }
 
     private fun cells(canvas: Canvas) {
-        paint.color = palette.screenInk
-        paint.alpha = 130
+        paint.color = palette.off
         val column = Math.round(goX / cellX)
         val row = Math.round(goY / cellY)
-        for (across in column - 16..column + 16) for (down in row - 10..row + 10) canvas.drawCircle(across * cellX, down * cellY, 1.5f * density, paint)
+        for (across in column - 16..column + 16) for (down in row - 10..row + 10) dot(canvas, across * cellX, down * cellY)
         caret(canvas, column * cellX, row * cellY, 12f * density)
     }
 
+    private fun dot(canvas: Canvas, x: Float, y: Float) = canvas.drawRect(x - unit, y - unit, x + unit, y + unit, paint)
+
     private fun caret(canvas: Canvas, x: Float, y: Float, half: Float) {
-        paint.color = palette.screen
+        paint.color = palette.field
         canvas.drawRect(x - 3f * density, y - half - density, x + 3f * density, y + half + density, paint)
-        paint.color = palette.pointer
+        paint.color = (if (palette.dark) palette.redInk else palette.red)
         canvas.drawRect(x - 2f * density, y - half, x + 2f * density, y + half, paint)
     }
-
-    override fun setAlpha(alpha: Int) {}
-    override fun setColorFilter(colorFilter: ColorFilter?) {}
-    @Deprecated("Deprecated in Java")
-    override fun getOpacity() = PixelFormat.TRANSLUCENT
 }

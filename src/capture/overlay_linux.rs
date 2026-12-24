@@ -1,13 +1,13 @@
-use super::overlay_model::{
-    empty_visualizer_levels, unpack_waveform, OverlayCommand, OverlayContent, OverlayPrimary,
-    VisualizerLevels,
-};
-use super::overlay_render::{plan_text, render_surface, LayoutPlan, MAX_HEIGHT, MAX_WIDTH};
+use super::overlay_model::{OverlayCommand, OverlayContent, OverlayView};
+use super::overlay_panel::{Panel, Repaint, Shown};
+pub(super) use super::overlay_render::render_preview;
+use super::overlay_render::{paint_bars, plan, render_surface, MAX_HEIGHT, MAX_WIDTH};
 use crate::config::UiTheme;
 use anyhow::{Context, Result};
 use smithay_client_toolkit::reexports::calloop::{
     channel::{self, Event},
-    EventLoop,
+    timer::{TimeoutAction, Timer},
+    EventLoop, LoopHandle, RegistrationToken,
 };
 use smithay_client_toolkit::reexports::calloop_wayland_source::WaylandSource;
 use smithay_client_toolkit::{
@@ -43,9 +43,10 @@ const MARGIN_TOP: i32 = 36;
 // After the compositor closes the surface (its output was disabled, e.g. a
 // laptop lid closed, or no output was usable), wait before recreating it so a
 // compositor with no outputs is not asked for a new surface every frame.
+// Bar updates while recording.
+const FRAME: Duration = Duration::from_millis(33);
 const CLOSED_RETRY_INITIAL: Duration = Duration::from_millis(250);
 const CLOSED_RETRY_MAX: Duration = Duration::from_secs(2);
-const FRAME: Duration = Duration::from_millis(16);
 
 #[derive(Debug, Clone)]
 pub struct OverlayHandle {
@@ -72,6 +73,11 @@ impl OverlayHandle {
             system_theme_watch: Arc::new(Once::new()),
             waveform,
         })
+    }
+
+    /// Reading progress uses the same surface on Linux.
+    pub fn spawn_reader() -> Result<Self> {
+        Self::spawn()
     }
 
     pub(super) fn send(&self, command: OverlayCommand) {
@@ -173,10 +179,14 @@ fn overlay_thread(rx: channel::Channel<OverlayCommand>, waveform: Arc<AtomicU32>
         pending_size: None,
         configured: false,
         mapped: false,
+        view: OverlayContent::default().view(false),
         content: OverlayContent::default(),
-        visualizer_levels: empty_visualizer_levels(),
-        last_waveform: 0,
-        last_signature: String::new(),
+        panel: Panel::default(),
+        image: None,
+        drawn: false,
+        shown: Shown::default(),
+        loop_handle: event_loop.handle(),
+        timer: None,
         needs_redraw: true,
         exit: false,
         waveform,
@@ -194,9 +204,8 @@ fn overlay_thread(rx: channel::Channel<OverlayCommand>, waveform: Arc<AtomicU32>
 
     while !app.exit {
         event_loop
-            .dispatch(app.next_tick(), &mut app)
+            .dispatch(None, &mut app)
             .context("dispatching overlay events")?;
-        app.tick();
     }
 
     Ok(())
@@ -218,9 +227,16 @@ struct LayerOverlay {
     configured: bool,
     mapped: bool,
     content: OverlayContent,
-    visualizer_levels: VisualizerLevels,
-    last_waveform: u32,
-    last_signature: String,
+    view: OverlayView,
+    /// Layout and pixels of the content being shown.
+    panel: Panel,
+    image: Option<cairo::ImageSurface>,
+    /// The attached buffer holds the current content.
+    drawn: bool,
+    shown: Shown,
+    loop_handle: LoopHandle<'static, LayerOverlay>,
+    /// Runs only while something changes without an event.
+    timer: Option<RegistrationToken>,
     needs_redraw: bool,
     exit: bool,
     waveform: Arc<AtomicU32>,
@@ -232,48 +248,61 @@ struct LayerOverlay {
 
 impl LayerOverlay {
     fn handle_command(&mut self, command: OverlayCommand) {
-        if command.resets_waveform() {
-            self.visualizer_levels = empty_visualizer_levels();
-            self.last_waveform = 0;
-        }
         self.content.apply(command, Instant::now());
+        self.view = self.content.view(false);
         self.needs_redraw = true;
         self.draw_if_ready();
+        self.arm_timer();
     }
 
-    /// How long the overlay may sleep. Commands and compositor events wake it earlier, so a
-    /// hidden overlay and one that shows fixed text cost nothing.
     fn next_tick(&self) -> Option<Duration> {
+        if self.view.is_empty() {
+            return None;
+        }
         let now = Instant::now();
-        let until = |deadline: Instant| deadline.saturating_duration_since(now);
-        let redraw = if !self.needs_redraw || self.layer.is_some() && !self.configured {
-            // Nothing to draw, or the compositor has to answer first.
-            None
-        } else {
-            let backoff = self
-                .layer
-                .is_none()
-                .then_some(self.recreate_after)
-                .flatten();
-            Some(backoff.map_or(FRAME, until).max(FRAME))
+        let until = |deadline: Instant| {
+            deadline
+                .saturating_duration_since(now)
+                .max(Duration::from_millis(1))
         };
-        let animation = (self.content.primary == OverlayPrimary::Recording).then_some(FRAME);
-        let notice = self.content.notice_expires_at().map(until);
-        [redraw, animation, notice].into_iter().flatten().min()
+        [
+            self.view.recording.then_some(FRAME),
+            self.content.notice_deadline().map(until),
+            self.recreate_after.map(until),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
+    }
+
+    fn arm_timer(&mut self) {
+        if let Some(timer) = self.timer.take() {
+            self.loop_handle.remove(timer);
+        }
+        let Some(delay) = self.next_tick() else {
+            return;
+        };
+        self.timer = self
+            .loop_handle
+            .insert_source(Timer::from_duration(delay), |_, _, app: &mut Self| {
+                app.tick();
+                app.next_tick().map_or_else(
+                    || {
+                        app.timer = None;
+                        TimeoutAction::Drop
+                    },
+                    TimeoutAction::ToDuration,
+                )
+            })
+            .map_err(|error| tracing::warn!(%error, "overlay: timer unavailable"))
+            .ok();
     }
 
     fn tick(&mut self) {
         if self.content.expire_notice(Instant::now()) {
-            self.needs_redraw = true;
+            self.view = self.content.view(false);
         }
-        if self.content.primary == OverlayPrimary::Recording {
-            let waveform = self.waveform.load(Ordering::Relaxed);
-            if waveform != self.last_waveform {
-                self.visualizer_levels = unpack_waveform(waveform);
-                self.last_waveform = waveform;
-                self.needs_redraw = true;
-            }
-        }
+        self.needs_redraw = true;
         self.draw_if_ready();
     }
 
@@ -290,14 +319,24 @@ impl LayerOverlay {
     /// attaching a buffer (required by wlr-layer-shell to map the surface);
     /// otherwise draw the buffer immediately.
     fn present(&mut self) {
-        let Some(plan) = self.build_plan() else {
+        let waveform = self.waveform.load(Ordering::Relaxed);
+        let repaint = self.shown.update(&self.view, 96, waveform);
+        if repaint == Repaint::Everything {
+            self.image = None;
+            self.panel = plan(&self.view, 96).unwrap_or_default();
+        }
+        if self.view.is_empty() {
             // Nothing to show: destroy the surface entirely. KWin (and others)
             // do not reliably re-display a layer surface that was unmapped with
             // a null buffer, so we recreate a fresh one on the next show.
             self.destroy_layer();
             self.needs_redraw = false;
             return;
-        };
+        }
+        let size = (self.panel.width as u32, self.panel.height as u32);
+        if repaint != Repaint::Nothing {
+            self.drawn = false;
+        }
 
         // No surface yet (first show, after a hide, or after the compositor
         // closed it): create one sized to the content and wait for the
@@ -311,7 +350,7 @@ impl LayerOverlay {
                 self.needs_redraw = true;
                 return;
             }
-            self.create_layer(plan.width, plan.height);
+            self.create_layer(size.0, size.1);
             self.needs_redraw = true;
             return;
         }
@@ -323,27 +362,23 @@ impl LayerOverlay {
             return;
         }
 
-        if self.mapped
-            && plan.signature == self.last_signature
-            && plan.width == self.width
-            && plan.height == self.height
-        {
+        if self.mapped && self.drawn && size == (self.width, self.height) {
             self.needs_redraw = false;
             return;
         }
 
         // A resize must go through a configure round.
-        if plan.width != self.width || plan.height != self.height {
+        if size != (self.width, self.height) {
             if let Some(layer) = &self.layer {
-                self.pending_size = Some((plan.width, plan.height));
-                layer.set_size(plan.width, plan.height);
+                self.pending_size = Some(size);
+                layer.set_size(size.0, size.1);
                 layer.commit();
             }
             self.needs_redraw = true;
             return;
         }
 
-        self.draw_buffer(&plan);
+        self.draw_buffer(waveform);
     }
 
     fn create_layer(&mut self, width: u32, height: u32) {
@@ -359,6 +394,7 @@ impl LayerOverlay {
             Ok(region) => region,
             Err(error) => {
                 tracing::warn!(%error, "overlay: failed to create input region");
+                self.recreate_after = Some(Instant::now() + CLOSED_RETRY_MAX);
                 return;
             }
         };
@@ -370,13 +406,14 @@ impl LayerOverlay {
         layer.set_size(width, height);
         layer.commit();
         self.layer = Some(layer);
+        self.recreate_after = None;
         self._input_region = Some(input_region);
         self.width = width;
         self.height = height;
         self.pending_size = None;
         self.configured = false;
         self.mapped = false;
-        self.last_signature.clear();
+        self.drawn = false;
         tracing::debug!(width, height, "overlay: created layer surface");
     }
 
@@ -391,10 +428,17 @@ impl LayerOverlay {
         self._input_region = None;
         self.mapped = false;
         self.configured = false;
-        self.last_signature.clear();
+        self.drawn = false;
     }
 
-    fn draw_buffer(&mut self, plan: &LayoutPlan) {
+    fn draw_buffer(&mut self, waveform: u32) {
+        // Text is shaped once; the running bars only repaint themselves.
+        match &mut self.image {
+            Some(image) => {
+                paint_bars(image, &self.panel, waveform);
+            }
+            None => self.image = render_surface(&self.panel, waveform),
+        }
         let stride = self.width as i32 * 4;
         let Ok((buffer, canvas)) = self.pool.create_buffer(
             self.width as i32,
@@ -405,7 +449,7 @@ impl LayerOverlay {
             return;
         };
 
-        if let Some(mut surface) = render_surface(plan) {
+        if let Some(surface) = &mut self.image {
             surface.flush();
             if let Ok(data) = surface.data() {
                 let len = canvas.len().min(data.len());
@@ -424,19 +468,9 @@ impl LayerOverlay {
             tracing::debug!(width = self.width, height = self.height, "overlay: mapped");
         }
         self.mapped = true;
-        self.recreate_after = None;
         self.closed_retry = CLOSED_RETRY_INITIAL;
-        self.last_signature = plan.signature.clone();
+        self.drawn = true;
         self.needs_redraw = false;
-    }
-
-    /// Build the lines to render plus the surface size needed to fit them.
-    fn build_plan(&self) -> Option<LayoutPlan> {
-        plan_text(
-            self.content.text(&self.visualizer_levels, false),
-            self.content.locale,
-            self.content.dark_theme(),
-        )
     }
 }
 
@@ -505,6 +539,7 @@ impl OutputHandler for LayerOverlay {
             tracing::debug!("overlay: output added; recreating closed surface");
             self.closed_retry = CLOSED_RETRY_INITIAL;
             self.needs_redraw = true;
+            self.draw_if_ready();
         }
     }
 
@@ -543,6 +578,7 @@ impl LayerShellHandler for LayerOverlay {
         self.recreate_after = Some(Instant::now() + self.closed_retry);
         self.closed_retry = (self.closed_retry * 2).min(CLOSED_RETRY_MAX);
         self.needs_redraw = true;
+        self.arm_timer();
     }
 
     fn configure(

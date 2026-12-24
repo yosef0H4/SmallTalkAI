@@ -1,0 +1,39 @@
+[package]
+name = "smalltalkai-settings"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "The SmallTalkAI Settings window"
+
+[features]
+# Screenshots of any page without a window: --snap, --scene, --size.
+look = ["rune/tooling"]
+
+[dependencies]
+anyhow.workspace = true
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "bmp", "gif"] }
+serde_json.workspace = true
+smalltalkai = { path = ".." }
+# Not on crates.io yet, so the exact commit is pinned. Its video, web, terminal and similar parts stay out.
+rune = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75", default-features = false, features = [
+    "accessibility", "cpu-boot", "embedded-sans", "full-runtime", "partial-damage", "retained-paint",
+    "text-edit", "text-full", "text-selection", "uber-shaders",
+] }
+
+# Android decodes recordings itself.
+[target.'cfg(not(target_os = "android"))'.dependencies]
+hound = "3.5"
+symphonia = { version = "0.5", default-features = false, features = ["aac", "flac", "isomp4", "mp3", "ogg", "pcm", "vorbis", "wav"] }
+
+rune = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75", default-features = false, features = ["autohint", "native-file-dialog", "tt-hinting"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rune = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75", default-features = false, features = ["dbus", "x11"] }
+
+[target.'cfg(windows)'.build-dependencies]
+embed-resource = "3"
+
+# Controls take what they show and what they do as arguments.
+[lints.clippy]
+too_many_arguments = "allow"
+type_complexity = "allow"

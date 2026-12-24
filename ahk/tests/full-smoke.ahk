@@ -529,6 +529,7 @@ try {
     SmokeConfig := tempDir . "\config.json"
     SmokeState := tempDir . "\capture-state.json"
     EnvSet("SMALLTALKAI_CONFIG", SmokeConfig)
+    EnvSet("SMALLTALKAI_HOME", tempDir)
     settings := ConfigStore(SmokeCtl)
     Info("starting isolated capture service")
     StartCapture()
@@ -540,7 +541,7 @@ try {
         Assert(event["kind"] != "recording_started" && event["kind"] != "transcript" && event["kind"] != "model_loading", "None caused recording or inference")
     Assert(!CallCtl("ping")["values"].Has("worker_pid"), "None launched an inference worker")
     settings.Set("parakeet_runtime_dir", "external\parakeet-runtime\parakeet-windows-vulkan")
-    settings.Set("model_dir", "external\parakeet-runtime\models")
+    settings.Set("model_dir", A_ScriptDir . "\..\..\external\parakeet-runtime\models")
     settings.Set("selection_mode", "single_model")
     settings.Set("single_model_filename", "tdt_ctc-110m-q8_0.gguf")
     settings.Set("language_models", '{"en":"tdt_ctc-110m-q8_0.gguf","ar":"lemura-arabic-asr-lite-q8_0.gguf"}')

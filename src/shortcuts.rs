@@ -22,7 +22,7 @@ pub struct Shortcut {
 
 use Binding::{General, Reader};
 
-pub const ACTIONS: [Shortcut; 11] = [
+pub const ACTIONS: [Shortcut; 13] = [
     Shortcut {
         id: "record",
         label: "shortcut.record_action",
@@ -88,6 +88,18 @@ pub const ACTIONS: [Shortcut; 11] = [
         label: "reading.read_along_start",
         icon: "📖",
         binding: Reader(|s| &s.read_along),
+    },
+    Shortcut {
+        id: "subtitles",
+        label: "shortcut.subtitles_action",
+        icon: "💬",
+        binding: General(|g| &g.subtitles_hotkey),
+    },
+    Shortcut {
+        id: "subtitles-lock",
+        label: "shortcut.subtitles_lock_action",
+        icon: "🔒",
+        binding: General(|g| &g.subtitles_lock_hotkey),
     },
 ];
 
@@ -295,11 +307,12 @@ mod tests {
     }
     #[test]
     fn defaults_and_explicit_off_round_trip() {
-        let config = AppConfig::normalize_json(&serde_json::json!({}));
+        let config = AppConfig::default();
         assert!(config.general.shortcut_reminders);
-        let off = AppConfig::normalize_json(
-            &serde_json::json!({"general":{"shortcut_reminders":false,"show_shortcuts_hotkey":"None"}}),
-        );
+        let off = AppConfig::parse(
+            r#"{"general":{"shortcut_reminders":false,"show_shortcuts_hotkey":"None"}}"#,
+        )
+        .unwrap();
         assert!(!off.general.shortcut_reminders);
         assert_eq!(off.general.show_shortcuts_hotkey, "None");
         assert_eq!(

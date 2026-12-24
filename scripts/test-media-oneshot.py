@@ -100,7 +100,7 @@ def main():
         desktop_reader.listen()
         desktop_capture.bind(('127.0.0.1', 0))
         desktop_capture.listen()
-        state = root / 'data/smalltalkai/instances/installed/state'
+        state = root / 'data/smalltalkai/state'
         state.mkdir(parents=True)
         (state / 'capture-state.json').write_text(json.dumps({
             'protocol': 3, 'pid': os.getpid(), 'started_unix_ms': 1,

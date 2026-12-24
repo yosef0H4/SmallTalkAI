@@ -1,20 +1,44 @@
-//! JNI bridge for the Android dictation keyboard.
-//!
-//! Text transforms, chunking, stuck-worker deadlines and the CrispASR loader are the
-//! desktop sources, compiled here unchanged; only the JNI glue is Android-only.
+//! What the Android app loads. The engines, the settings and the Settings window are the same
+//! code as on a computer; this file only carries calls between them and Kotlin.
+#![cfg(target_os = "android")]
+
+mod host;
+mod subtitles;
 
 use jni::objects::{JClass, JShortArray, JString};
 use jni::sys::{jboolean, jdouble, jfloat, jint, jlong, jstring};
 use jni::JNIEnv;
+use smalltalkai::common::stuck_deadline::{base_deadline, Hardware, Phase};
+use smalltalkai::common::{dictation_waveform, text_transform};
+use smalltalkai::infer::chunks::{
+    append_chunk_text, next_pcm_chunk_len, recording_excerpt, speech_has_ended,
+    transcribe_pcm_chunks, transcribe_remaining, warm_up,
+};
+use smalltalkai::infer::crispasr::CrispAsr;
+use smalltalkai::infer::parakeet_native::ParakeetNative;
 use std::path::Path;
 use std::sync::Mutex;
 use std::time::Duration;
 
-#[path = "../../../src/common/text_transform.rs"]
-mod text_transform;
+rune::android_main!(smalltalkai_settings::start);
 
-#[path = "../../../src/common/dictation_waveform.rs"]
-mod dictation_waveform;
+/// The session is only ever used behind this mutex, one call at a time.
+enum Engine {
+    CrispAsr(CrispAsr),
+    Parakeet(ParakeetNative),
+}
+impl Engine {
+    fn transcribe(&self, samples: &[i16]) -> anyhow::Result<String> {
+        match self {
+            Self::CrispAsr(engine) => engine.transcribe_pcm16_16k(samples),
+            Self::Parakeet(engine) => engine.transcribe_pcm16_16k(samples),
+        }
+    }
+}
+// SAFETY: The private worker serializes access to the native sessions.
+unsafe impl Send for Engine {}
+
+static ENGINE: Mutex<Option<Engine>> = Mutex::new(None);
 
 #[no_mangle]
 pub extern "system" fn Java_ai_smalltalk_android_Native_waveform(
@@ -38,66 +62,13 @@ pub extern "system" fn Java_ai_smalltalk_android_Native_meterLevel(
     dictation_waveform::smoothed_level(dictation_waveform::rms_dbfs(rms), previous)
 }
 
-#[allow(dead_code)]
-#[path = "../../../reader/crates/reader-core/src/provider_prompts.rs"]
-mod provider_prompts;
-
-#[no_mangle]
-pub extern "system" fn Java_ai_smalltalk_android_Native_transcriptionPrompt(
-    mut env: JNIEnv,
-    _class: JClass,
-    model: JString,
-    prompt: JString,
-) -> jstring {
-    let model = string(&mut env, &model);
-    let prompt = string(&mut env, &prompt);
-    match provider_prompts::transcription(&model, &prompt) {
-        Some(prompt) => new_string(&mut env, prompt),
-        None => std::ptr::null_mut(),
-    }
-}
-
-#[allow(dead_code)]
-#[path = "../../../src/common/stuck_deadline.rs"]
-mod stuck_deadline;
-
-// Without this, Linux looks inside a "src/infer" folder that does not exist.
-#[path = "."]
-mod infer {
-    #[path = "../../../src/infer/chunks.rs"]
-    pub mod chunks;
-    #[path = "../../../src/infer/crispasr.rs"]
-    pub mod crispasr;
-    #[cfg(target_os = "android")]
-    #[allow(dead_code)]
-    #[path = "../../../src/infer/parakeet_native.rs"]
-    pub mod parakeet_native;
-    #[path = "../../../reader/crates/reader-core/src/processor.rs"]
-    pub mod processor;
-}
-
-use infer::{
-    chunks::{
-        append_chunk_text, next_pcm_chunk_len, recording_excerpt, speech_has_ended, transcribe_pcm_chunks, transcribe_remaining, warm_up,
-    },
-    crispasr::CrispAsr,
-};
-use stuck_deadline::{base_deadline, Hardware, Phase};
-
-/// The session is only ever used behind this mutex, one call at a time.
-enum Engine {
-    CrispAsr(CrispAsr),
-    #[cfg(target_os = "android")]
-    Parakeet(infer::parakeet_native::ParakeetNative),
-}
-// SAFETY: The private worker serializes access to the native sessions.
-unsafe impl Send for Engine {}
-
-static ENGINE: Mutex<Option<Engine>> = Mutex::new(None);
-
 #[link(name = "log")]
 extern "C" {
-    fn __android_log_write(priority: i32, tag: *const std::ffi::c_char, text: *const std::ffi::c_char) -> i32;
+    fn __android_log_write(
+        priority: i32,
+        tag: *const std::ffi::c_char,
+        text: *const std::ffi::c_char,
+    ) -> i32;
 }
 
 extern "C" {
@@ -114,14 +85,22 @@ fn log(priority: i32, text: &str) {
 /// report errors. Writing them straight to the log file keeps the last lines even
 /// when a GPU driver aborts the process.
 #[no_mangle]
-pub extern "system" fn Java_ai_smalltalk_android_Native_logTo(mut env: JNIEnv, _class: JClass, path: JString) {
+pub extern "system" fn Java_ai_smalltalk_android_Native_logTo(
+    mut env: JNIEnv,
+    _class: JClass,
+    path: JString,
+) {
     use std::os::fd::IntoRawFd;
     let path = string(&mut env, &path);
     std::panic::set_hook(Box::new(|info| {
         log(6, &format!("panic: {info}"));
         eprintln!("panic: {info}");
     }));
-    match std::fs::OpenOptions::new().append(true).create(true).open(&path) {
+    match std::fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .open(&path)
+    {
         Ok(file) => {
             let fd = file.into_raw_fd();
             unsafe {
@@ -175,8 +154,16 @@ pub extern "system" fn Java_ai_smalltalk_android_Native_deadlineMs(
     observed_speed: jdouble,
     patience_percent: jint,
 ) -> jlong {
-    let phase = if phase == 0 { Phase::Loading } else { Phase::Transcribing };
-    let hardware = if hardware == 0 { Hardware::Gpu } else { Hardware::Cpu };
+    let phase = if phase == 0 {
+        Phase::Loading
+    } else {
+        Phase::Transcribing
+    };
+    let hardware = if hardware == 0 {
+        Hardware::Gpu
+    } else {
+        Hardware::Cpu
+    };
     let base = base_deadline(
         phase,
         hardware,
@@ -198,6 +185,7 @@ pub extern "system" fn Java_ai_smalltalk_android_Native_load(
     language: JString,
     use_gpu: jboolean,
     parakeet: jboolean,
+    threads: jint,
 ) -> jstring {
     // libomp's affinity probe asserts when Android's sandbox hides the cgroup
     // tree (kmp_affinity.cpp). Set before CrispASR pulls libomp in.
@@ -209,15 +197,21 @@ pub extern "system" fn Java_ai_smalltalk_android_Native_load(
     *engine = None;
     let runtime_path = Path::new(&library_dir);
     let model_path = Path::new(&model);
-    let load_crispasr = || CrispAsr::load(runtime_path, model_path, use_gpu != 0, &language).map(Engine::CrispAsr);
-    #[cfg(target_os = "android")]
+    let load_crispasr = || {
+        CrispAsr::load(
+            runtime_path,
+            model_path,
+            use_gpu != 0,
+            &language,
+            usize::try_from(threads).ok().filter(|&threads| threads > 0),
+        )
+        .map(Engine::CrispAsr)
+    };
     let loaded = if parakeet != 0 {
-        infer::parakeet_native::ParakeetNative::load(runtime_path, model_path).map(Engine::Parakeet)
+        ParakeetNative::load(runtime_path, model_path).map(Engine::Parakeet)
     } else {
         load_crispasr()
     };
-    #[cfg(not(target_os = "android"))]
-    let loaded = load_crispasr();
     match loaded {
         Ok(loaded) => {
             *engine = Some(loaded);
@@ -241,12 +235,20 @@ pub extern "system" fn Java_ai_smalltalk_android_Native_nextChunk(
         return 0;
     }
     let len = next_pcm_chunk_len(&samples, start.max(0) as u64);
-    if len == samples.len() { 0 } else { len as jint }
+    if len == samples.len() {
+        0
+    } else {
+        len as jint
+    }
 }
 
 /// Whether the speaker has clearly finished, judged by the end of the recording.
 #[no_mangle]
-pub extern "system" fn Java_ai_smalltalk_android_Native_speechHasEnded(env: JNIEnv, _class: JClass, pcm: JShortArray) -> jboolean {
+pub extern "system" fn Java_ai_smalltalk_android_Native_speechHasEnded(
+    env: JNIEnv,
+    _class: JClass,
+    pcm: JShortArray,
+) -> jboolean {
     let mut samples = vec![0; env.get_array_length(&pcm).unwrap_or(0) as usize];
     let read = env.get_short_array_region(&pcm, 0, &mut samples).is_ok();
     jboolean::from(read && speech_has_ended(&samples))
@@ -267,12 +269,20 @@ pub extern "system" fn Java_ai_smalltalk_android_Native_joinChunks(
 
 /// The last words of a slice, short enough to show while recording goes on.
 #[no_mangle]
-pub extern "system" fn Java_ai_smalltalk_android_Native_excerpt(mut env: JNIEnv, _class: JClass, text: JString) -> jstring {
+pub extern "system" fn Java_ai_smalltalk_android_Native_excerpt(
+    mut env: JNIEnv,
+    _class: JClass,
+    text: JString,
+) -> jstring {
     let text = string(&mut env, &text);
     new_string(&mut env, &recording_excerpt(&text))
 }
 
-fn transcribe_from(samples: &[i16], start: u64, transcribe: impl FnMut(&[i16]) -> anyhow::Result<String>) -> anyhow::Result<String> {
+fn transcribe_from(
+    samples: &[i16],
+    start: u64,
+    transcribe: impl FnMut(&[i16]) -> anyhow::Result<String>,
+) -> anyhow::Result<String> {
     if start == 0 {
         return transcribe_pcm_chunks(samples, transcribe);
     }
@@ -297,7 +307,12 @@ pub extern "system" fn Java_ai_smalltalk_android_Native_transcribe(
     let Ok(bytes) = std::fs::read(&path) else {
         return new_string(&mut env, "\u{1}could not read the recording");
     };
-    let samples: Vec<i16> = bytes.as_chunks::<2>().0.iter().map(|pair| i16::from_le_bytes(*pair)).collect();
+    let samples: Vec<i16> = bytes
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| i16::from_le_bytes(*pair))
+        .collect();
     drop(bytes);
     let mut engine = ENGINE.lock().unwrap_or_else(|poison| poison.into_inner());
     let Some(engine) = engine.as_mut() else {
@@ -311,10 +326,10 @@ pub extern "system" fn Java_ai_smalltalk_android_Native_transcribe(
                 transcribe_from(&samples, start, |chunk| engine.transcribe_pcm16_16k(chunk))
             }
         }),
-        #[cfg(target_os = "android")]
         Engine::Parakeet(engine) if one_shot != 0 => engine.transcribe_pcm16_16k(&samples),
-        #[cfg(target_os = "android")]
-        Engine::Parakeet(engine) => transcribe_from(&samples, start, |chunk| engine.transcribe_pcm16_16k(chunk)),
+        Engine::Parakeet(engine) => {
+            transcribe_from(&samples, start, |chunk| engine.transcribe_pcm16_16k(chunk))
+        }
     };
     match result {
         Ok(text) => new_string(&mut env, &text),
@@ -324,13 +339,20 @@ pub extern "system" fn Java_ai_smalltalk_android_Native_transcribe(
 
 /// Runs one round of silence through the loaded model. Returns whether another one helps.
 #[no_mangle]
-pub extern "system" fn Java_ai_smalltalk_android_Native_warmUp(_env: JNIEnv, _class: JClass, round: jint) -> jboolean {
+pub extern "system" fn Java_ai_smalltalk_android_Native_warmUp(
+    _env: JNIEnv,
+    _class: JClass,
+    round: jint,
+) -> jboolean {
     let engine = ENGINE.lock().unwrap_or_else(|poison| poison.into_inner());
     let round = round.max(0) as usize;
     let more = match engine.as_ref() {
-        Some(Engine::CrispAsr(engine)) => warm_up(round, |silence| engine.transcribe_pcm16_16k(silence)),
-        #[cfg(target_os = "android")]
-        Some(Engine::Parakeet(engine)) => warm_up(round, |silence| engine.transcribe_pcm16_16k(silence)),
+        Some(Engine::CrispAsr(engine)) => {
+            warm_up(round, |silence| engine.transcribe_pcm16_16k(silence))
+        }
+        Some(Engine::Parakeet(engine)) => {
+            warm_up(round, |silence| engine.transcribe_pcm16_16k(silence))
+        }
         None => Ok(false),
     };
     jboolean::from(more.unwrap_or(false))
@@ -339,45 +361,4 @@ pub extern "system" fn Java_ai_smalltalk_android_Native_warmUp(_env: JNIEnv, _cl
 #[no_mangle]
 pub extern "system" fn Java_ai_smalltalk_android_Native_unload(_env: JNIEnv, _class: JClass) {
     *ENGINE.lock().unwrap_or_else(|poison| poison.into_inner()) = None;
-}
-
-/// Unpacks the `required` top-level entries of a verified voice archive, without its
-/// outer folder. The Chinese word list is kept too, but is not required, so that voices
-/// installed before it was needed stay usable. Returns null on success or an error message.
-#[no_mangle]
-pub extern "system" fn Java_ai_smalltalk_android_Native_unpack(
-    mut env: JNIEnv,
-    _class: JClass,
-    archive: JString,
-    directory: JString,
-    required: JString,
-) -> jstring {
-    let archive = string(&mut env, &archive);
-    let directory = string(&mut env, &directory);
-    let required = string(&mut env, &required);
-    match unpack(Path::new(&archive), Path::new(&directory), &required) {
-        Ok(()) => std::ptr::null_mut(),
-        Err(error) => new_string(&mut env, &format!("{error:#}")),
-    }
-}
-
-fn unpack(archive: &Path, directory: &Path, required: &str) -> anyhow::Result<()> {
-    use std::path::{Component, PathBuf};
-    let file = std::io::BufReader::with_capacity(1 << 20, std::fs::File::open(archive)?);
-    for entry in tar::Archive::new(bzip2::read::BzDecoder::new(file)).entries()? {
-        let mut entry = entry?;
-        let path = entry.path()?.into_owned();
-        let parts: Vec<_> = path.components().filter(|part| *part != Component::CurDir).skip(1).collect();
-        anyhow::ensure!(parts.iter().all(|part| matches!(part, Component::Normal(_))), "unsafe path in the archive");
-        let Some(first) = parts.first().and_then(|part| part.as_os_str().to_str()) else { continue };
-        if !entry.header().entry_type().is_file() || !(first.starts_with("LICENSE") || first == "lexicon-zh.txt" || required.lines().any(|name| name == first)) {
-            continue;
-        }
-        let target = directory.join(parts.iter().collect::<PathBuf>());
-        if let Some(parent) = target.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::io::copy(&mut entry, &mut std::fs::File::create(&target)?)?;
-    }
-    Ok(())
 }

@@ -26,9 +26,7 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use reader_core::config::data_dir;
 #[cfg(target_os = "linux")]
 use reader_core::config::SelectionCopyShortcut;
-use reader_core::config::{
-    config_path, AppConfig, ConfigStore, DevicePreference, PlaybackSettings, SpeechProvider,
-};
+use reader_core::config::{config_path, AppConfig, ConfigStore, PlaybackSettings, SpeechProvider};
 use reader_core::generation::{GenerationGate, WorkerIncarnation};
 use reader_core::processing::ProcessingMode;
 use reader_core::text::{chunk_progress, plan_speech, SpeechUnit, MAX_TEXT_BYTES};
@@ -1797,55 +1795,6 @@ impl WorkerSupervisor {
                 write_device_report(&device, device.contains("CUDA verified"));
                 Ok(())
             }
-            Err(error) if allows_automatic_cpu_retry(config) => {
-                let intent = cancel_gate.map(|gate| {
-                    gate.lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                });
-                if !current() || self.retiring.load(Ordering::Acquire) {
-                    self.kill_current()?;
-                    discard_worker(&mut guard);
-                    bail!("speech preparation was canceled");
-                }
-                tracing::warn!(%error,"automatic CUDA worker failed during startup; restarting model on CPU");
-                self.kill_current()?;
-                discard_worker(&mut guard);
-                self.spawn_fallback_into(&mut guard, config)?;
-                if !current()
-                    || guard
-                        .as_ref()
-                        .is_some_and(|worker| worker.retiring.load(Ordering::Acquire))
-                {
-                    self.kill_current()?;
-                    discard_worker(&mut guard);
-                    bail!("speech preparation was canceled");
-                }
-                let worker = guard.as_mut().unwrap();
-                if let Some(generation) = speculative_generation {
-                    *self
-                        .speculation
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((
-                        generation,
-                        worker.incarnation.clone(),
-                        worker.fingerprint.clone(),
-                    ));
-                }
-                worker.write_request(&WorkerRequest::Prepare {
-                    device: "cpu".into(),
-                })?;
-                drop(intent);
-                match read_worker_frame::<WorkerEvent>(&mut worker.stdout)? {
-                    WorkerFrame::Control(WorkerEvent::Ready { device, .. }) => {
-                        guard.as_mut().unwrap().mark_loaded();
-                        self.set_published_device(Some(device.clone()));
-                        self.set_model_status("Loaded");
-                        write_device_report("CPU · CUDA worker startup failed", false);
-                        Ok(())
-                    }
-                    _ => bail!("CPU voice preparation failed after CUDA startup failure"),
-                }
-            }
             Err(error) => {
                 // A worker may have emitted an error while its process is still alive.
                 // Keep the lifecycle state until that exact child is actually reaped.
@@ -1912,7 +1861,6 @@ impl WorkerSupervisor {
             {
                 discard_worker(&mut guard)
             }
-            let mut cpu_fallback = false;
             self.select_worker(&mut guard, config)?;
             let cold_start = !worker_alive(&mut guard);
             if let Some(lifetime) = lifetime {
@@ -1928,127 +1876,94 @@ impl WorkerSupervisor {
                     });
                 }
             }
-            'retry: loop {
-                if !worker_alive(&mut guard) {
-                    if cpu_fallback {
-                        self.spawn_fallback_into(&mut guard, config)?
-                    } else {
-                        self.spawn_into(&mut guard, config)?
+            if !worker_alive(&mut guard) {
+                self.spawn_into(&mut guard, config)?;
+            }
+            anyhow::ensure!(current(), "server job was cancelled");
+            let worker = guard.as_mut().unwrap();
+            let _active_request = request_id.map(|id| self.own_request(id, &worker.incarnation));
+            if let (Some(request_id), Some(lifetime)) = (request_id, lifetime) {
+                self.start_request_watcher(request_id, lifetime, &worker.incarnation);
+            }
+            if let Some(lifetime) = lifetime {
+                lifetime.check()?;
+            }
+            worker.write_request(&WorkerRequest::Synthesize {
+                job_id: job.clone(),
+                generation,
+                sentence: unit.sentence_index as u32,
+                unit: unit.unit_index as u32,
+                text: reader_core::launch::prepare_speech_text(
+                    config,
+                    &unit.text,
+                    unit.starts_in_code ^ starts_in_code,
+                ),
+                voice: voice.into(),
+                steps: config.speech.selection.single.steps,
+                language: config.speech.language.clone(),
+                speed,
+                device: worker.device.clone(),
+            })?;
+            let mut offset = 0u64;
+            let mut saw_final = false;
+            loop {
+                let frame = read_worker_frame::<WorkerEvent>(&mut worker.stdout)?;
+                match frame {
+                    WorkerFrame::Pcm { header, samples } => {
+                        anyhow::ensure!(
+                            header.job_id == job
+                                && header.generation == generation
+                                && header.sentence == unit.sentence_index as u32
+                                && header.unit == unit.unit_index as u32
+                                && header.sample_offset == offset
+                                && header.sample_count as usize == samples.len()
+                                && !saw_final,
+                            "speech worker returned an unexpected PCM timeline"
+                        );
+                        rate = header.sample_rate;
+                        offset += samples.len() as u64;
+                        saw_final = header.final_chunk;
+                        result.extend(samples);
+                        anyhow::ensure!(
+                            result.len() <= rate as usize * 300,
+                            "server audio exceeds the five-minute output cap"
+                        );
                     }
-                }
-                anyhow::ensure!(current(), "server job was cancelled");
-                let worker = guard.as_mut().unwrap();
-                let _active_request =
-                    request_id.map(|id| self.own_request(id, &worker.incarnation));
-                if let (Some(request_id), Some(lifetime)) = (request_id, lifetime) {
-                    self.start_request_watcher(request_id, lifetime, &worker.incarnation);
+                    WorkerFrame::Control(WorkerEvent::Ready { device, .. }) => {
+                        worker.mark_loaded();
+                        if let Some(lifetime) = lifetime.filter(|lifetime| {
+                            lifetime.stage()
+                                == reader_core::request_budget::RequestStage::LoadingModel
+                        }) {
+                            lifetime
+                                .set_stage(reader_core::request_budget::RequestStage::Inference);
+                        }
+                        self.set_published_device(Some(device.clone()));
+                        write_device_report(&device, device.contains("CUDA verified"))
+                    }
+                    WorkerFrame::Control(WorkerEvent::Finished {
+                        job_id,
+                        generation: g,
+                    }) if job_id == job && g == generation => {
+                        worker.last_used = Instant::now();
+                        anyhow::ensure!(
+                            saw_final,
+                            "speech worker finished without a final PCM packet"
+                        );
+                        break;
+                    }
+                    WorkerFrame::Control(WorkerEvent::Error {
+                        job_id: Some(job_id),
+                        generation: Some(g),
+                        message,
+                        ..
+                    }) if job_id == job && g == generation => {
+                        bail!("speech worker failed: {message}")
+                    }
+                    _ => {}
                 }
                 if let Some(lifetime) = lifetime {
                     lifetime.check()?;
-                }
-                worker.write_request(&WorkerRequest::Synthesize {
-                    job_id: job.clone(),
-                    generation,
-                    sentence: unit.sentence_index as u32,
-                    unit: unit.unit_index as u32,
-                    text: reader_core::launch::prepare_speech_text(
-                        config,
-                        &unit.text,
-                        unit.starts_in_code ^ starts_in_code,
-                    ),
-                    voice: voice.into(),
-                    steps: config.speech.selection.single.steps,
-                    language: config.speech.language.clone(),
-                    speed,
-                    device: worker.device.clone(),
-                })?;
-                let mut offset = 0u64;
-                let mut saw_final = false;
-                loop {
-                    let frame = match read_worker_frame::<WorkerEvent>(&mut worker.stdout) {
-                        Ok(frame) => frame,
-                        Err(error) if allows_automatic_cpu_retry(config) && !cpu_fallback => {
-                            anyhow::ensure!(current(), "server job was cancelled");
-                            tracing::warn!(%error,"automatic CUDA server worker exited; retrying current utterance on CPU");
-                            if let Some(lifetime) = lifetime {
-                                if let Some(delay) =
-                                    request_lifetime::RetryPolicy::default_network()
-                                        .delay_before_retry(1, lifetime)
-                                {
-                                    std::thread::sleep(delay);
-                                    lifetime.check()?;
-                                }
-                            }
-                            if let (Some(request_id), Some(worker)) = (request_id, guard.as_ref()) {
-                                self.terminate_if_request_owner(request_id, &worker.incarnation)?;
-                            } else {
-                                self.kill_current()?;
-                            }
-                            discard_worker(&mut guard);
-                            self.spawn_fallback_into(&mut guard, config)?;
-                            cpu_fallback = true;
-                            continue 'retry;
-                        }
-                        Err(error) => return Err(error),
-                    };
-                    match frame {
-                        WorkerFrame::Pcm { header, samples } => {
-                            anyhow::ensure!(
-                                header.job_id == job
-                                    && header.generation == generation
-                                    && header.sentence == unit.sentence_index as u32
-                                    && header.unit == unit.unit_index as u32
-                                    && header.sample_offset == offset
-                                    && header.sample_count as usize == samples.len()
-                                    && !saw_final,
-                                "speech worker returned an unexpected PCM timeline"
-                            );
-                            rate = header.sample_rate;
-                            offset += samples.len() as u64;
-                            saw_final = header.final_chunk;
-                            result.extend(samples);
-                            anyhow::ensure!(
-                                result.len() <= rate as usize * 300,
-                                "server audio exceeds the five-minute output cap"
-                            );
-                        }
-                        WorkerFrame::Control(WorkerEvent::Ready { device, .. }) => {
-                            worker.mark_loaded();
-                            if let Some(lifetime) = lifetime.filter(|lifetime| {
-                                lifetime.stage()
-                                    == reader_core::request_budget::RequestStage::LoadingModel
-                            }) {
-                                lifetime.set_stage(
-                                    reader_core::request_budget::RequestStage::Inference,
-                                );
-                            }
-                            self.set_published_device(Some(device.clone()));
-                            write_device_report(&device, device.contains("CUDA verified"))
-                        }
-                        WorkerFrame::Control(WorkerEvent::Finished {
-                            job_id,
-                            generation: g,
-                        }) if job_id == job && g == generation => {
-                            worker.last_used = Instant::now();
-                            anyhow::ensure!(
-                                saw_final,
-                                "speech worker finished without a final PCM packet"
-                            );
-                            break 'retry;
-                        }
-                        WorkerFrame::Control(WorkerEvent::Error {
-                            job_id: Some(job_id),
-                            generation: Some(g),
-                            message,
-                            ..
-                        }) if job_id == job && g == generation => {
-                            bail!("speech worker failed: {message}")
-                        }
-                        _ => {}
-                    }
-                    if let Some(lifetime) = lifetime {
-                        lifetime.check()?;
-                    }
                 }
             }
         }
@@ -2076,203 +1991,181 @@ impl WorkerSupervisor {
         }
         let sentence = unit.sentence_index as u32;
         let unit_id = unit.unit_index as u32;
-        let mut cpu_fallback = false;
-        'retry: loop {
-            let intent = app
-                .inner
-                .intent_gate
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if !app.inner.generation.accepts(session.generation) {
-                return Ok(());
-            }
-            self.select_worker(&mut guard, config)?;
-            let cold = !worker_alive(&mut guard);
+        let intent = app
+            .inner
+            .intent_gate
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !app.inner.generation.accepts(session.generation) {
+            return Ok(());
+        }
+        self.select_worker(&mut guard, config)?;
+        let cold = !worker_alive(&mut guard);
+        if cold {
+            self.spawn_into(&mut guard, config)?;
+        }
+        if !app.inner.generation.accepts(session.generation) {
+            return Ok(());
+        }
+        if matches!(
+            config.speech.provider,
+            SpeechProvider::LocalKokoro | SpeechProvider::LocalSupertonic
+        ) {
             if cold {
-                if cpu_fallback {
-                    self.spawn_fallback_into(&mut guard, config)?
-                } else {
-                    self.spawn_into(&mut guard, config)?
-                }
-            }
-            if !app.inner.generation.accepts(session.generation) {
-                return Ok(());
-            }
-            if matches!(
-                config.speech.provider,
-                SpeechProvider::LocalKokoro | SpeechProvider::LocalSupertonic
-            ) {
-                if cold {
-                    self.mark_model_loading();
-                    let mut activity = app.inner.activity.lock().unwrap();
-                    if activity.generation == session.generation {
-                        activity.state = "loading";
-                        activity.set(session.generation, "loading_voice");
-                    }
-                } else {
-                    self.set_model_status("Loaded");
-                    let mut activity = app.inner.activity.lock().unwrap();
-                    if activity.generation == session.generation {
-                        activity.state = "ready";
-                    }
+                self.mark_model_loading();
+                let mut activity = app.inner.activity.lock().unwrap();
+                if activity.generation == session.generation {
+                    activity.state = "loading";
+                    activity.set(session.generation, "loading_voice");
                 }
             } else {
-                self.set_model_status("Remote service");
-            }
-            {
-                let worker = guard.as_mut().unwrap();
-                let prepared_text = reader_core::launch::prepare_speech_text(
-                    config,
-                    &unit.text,
-                    unit.starts_in_code,
-                );
-                worker.write_request(&WorkerRequest::Synthesize {
-                    job_id: session.job_id.clone(),
-                    generation: session.generation,
-                    sentence,
-                    unit: unit_id,
-                    text: prepared_text.clone(),
-                    voice: config.speech.voice.clone(),
-                    steps: config.speech.selection.single.steps,
-                    language: config.speech.language.clone(),
-                    speed: config.speech.speed,
-                    device: worker.device.clone(),
-                })?;
-                app.inner
-                    .activity
-                    .lock()
-                    .unwrap()
-                    .set_prepared_text(session.generation, prepared_text);
-            }
-            drop(intent);
-            let mut sample_offset = 0u64;
-            let mut saw_final = false;
-            loop {
-                let frame = {
-                    let worker = guard.as_mut().unwrap();
-                    read_worker_frame::<WorkerEvent>(&mut worker.stdout)
-                };
-                let frame = match frame {
-                    Ok(frame) => frame,
-                    Err(_error) if !app.inner.generation.accepts(session.generation) => {
-                        return Ok(());
-                    }
-                    Err(error) if allows_automatic_cpu_retry(config) && !cpu_fallback => {
-                        tracing::warn!(%error,"automatic CUDA worker exited; retrying the unsent sentence on a fresh CPU worker");
-                        self.kill_current()?;
-                        discard_worker(&mut guard);
-                        self.spawn_fallback_into(&mut guard, config)?;
-                        cpu_fallback = true;
-                        write_device_report(
-                            "CPU · automatic CUDA worker failed; sentence retried",
-                            false,
-                        );
-                        continue 'retry;
-                    }
-                    Err(error) => return Err(error),
-                };
-                match frame {
-                    WorkerFrame::Pcm { header, samples } => {
-                        if !app.inner.generation.accepts(session.generation) {
-                            continue;
-                        }
-                        anyhow::ensure!(
-                            header.job_id == session.job_id
-                                && header.generation == session.generation
-                                && header.sentence == sentence
-                                && header.unit == unit_id
-                                && header.sample_offset == sample_offset
-                                && header.sample_count as usize == samples.len()
-                                && !saw_final,
-                            "speech worker returned an unexpected PCM timeline"
-                        );
-                        sample_offset += samples.len() as u64;
-                        saw_final = header.final_chunk;
-                        if !app.inner.audio.open(
-                            config.playback.output_device.as_deref(),
-                            config.playback.max_buffer_seconds,
-                            session.generation,
-                            &|| app.inner.generation.accepts(session.generation),
-                        )? {
-                            continue;
-                        }
-                        let audio =
-                            resample(&samples, header.sample_rate, app.inner.audio.output_rate());
-                        app.inner.audio.push(
-                            AudioFrame {
-                                generation: session.generation,
-                                sentence,
-                                unit: unit_id,
-                                samples: &audio,
-                            },
-                            &config.playback,
-                            || app.inner.generation.accepts(session.generation),
-                        )?;
-                        if !audio.is_empty() && app.inner.generation.accepts(session.generation) {
-                            let mut activity = app.inner.activity.lock().unwrap();
-                            if activity.generation == session.generation {
-                                if activity.phase == "paused" {
-                                    activity.before_pause = "reading";
-                                } else {
-                                    activity.set(session.generation, "reading");
-                                }
-                            }
-                        }
-                    }
-                    WorkerFrame::Control(WorkerEvent::Ready { device, engine, .. }) => {
-                        guard.as_mut().unwrap().mark_loaded();
-                        {
-                            let mut activity = app.inner.activity.lock().unwrap();
-                            if activity.generation == session.generation {
-                                activity.state = "ready";
-                                if activity.phase == "loading_voice" {
-                                    activity.set(session.generation, "synthesizing");
-                                }
-                            }
-                        }
-                        app.inner.tts.set_published_device(Some(device.clone()));
-                        if matches!(
-                            config.speech.provider,
-                            SpeechProvider::LocalKokoro | SpeechProvider::LocalSupertonic
-                        ) {
-                            app.inner.tts.set_model_status("Loaded");
-                        } else {
-                            app.inner.tts.set_model_status("Remote service");
-                        }
-                        let proven = device.contains("CUDA verified");
-                        write_device_report(&device, proven);
-                        tracing::info!(%engine,%device,"speech worker route is ready");
-                    }
-                    WorkerFrame::Control(WorkerEvent::Finished { job_id, generation })
-                        if job_id == session.job_id && generation == session.generation =>
-                    {
-                        if let Some(worker) = guard.as_mut() {
-                            worker.last_used = Instant::now();
-                        }
-                        if !app.inner.generation.accepts(session.generation) {
-                            return Ok(());
-                        }
-                        anyhow::ensure!(
-                            saw_final,
-                            "speech worker finished without a final PCM packet"
-                        );
-                        return Ok(());
-                    }
-                    WorkerFrame::Control(WorkerEvent::Cancelled { job_id, generation })
-                        if job_id == session.job_id && generation == session.generation =>
-                    {
-                        return Ok(());
-                    }
-                    WorkerFrame::Control(WorkerEvent::Error {
-                        job_id: Some(job_id),
-                        generation: Some(generation),
-                        message,
-                        ..
-                    }) if job_id == session.job_id && generation == session.generation => {
-                        bail!("speech worker failed: {message}")
-                    }
-                    _ => {}
+                self.set_model_status("Loaded");
+                let mut activity = app.inner.activity.lock().unwrap();
+                if activity.generation == session.generation {
+                    activity.state = "ready";
                 }
+            }
+        } else {
+            self.set_model_status("Remote service");
+        }
+        {
+            let worker = guard.as_mut().unwrap();
+            let prepared_text =
+                reader_core::launch::prepare_speech_text(config, &unit.text, unit.starts_in_code);
+            worker.write_request(&WorkerRequest::Synthesize {
+                job_id: session.job_id.clone(),
+                generation: session.generation,
+                sentence,
+                unit: unit_id,
+                text: prepared_text.clone(),
+                voice: config.speech.voice.clone(),
+                steps: config.speech.selection.single.steps,
+                language: config.speech.language.clone(),
+                speed: config.speech.speed,
+                device: worker.device.clone(),
+            })?;
+            app.inner
+                .activity
+                .lock()
+                .unwrap()
+                .set_prepared_text(session.generation, prepared_text);
+        }
+        drop(intent);
+        let mut sample_offset = 0u64;
+        let mut saw_final = false;
+        loop {
+            let frame = {
+                let worker = guard.as_mut().unwrap();
+                read_worker_frame::<WorkerEvent>(&mut worker.stdout)
+            };
+            let frame = match frame {
+                Ok(frame) => frame,
+                Err(_error) if !app.inner.generation.accepts(session.generation) => {
+                    return Ok(());
+                }
+                Err(error) => return Err(error),
+            };
+            match frame {
+                WorkerFrame::Pcm { header, samples } => {
+                    if !app.inner.generation.accepts(session.generation) {
+                        continue;
+                    }
+                    anyhow::ensure!(
+                        header.job_id == session.job_id
+                            && header.generation == session.generation
+                            && header.sentence == sentence
+                            && header.unit == unit_id
+                            && header.sample_offset == sample_offset
+                            && header.sample_count as usize == samples.len()
+                            && !saw_final,
+                        "speech worker returned an unexpected PCM timeline"
+                    );
+                    sample_offset += samples.len() as u64;
+                    saw_final = header.final_chunk;
+                    if !app.inner.audio.open(
+                        config.playback.output_device.as_deref(),
+                        config.playback.max_buffer_seconds,
+                        session.generation,
+                        &|| app.inner.generation.accepts(session.generation),
+                    )? {
+                        continue;
+                    }
+                    let audio =
+                        resample(&samples, header.sample_rate, app.inner.audio.output_rate());
+                    app.inner.audio.push(
+                        AudioFrame {
+                            generation: session.generation,
+                            sentence,
+                            unit: unit_id,
+                            samples: &audio,
+                        },
+                        &config.playback,
+                        || app.inner.generation.accepts(session.generation),
+                    )?;
+                    if !audio.is_empty() && app.inner.generation.accepts(session.generation) {
+                        let mut activity = app.inner.activity.lock().unwrap();
+                        if activity.generation == session.generation {
+                            if activity.phase == "paused" {
+                                activity.before_pause = "reading";
+                            } else {
+                                activity.set(session.generation, "reading");
+                            }
+                        }
+                    }
+                }
+                WorkerFrame::Control(WorkerEvent::Ready { device, engine, .. }) => {
+                    guard.as_mut().unwrap().mark_loaded();
+                    {
+                        let mut activity = app.inner.activity.lock().unwrap();
+                        if activity.generation == session.generation {
+                            activity.state = "ready";
+                            if activity.phase == "loading_voice" {
+                                activity.set(session.generation, "synthesizing");
+                            }
+                        }
+                    }
+                    app.inner.tts.set_published_device(Some(device.clone()));
+                    if matches!(
+                        config.speech.provider,
+                        SpeechProvider::LocalKokoro | SpeechProvider::LocalSupertonic
+                    ) {
+                        app.inner.tts.set_model_status("Loaded");
+                    } else {
+                        app.inner.tts.set_model_status("Remote service");
+                    }
+                    let proven = device.contains("CUDA verified");
+                    write_device_report(&device, proven);
+                    tracing::info!(%engine,%device,"speech worker route is ready");
+                }
+                WorkerFrame::Control(WorkerEvent::Finished { job_id, generation })
+                    if job_id == session.job_id && generation == session.generation =>
+                {
+                    if let Some(worker) = guard.as_mut() {
+                        worker.last_used = Instant::now();
+                    }
+                    if !app.inner.generation.accepts(session.generation) {
+                        return Ok(());
+                    }
+                    anyhow::ensure!(
+                        saw_final,
+                        "speech worker finished without a final PCM packet"
+                    );
+                    return Ok(());
+                }
+                WorkerFrame::Control(WorkerEvent::Cancelled { job_id, generation })
+                    if job_id == session.job_id && generation == session.generation =>
+                {
+                    return Ok(());
+                }
+                WorkerFrame::Control(WorkerEvent::Error {
+                    job_id: Some(job_id),
+                    generation: Some(generation),
+                    message,
+                    ..
+                }) if job_id == session.job_id && generation == session.generation => {
+                    bail!("speech worker failed: {message}")
+                }
+                _ => {}
             }
         }
     }
@@ -2293,19 +2186,6 @@ impl WorkerSupervisor {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(kill);
         *slot = Some(worker);
-        Ok(())
-    }
-    fn spawn_fallback_into(
-        &self,
-        slot: &mut Option<WorkerHandle>,
-        config: &AppConfig,
-    ) -> Result<()> {
-        let mut cpu = config.clone();
-        cpu.speech.device = DevicePreference::Cpu;
-        self.spawn_into(slot, &cpu)?;
-        if let Some(worker) = slot {
-            worker.fingerprint = fingerprint(config);
-        }
         Ok(())
     }
 }
@@ -2455,7 +2335,7 @@ fn spawn_tts(
         fingerprint: fingerprint(config),
         keep_warm_seconds: config.playback.keep_warm_seconds,
         last_used: Instant::now(),
-        device: reader_core::launch::speech_device(config.speech.device).into(),
+        device: config.speech.device.as_str().into(),
         incarnation: incarnation.clone(),
         retiring,
         model_lifecycle,
@@ -2690,13 +2570,6 @@ fn configure_webgpu_worker(command: &mut Command, binding: &reader_core::routing
     }
 }
 
-fn allows_automatic_cpu_retry(config: &AppConfig) -> bool {
-    // The resolved WebGPU route uses Auto for the worker's device argument.
-    // Respect the explicit GPU choice retained in its binding.
-    config.speech.device == DevicePreference::Auto
-        && config.speech.selection.single.device != reader_core::routing::Device::Gpu
-}
-
 fn fingerprint(config: &AppConfig) -> String {
     let credentials = if matches!(
         config.speech.provider,
@@ -2714,7 +2587,7 @@ fn fingerprint(config: &AppConfig) -> String {
         "{}|{}|{}|{:?}|{}|{:?}",
         config.speech.model_dir.display(),
         config.speech.runtime_dir.display(),
-        reader_core::launch::speech_device(config.speech.device),
+        config.speech.device.as_str(),
         config.speech.provider,
         credentials,
         config.speech.selection.single.webgpu_adapter_index()
@@ -6728,7 +6601,7 @@ fn with_ocr_worker<T>(
         reader_core::OcrProvider::LocalPaddle => "local_paddle",
         _ => "openai_compatible",
     };
-    let device = reader_core::launch::ocr_device(config.ocr.device);
+    let device = config.ocr.device.as_str();
     let fingerprint = format!(
         "{}|{}|{}|{}|{}|{:?}|{max_image_pixels}|{:?}",
         serde_json::to_string(&config.ocr.provider)?,
@@ -6921,7 +6794,7 @@ fn prepare_ocr(
             write_json_frame(
                 &mut worker.input,
                 &WorkerRequest::Prepare {
-                    device: reader_core::launch::speech_device(config.ocr.device).into(),
+                    device: config.ocr.device.as_str().into(),
                 },
             )?;
             loop {
@@ -11224,18 +11097,6 @@ fn copy_ocr_text(text: &str) -> Result<()> {
 
 #[cfg(test)]
 mod server_model_tests {
-    #[test]
-    fn explicit_webgpu_does_not_retry_with_cpu() {
-        use reader_core::{routing::Device, AppConfig, DevicePreference};
-
-        let mut config = AppConfig::default();
-        config.speech.device = DevicePreference::Auto;
-        config.speech.selection.single.runtime = Some("sherpa-webgpu".into());
-        assert!(super::allows_automatic_cpu_retry(&config));
-        config.speech.selection.single.device = Device::Gpu;
-        assert!(!super::allows_automatic_cpu_retry(&config));
-    }
-
     #[cfg(any(target_os = "linux", windows))]
     #[test]
     fn ocr_copy_feedback_keeps_text_on_clipboard_failure_and_expires() {

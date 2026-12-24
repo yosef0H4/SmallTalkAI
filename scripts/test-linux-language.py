@@ -65,6 +65,7 @@ def main():
         env = os.environ.copy()
         env["XDG_DATA_HOME"] = str(directory / "data")
         env["SMALLTALKAI_CONFIG"] = str(config)
+        env["SMALLTALKAI_HOME"] = str(directory / "home")
         shown = subprocess.check_output([str(ROOT / "target/release/smalltalkai-ctl"), "config-show"], env=env, text=True)
         values = {fields[1]: fields[2] for line in shown.splitlines()
                   if len(fields := line.split("\t", 2)) == 3 and fields[0] == "value"}

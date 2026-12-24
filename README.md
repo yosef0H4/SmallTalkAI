@@ -33,4 +33,4 @@ First use includes loading the model. Dictation starts loading while you talk. R
 
 If you use read-aloud often and have a compatible NVIDIA GPU, CUDA is an optional way to speed up repeat requests. It uses more memory, and the first request can still take longer. Install it under **Models → Optional accelerators**.
 
-[CLI and agent setup](docs/cli.md#agent-skills) · [Architecture](docs/architecture.md) · [Testing](docs/testing.md) · [GPL-3.0 license](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md)
+[CLI and agent setup](docs/cli.md#agent-skills) · [Architecture](docs/architecture.md) · [Testing](docs/testing.md) · [MIT license](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md)

@@ -10,7 +10,7 @@ The reported sequence is using the CapsLock shortcut as Windows Search closes, A
 
 ## What was reproduced
 
-An isolated native AHK harness called the actual CapsLock down handler without registering a global hotkey or sending input and withheld the up callback. After 870 ms the hold property was still set while Windows' asynchronous CapsLock state was up. Calling the normal up handler removed the property. Before the fix, the Windows overlay used the presence of that property as its held state. This reproduced the app-side stale state with a withheld release. The exact Start-menu sequence still needs a desktop trace. [AHK hold publisher](../../ahk/lib/Hotkeys.ahk), [Windows overlay reader](../../src/capture/overlay_windows.rs).
+An isolated native AHK harness called the actual CapsLock down handler without registering a global hotkey or sending input and withheld the up callback. After 870 ms the hold property was still set while Windows' asynchronous CapsLock state was up. Calling the normal up handler removed the property. Before the fix, the Windows overlay used the presence of that property as its held state. This reproduced the app-side stale state with a withheld release. The exact Start-menu sequence still needs a desktop trace. [AHK hold publisher](../../ahk/lib/Hotkeys.ahk), [Windows overlay reader](../../src/capture/overlay_win32.rs).
 
 ## Fix and verification
 

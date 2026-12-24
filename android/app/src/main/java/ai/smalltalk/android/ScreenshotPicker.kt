@@ -2,7 +2,6 @@ package ai.smalltalk.android
 
 import android.annotation.SuppressLint
 import android.content.Context
-import android.content.res.ColorStateList
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
@@ -27,7 +26,7 @@ class ScreenshotPicker(context: Context, palette: Palette, strings: Strings, pri
     private val shade = Paint().apply { color = 0x88000000.toInt() }
     private val smooth = Paint(Paint.FILTER_BITMAP_FLAG)
     private val edge = Paint().apply {
-        color = Palette.dark.accent // Light in both themes: it is drawn over a darkened picture.
+        color = Palette.dark.thumb // Light in both themes: it is drawn over a darkened picture.
         style = Paint.Style.STROKE
         strokeWidth = dp(3f).toFloat()
     }
@@ -40,16 +39,15 @@ class ScreenshotPicker(context: Context, palette: Palette, strings: Strings, pri
     private var dragging = false
     private var answered = false
     private val full = ImageView(context).apply {
-        setImageResource(R.drawable.key_full)
-        imageTintList = ColorStateList.valueOf(palette.ink)
+        setImageDrawable(Glyph(context, R.drawable.key_full, palette.ink))
         scaleType = ImageView.ScaleType.CENTER
         contentDescription = strings.t("android.float.full")
-        background = Bevel(palette, palette.raised, dp(1f).toFloat())
-        alpha = 0.85f
+        background = Bevel(context, palette, follows = true)
+        accessibilityDelegate = named(android.widget.Button::class.java)
         setOnClickListener { finish(screen()) }
     }
 
-    private fun dp(value: Float) = (value * resources.displayMetrics.density).toInt()
+    private fun dp(value: Float) = context.dp(value)
 
     init {
         setWillNotDraw(false)

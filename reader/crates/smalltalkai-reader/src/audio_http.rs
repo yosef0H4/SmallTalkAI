@@ -103,7 +103,7 @@ mod tests {
         reply.read_exact(&mut chunk)?;
         assert_eq!(
             std::str::from_utf8(&chunk)?,
-            "data: {\"delta\":\"first\",\"type\":\"transcript.text.delta\"}\n\n"
+            "data: {\"type\":\"transcript.text.delta\",\"delta\":\"first\"}\n\n"
         );
         finish.send(())?;
         sender.join().unwrap()?;

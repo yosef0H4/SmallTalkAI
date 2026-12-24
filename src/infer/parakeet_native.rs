@@ -315,9 +315,9 @@ unsafe fn vulkan_devices() -> Result<Vec<VulkanAdapter>> {
     result
 }
 
-#[cfg_attr(not(target_os = "android"), derive(serde::Serialize))]
+#[derive(serde::Serialize)]
 pub(crate) struct VulkanAdapter {
-    #[cfg_attr(not(target_os = "android"), serde(skip))]
+    #[serde(skip)]
     index: usize,
     id: String,
     vendor_id: u32,

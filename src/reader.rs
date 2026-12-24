@@ -1,6 +1,6 @@
 //! Host bridge to the optional reading controller. No inference runs here.
 use anyhow::{Context, Result};
-use reader_core::{AppConfig, ConfigStore};
+use reader_core::AppConfig;
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -12,8 +12,9 @@ pub fn data_dir() -> PathBuf {
     }
     crate::config::AppConfig::local_data_dir().join("reader")
 }
-pub fn store() -> ConfigStore {
-    ConfigStore::new(data_dir().join("config.json"))
+/// Reading settings are the "reading" section of the shared settings file.
+pub fn config_file() -> PathBuf {
+    crate::config::AppConfig::config_path()
 }
 pub fn defaults() -> AppConfig {
     let mut config = AppConfig::default();
@@ -35,16 +36,7 @@ pub fn defaults() -> AppConfig {
     config
 }
 pub fn load() -> Result<AppConfig> {
-    if !store().path().exists() {
-        return Ok(defaults());
-    }
-    store().load()
-}
-pub fn initialize() -> Result<()> {
-    if !store().path().exists() {
-        let _ = store().save(defaults(), 1)?;
-    }
-    Ok(())
+    Ok(crate::config::AppConfig::load()?.reading)
 }
 pub fn command(args: &[&str]) -> Result<String> {
     command_input(args, None)
@@ -190,9 +182,6 @@ fn command_in_profile(
             "smalltalkai-readerctl"
         });
     anyhow::ensure!(executable.is_file(), "Reading components are not installed");
-    if args != ["stop"] {
-        initialize()?;
-    }
     let mut command = Command::new(executable);
     if headless {
         command.env("SMALLTALKAI_READER_NO_DESKTOP", "1");
@@ -202,7 +191,7 @@ fn command_in_profile(
         .args(args)
         .env("SMALLTALKAI_EMBEDDED_READER", "1")
         .env("SMALLTALKAI_READER_DATA", profile)
-        .env("SMALLTALKAI_READER_CONFIG", store().path())
+        .env("SMALLTALKAI_READER_CONFIG", config_file())
         .stdin(if input.is_some() {
             Stdio::piped()
         } else {
@@ -539,13 +528,16 @@ pub fn model_event_text(event: &Value, locale: crate::localization::Locale) -> S
     } else {
         String::new()
     };
-    crate::localization::translate(locale, &key, &[("language", &language)])
+    let text = crate::localization::translate(locale, &key, &[("language", &language)])
         .split_whitespace()
         .collect::<Vec<_>>()
-        .join(" ")
-        .trim_start_matches('·')
-        .trim()
-        .to_owned()
+        .join(" ");
+    let text = text.trim_start_matches('·').trim();
+    // Without a language the sentence starts with its second word.
+    let mut letters = text.chars();
+    letters.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(letters).collect()
+    })
 }
 
 /// Show only the latest lifecycle state for each feature and model.
@@ -613,30 +605,30 @@ mod hud_formatter_tests {
         let text = model_events_text(&status, Locale::En, 103);
         assert!(!text.contains("Kokoro"));
         assert!(
-            text.contains("English voice loading")
-                && text.contains("Arabic text recognition loading")
+            text.contains("English voice is loading")
+                && text.contains("Arabic text from pictures is loading")
         );
         assert!(!text.contains("Supertonic") && !text.contains("Paddle"));
         status["model_events"].as_array_mut().unwrap().push(json!(
             {"sequence": 4, "happened_unix_ms": 103, "feature": "ocr", "model": "paddle-ar-en", "language": "ar", "event": "loaded"}
         ));
         let text = model_events_text(&status, Locale::En, 104);
-        assert!(text.contains("Arabic text recognition ready"));
-        assert!(!text.contains("Arabic text recognition loading"));
+        assert!(text.contains("Arabic text from pictures is ready"));
+        assert!(!text.contains("Arabic text from pictures is loading"));
     }
 
     #[test]
     fn lifecycle_notices_use_route_language_and_never_identifiers() {
         let event = json!({"feature": "tts", "model": "secret-model", "runtime": "cuda", "language": "ar-SA", "event": "loaded"});
-        assert_eq!(model_event_text(&event, Locale::En), "Arabic voice ready");
         assert_eq!(
-            model_event_text(&event, Locale::Ar),
-            "العربية · القراءة جاهزة"
+            model_event_text(&event, Locale::En),
+            "Arabic voice is ready"
         );
+        assert_eq!(model_event_text(&event, Locale::Ar), "العربية · الصوت جاهز");
         let unknown = json!({"feature": "ocr", "model": "secret-model", "language": "auto", "event": "loading"});
         assert_eq!(
             model_event_text(&unknown, Locale::En),
-            "text recognition loading…"
+            "Text from pictures is loading…"
         );
     }
 
@@ -644,7 +636,7 @@ mod hud_formatter_tests {
     fn read_along_wait_and_failure_show_the_actual_reason() {
         let waiting = json!({"notice_text":"Read-along waiting for selected window"});
         let text = super::hud_text(&waiting, Locale::En, 0).0;
-        assert!(text.contains("Return to reading window"));
+        assert!(text.contains("Go back to the window you were reading"));
         assert!(!text.contains("Reading failed"));
         let failed =
             json!({"notice_text":"Read-along OCR failed: no readable text in the selected region"});
@@ -682,10 +674,10 @@ mod hud_formatter_tests {
         status["notice_text"] = json!("reader.ocr_clipboard_failed");
         let text = super::hud_text(&status, Locale::En, 0).0;
         assert!(text.contains("مرحبا from the screen"));
-        assert!(text.contains("Could not write to the clipboard"));
+        assert!(text.contains("Could not copy the text"));
         status["notice_text"] = json!("reader.ocr_empty");
         let text = super::hud_text(&status, Locale::En, 0).0;
-        assert!(text.contains("No text found in the selected area"));
+        assert!(text.contains("There is no text there"));
         assert!(!text.contains("مرحبا from the screen"));
     }
 
@@ -714,7 +706,7 @@ mod hud_formatter_tests {
         let (text, active) = super::hud_text(&status, Locale::En, 0);
         assert!(active);
         assert!(text.contains("The current passage."));
-        assert!(text.contains("Recognizing text"));
+        assert!(text.contains("Getting the text"));
         assert!(!text.contains("Text copied"));
     }
 
@@ -756,7 +748,7 @@ mod hud_formatter_tests {
             0,
         )
         .0;
-        assert!(text.contains("Retrying 3/5"), "{text}");
+        assert!(text.contains("Trying again (3/5"), "{text}");
         assert!(!text.contains("Reading failed"));
     }
     #[test]
@@ -793,13 +785,13 @@ mod hud_formatter_tests {
         status["activity"]["message_id"] = json!("reader.phase.synthesizing");
         status["model_events"][0]["event"] = json!("loaded");
         let text = super::hud_text(&status, Locale::En, 101).0;
-        assert_eq!(text.lines().nth(1), Some("🔊 Generating speech… · English"));
-        assert_eq!(text.lines().nth(2), Some("English voice ready"));
+        assert_eq!(text.lines().nth(1), Some("🔊 Making the voice… · English"));
+        assert_eq!(text.lines().nth(2), Some("English voice is ready"));
 
         status["state"] = json!("preparing");
         status["activity"] = json!({"phase": "idle"});
         let text = super::hud_text(&status, Locale::En, 3100).0;
-        assert_eq!(text.lines().nth(1), Some("🔊 Preparing…"));
+        assert_eq!(text.lines().nth(1), Some("🔊 Getting ready…"));
     }
 
     #[test]
@@ -821,9 +813,12 @@ mod hud_formatter_tests {
             .next()
             .unwrap()
             .contains("Text from the current page."));
-        assert_eq!(text.lines().nth(1), Some("🔍 Recognizing text…"));
+        assert_eq!(text.lines().nth(1), Some("🔍 Getting the text…"));
         assert!(text.lines().nth(2).unwrap().starts_with("📄 Next page"));
-        assert_eq!(text.lines().nth(3), Some("English text recognition ready"));
+        assert_eq!(
+            text.lines().nth(3),
+            Some("English text from pictures is ready")
+        );
     }
 
     #[test]
@@ -832,7 +827,7 @@ mod hud_formatter_tests {
         let (text, active) = super::hud_text(&status, Locale::En, 0);
         assert!(active);
         assert!(text.contains("Audio is playing now."));
-        assert!(text.contains("Next page · recognizing text"));
+        assert!(text.contains("Next page · getting the text"));
         assert!(!text.contains("Preparing"));
         assert!(!super::shortcut_hints_enabled(&status, true));
         assert!(super::shortcut_hints_enabled(
@@ -967,7 +962,8 @@ fn preflight(name: &str) -> Result<bool> {
                 warn(&message);
                 anyhow::bail!("{message}");
             }
-            let overlay = crate::capture::overlay::OverlayHandle::spawn()?;
+            let overlay = crate::capture::overlay::OverlayHandle::spawn_reader()?;
+            overlay.set_theme(config.general.ui_theme);
             overlay.set_locale(crate::localization::current());
             overlay.notify_warning(message.clone(), Duration::from_secs(6));
             // This disposable helper owns its notice for its visible lifetime.

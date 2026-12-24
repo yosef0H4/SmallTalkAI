@@ -11,6 +11,8 @@ pub mod local_client;
 pub mod local_ipc;
 pub mod native_paths;
 pub mod paddle;
+#[cfg(target_os = "android")]
+pub mod phone;
 pub mod processing;
 pub mod processor;
 pub mod program_cache;

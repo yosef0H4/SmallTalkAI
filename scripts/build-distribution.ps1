@@ -106,7 +106,7 @@ if ((Get-Item -LiteralPath $DesktopExe).VersionInfo.FileDescription -ne 'SmallTa
     throw 'SmallTalkAI.exe has incorrect process metadata'
 }
 
-foreach ($Name in @('smalltalkai-capture.exe','smalltalkai-infer.exe','smalltalkai-ctl.exe','smalltalkai-settings.exe','smalltalkai-settings-window.exe','smalltalkai-reader.exe','smalltalkai-readerctl.exe','smalltalkai-tts.exe','smalltalkai-ocr.exe','smalltalkai-reader-hud.exe')) {
+foreach ($Name in @('smalltalkai-capture.exe','smalltalkai-infer.exe','smalltalkai-ctl.exe','smalltalkai-settings.exe','smalltalkai-reader.exe','smalltalkai-readerctl.exe','smalltalkai-tts.exe','smalltalkai-ocr.exe','smalltalkai-reader-hud.exe')) {
     Copy-Item -LiteralPath (Join-Path $ResolvedTargetDir "release\$Name") -Destination $Runtime -Force
 }
 $BundledRuntimeIds = @('parakeet-vulkan-windows', 'crispasr-cpu-windows', 'crispasr-vulkan-windows', 'sherpa-cpu-windows', 'paddle-webgpu-windows')
@@ -137,7 +137,6 @@ New-Item -ItemType Directory -Path (Join-Path $Portable 'licenses') -Force | Out
 Copy-Item -LiteralPath (Join-Path $Root 'assets\language\LICENSE-CC-BY-SA-3.0.txt') -Destination (Join-Path $Portable 'licenses') -Force
 Copy-Item -LiteralPath (Join-Path $Root 'assets\language\ATTRIBUTION.md') -Destination (Join-Path $Portable 'licenses\fastText-ATTRIBUTION.md') -Force
 Copy-Item -LiteralPath (Join-Path $Root 'assets\fonts\LICENSE-NotoSansArabic.txt') -Destination (Join-Path $Portable 'licenses') -Force
-Copy-Item -LiteralPath (Join-Path $Root 'web\settings\public\settings-sans-license.txt') -Destination (Join-Path $Portable 'licenses') -Force
 Copy-Item -LiteralPath (Join-Path $Root 'assets\fonts\LICENSE-JetBrainsMono.txt') -Destination (Join-Path $Portable 'licenses') -Force
 Copy-Item -LiteralPath (Join-Path $Root 'THIRD_PARTY_NOTICES.md') -Destination $Portable -Force
 Copy-Item -LiteralPath (Join-Path $Root 'START_HERE.txt') -Destination $Portable -Force
@@ -163,7 +162,6 @@ $Required = @(
     'runtime\action-replay.ahk',
     'runtime\icons\smalltalkai.ico',
     'runtime\icons\book.ico',
-    'runtime\icons\LICENSE-NOTO-EMOJI.txt',
     'runtime\AutoHotkey64.exe',
     'SmallTalkAI.exe',
     'runtime\smalltalkai-capture.exe',
@@ -171,7 +169,6 @@ $Required = @(
     'runtime\smalltalkai-ctl.exe',
     'runtime\smalltalkai-settings.exe',
     'runtime\sherpa-webgpu\sherpa-onnx-c-api.dll',
-    'runtime\smalltalkai-settings-window.exe',
     'runtime\smalltalkai-reader.exe',
     'runtime\smalltalkai-readerctl.exe',
     'runtime\smalltalkai-tts.exe',

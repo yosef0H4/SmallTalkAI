@@ -6,7 +6,6 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-pub const CONFIG_SCHEMA_VERSION: u32 = 10;
 #[cfg(target_os = "linux")]
 pub const LINUX_DESKTOP_ID: &str = "io.github.yosef0H4.smalltalkai";
 static TEMP_FILE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
@@ -101,7 +100,6 @@ impl TextDeliveryMode {
 #[serde(rename_all = "snake_case")]
 pub enum LinuxHotkeyBackend {
     #[default]
-    Auto,
     Portal,
     X11,
     Desktop,
@@ -174,10 +172,9 @@ impl SmartPasteRule {
 #[serde(rename_all = "snake_case")]
 #[value(rename_all = "snake_case")]
 pub enum InferenceDevice {
+    #[default]
     Cpu,
     Gpu,
-    #[default]
-    Auto,
 }
 
 impl InferenceDevice {
@@ -185,24 +182,8 @@ impl InferenceDevice {
         match self {
             Self::Cpu => "cpu",
             Self::Gpu => "gpu",
-            Self::Auto => "auto",
         }
     }
-
-    pub fn effective(self) -> Self {
-        match self {
-            Self::Auto => auto_inference_device(),
-            other => other,
-        }
-    }
-}
-
-fn default_true() -> bool {
-    true
-}
-
-pub fn auto_inference_device() -> InferenceDevice {
-    InferenceDevice::Auto
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, ValueEnum, Default)]
@@ -304,14 +285,6 @@ pub enum ShortcutHintMode {
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
-pub enum CleanupProvider {
-    #[default]
-    OpenAiCompatible,
-    ChatGpt,
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
-#[serde(rename_all = "snake_case")]
 pub enum ReasoningEffort {
     None,
     #[default]
@@ -360,17 +333,85 @@ Rules:
 - Return only the cleaned transcript, with no explanation, labels, or quotation marks."#;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
 pub struct AppConfig {
-    pub schema_version: u32,
     pub general: GeneralConfig,
     pub audio: AudioConfig,
     pub speech: SpeechConfig,
     pub output: OutputConfig,
     pub cleanup: CleanupConfig,
+    pub subtitles: SubtitlesConfig,
     pub diagnostics: DiagnosticsConfig,
+    pub reading: reader_core::AppConfig,
+    /// Only written on Android, or when someone set it by hand.
+    #[serde(skip_serializing_if = "PhoneConfig::unused")]
+    pub android: PhoneConfig,
+}
+
+/// What only a phone has: its keyboard, and the reader that floats over other apps.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct PhoneConfig {
+    /// Languages of the keyboard. Empty means the phone's own.
+    pub languages: Vec<String>,
+    pub talk_mode: TalkMode,
+    pub auto_start: bool,
+    pub auto_return: bool,
+    pub haptics: bool,
+    pub move_words: bool,
+    pub delete_words: bool,
+    pub hand: Hand,
+    pub float_copies: bool,
+    pub float_shots: FloatShots,
+}
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum TalkMode {
+    #[default]
+    Both,
+    Toggle,
+    Hold,
+}
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Hand {
+    Left,
+    Right,
+    #[default]
+    Full,
+}
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum FloatShots {
+    Off,
+    #[default]
+    Read,
+    Copy,
+}
+impl PhoneConfig {
+    fn unused(&self) -> bool {
+        !cfg!(target_os = "android") && *self == Self::default()
+    }
+}
+impl Default for PhoneConfig {
+    fn default() -> Self {
+        Self {
+            languages: Vec::new(),
+            talk_mode: TalkMode::default(),
+            auto_start: true,
+            auto_return: true,
+            haptics: true,
+            move_words: true,
+            delete_words: true,
+            hand: Hand::default(),
+            float_copies: true,
+            float_shots: FloatShots::default(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
 pub struct GeneralConfig {
     pub enabled: bool,
     pub recording_mode: RecordingMode,
@@ -378,9 +419,10 @@ pub struct GeneralConfig {
     pub toggle_delivery_hotkey: String,
     pub cancel_hotkey: String,
     pub toggle_cleanup_hotkey: String,
+    pub subtitles_hotkey: String,
+    pub subtitles_lock_hotkey: String,
     pub retry_delivery_hotkey: String,
     pub show_shortcuts_hotkey: String,
-    #[serde(default)]
     pub show_shortcuts_mode: ShortcutHintMode,
     pub shortcut_reminders: bool,
     pub linux_hotkey_backend: LinuxHotkeyBackend,
@@ -388,9 +430,17 @@ pub struct GeneralConfig {
     pub start_at_login: bool,
     pub ui_theme: UiTheme,
     pub ui_language: UiLanguage,
+    /// Starts reading as soon as a file is opened in Settings.
+    pub read_on_open: bool,
+    /// The welcome questions were answered or skipped.
+    pub setup_done: bool,
+    /// The first run has picked what fits this computer. Later choices are the user's.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub fitted: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
 pub struct AudioConfig {
     pub preferred_device_id: String,
     pub gain: f32,
@@ -398,15 +448,15 @@ pub struct AudioConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
 pub struct SpeechConfig {
-    #[serde(default)]
     pub processing_mode: reader_core::processing::ProcessingMode,
-    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub remote_languages: std::collections::BTreeMap<String, reader_core::routing::RemoteRoute>,
     pub provider: SpeechProvider,
     pub remote_openai_compatible: RemoteSttConfig,
     pub inference_device: InferenceDevice,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub vulkan_adapter: Option<String>,
     pub runtime_dir: String,
     pub language_devices: std::collections::BTreeMap<String, InferenceDevice>,
@@ -415,15 +465,12 @@ pub struct SpeechConfig {
     pub selection_mode: ModelSelectionMode,
     pub single_model_filename: Option<String>,
     pub language_models: std::collections::BTreeMap<String, Option<String>>,
-    #[serde(default)]
     pub fallback_language: Option<String>,
     /// Spoken language for the single model: "auto" or an ISO 639-1 code.
-    #[serde(default = "auto_transcription_language")]
     pub transcription_language: String,
     pub idle_worker_timeout_secs: u64,
     pub worker_shutdown_grace_ms: u64,
     /// Ends a speech worker that stops answering, so dictation never hangs forever.
-    #[serde(default)]
     pub watchdog: WatchdogConfig,
 }
 
@@ -450,15 +497,13 @@ impl Default for WatchdogConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
 pub struct RemoteSttConfig {
-    #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub prompt: String,
-    #[serde(
-        default = "remote_uses_feature_key",
-        skip_serializing_if = "remote_feature_key_default"
-    )]
+    #[serde(skip_serializing_if = "remote_feature_key_default")]
     pub use_feature_key: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub key_slot: Option<String>,
     pub base_url: String,
     pub model: String,
@@ -472,9 +517,6 @@ fn auto_transcription_language() -> String {
 
 fn remote_feature_key_default(value: &bool) -> bool {
     *value
-}
-fn remote_uses_feature_key() -> bool {
-    true
 }
 impl SpeechConfig {
     pub fn provider_for(&self, language: &str) -> SpeechProvider {
@@ -540,6 +582,7 @@ impl SpeechConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
 pub struct OutputConfig {
     pub delivery_mode: TextDeliveryMode,
     pub enabled_delivery_modes: Vec<TextDeliveryMode>,
@@ -551,7 +594,6 @@ pub struct OutputConfig {
     pub remove_punctuation: bool,
     pub lowercase: bool,
     /// With lowercase on, keep the lone pronoun "I" (and I'm, I'll...) capitalized.
-    #[serde(default = "default_true")]
     pub capitalize_i: bool,
 }
 impl OutputConfig {
@@ -582,6 +624,7 @@ impl OutputConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
 pub struct DiagnosticsConfig {
     pub log_level: LogLevel,
     pub diagnostic_overlay: bool,
@@ -590,36 +633,20 @@ pub struct DiagnosticsConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
 pub struct CleanupConfig {
     pub enabled: bool,
-    pub provider: CleanupProvider,
-    #[serde(default = "default_cleanup_prompt")]
-    pub prompt: String,
-    pub timeout_ms: u64,
-    pub max_output_tokens: u32,
-    pub openai_compatible: OpenAiCompatibleConfig,
-    pub chatgpt: ChatGptConfig,
-    pub screenshot: ScreenshotConfig,
-}
-
-fn default_cleanup_prompt() -> String {
-    DEFAULT_CLEANUP_PROMPT.to_owned()
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct OpenAiCompatibleConfig {
     pub base_url: String,
     pub model: String,
     pub reasoning_effort: ReasoningEffort,
+    pub prompt: String,
+    pub screenshot: ScreenshotConfig,
+    pub timeout_ms: u64,
+    pub max_output_tokens: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct ChatGptConfig {
-    pub model: String,
-    pub reasoning_effort: ReasoningEffort,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
 pub struct ScreenshotConfig {
     pub enabled: bool,
     pub scope: ScreenshotScope,
@@ -628,152 +655,248 @@ pub struct ScreenshotConfig {
     pub jpeg_quality: u8,
 }
 
-impl Default for AppConfig {
+/// Live subtitles over whatever is playing.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct SubtitlesConfig {
+    pub source: SubtitleSource,
+    /// Program name of the app to listen to, when `source` is "app".
+    pub app: String,
+    /// File name of any dictation model. Empty means the recommended one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// "auto" or an ISO 639-1 code.
+    pub language: String,
+    pub device: InferenceDevice,
+    /// Which speech engine to use, for a computer with more than one. Normally left out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub runtime: Option<String>,
+    /// Which graphics card to use, for a computer with more than one. Normally left out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub graphics_card: Option<String>,
+    /// Points, as in a text editor.
+    pub text_size: u32,
+    pub lines: u32,
+    /// Percent. 0 shows only the words, 100 hides what is behind them.
+    pub background: u32,
+    /// Percent of the screen: the middle of the subtitles, their lower edge, and their width.
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+}
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SubtitleSource {
+    #[default]
+    Computer,
+    App,
+    Microphone,
+}
+impl Default for SubtitlesConfig {
     fn default() -> Self {
         Self {
-            schema_version: CONFIG_SCHEMA_VERSION,
-            general: GeneralConfig {
-                enabled: true,
-                recording_mode: if cfg!(target_os = "linux") {
-                    RecordingMode::Toggle
-                } else {
-                    RecordingMode::Hold
-                },
-                record_hotkey: if cfg!(target_os = "linux") {
-                    "Meta+Z"
-                } else {
-                    "CapsLock+S"
-                }
-                .to_owned(),
-                toggle_delivery_hotkey: "None".to_owned(),
-                cancel_hotkey: if cfg!(target_os = "linux") {
-                    "Meta+X"
-                } else {
-                    "CapsLock+X"
-                }
-                .to_owned(),
-                toggle_cleanup_hotkey: "None".to_owned(),
-                retry_delivery_hotkey: "None".to_owned(),
-                show_shortcuts_hotkey: if cfg!(windows) { "CapsLock" } else { "None" }.to_owned(),
-                show_shortcuts_mode: ShortcutHintMode::Hold,
-                shortcut_reminders: true,
-                linux_hotkey_backend: LinuxHotkeyBackend::Auto,
-                capslock_behavior: CapsLockBehavior::PreserveTap,
-                start_at_login: false,
-                ui_theme: UiTheme::default(),
-                ui_language: UiLanguage::Auto,
-            },
-            audio: AudioConfig {
-                preferred_device_id: String::new(),
-                gain: 1.0,
-                stop_grace_ms: 250,
-            },
-            speech: SpeechConfig {
-                processing_mode: Default::default(),
-                remote_languages: Default::default(),
-                provider: SpeechProvider::Local,
-                remote_openai_compatible: RemoteSttConfig {
-                    prompt: String::new(),
-                    key_slot: None,
-                    use_feature_key: true,
-                    base_url: String::new(),
-                    model: String::new(),
-                    fallback_to_local: true,
-                    timeout_ms: 180_000,
-                },
-                inference_device: InferenceDevice::Auto,
-                vulkan_adapter: None,
-                runtime_dir: reader_core::routing::bundled_default(
-                    reader_core::routing::Feature::Stt,
-                )
-                .and_then(|runtime| runtime.asset)
-                .and_then(|id| reader_core::routing::bundled_asset(&id))
-                .map(|path| path.to_string_lossy().into_owned())
-                .unwrap_or_default(),
-                language_devices: Default::default(),
-                language_runtimes: Default::default(),
-                model_dir: default_model_dir(),
-                selection_mode: ModelSelectionMode::FollowKeyboard,
-                single_model_filename: None,
-                language_models: Default::default(),
-                transcription_language: auto_transcription_language(),
-                fallback_language: Some("en".into()),
-                idle_worker_timeout_secs: 180,
-                worker_shutdown_grace_ms: 2_000,
-                watchdog: WatchdogConfig::default(),
-            },
-            output: OutputConfig {
-                delivery_mode: if cfg!(windows) {
-                    TextDeliveryMode::SmartPaste
-                } else {
-                    TextDeliveryMode::Type
-                },
-                enabled_delivery_modes: vec![TextDeliveryMode::SmartPaste, TextDeliveryMode::Type],
-                smart_paste_rules: SmartPasteRule::defaults(),
-                paced_typing_enabled: false,
-                typing_speed_wpm: 2000,
-                preserve_clipboard: true,
-                trailing_space: true,
-                remove_punctuation: false,
-                lowercase: false,
-                capitalize_i: true,
-            },
-            cleanup: CleanupConfig {
-                enabled: false,
-                provider: CleanupProvider::OpenAiCompatible,
-                prompt: DEFAULT_CLEANUP_PROMPT.to_owned(),
-                timeout_ms: 30_000,
-                max_output_tokens: 2_048,
-                openai_compatible: OpenAiCompatibleConfig {
-                    base_url: String::new(),
-                    model: String::new(),
-                    reasoning_effort: ReasoningEffort::None,
-                },
-                chatgpt: ChatGptConfig {
-                    model: String::new(),
-                    reasoning_effort: ReasoningEffort::Low,
-                },
-                screenshot: ScreenshotConfig {
-                    enabled: false,
-                    scope: ScreenshotScope::ActiveWindow,
-                    excluded_apps: vec![
-                        "1password".to_owned(),
-                        "bitwarden".to_owned(),
-                        "keepass".to_owned(),
-                        "lastpass".to_owned(),
-                        "proton pass".to_owned(),
-                    ],
-                    max_edge_pixels: 1_600,
-                    jpeg_quality: 85,
-                },
-            },
-            diagnostics: DiagnosticsConfig {
-                log_level: LogLevel::Normal,
-                diagnostic_overlay: false,
-                log_transcripts: false,
-                clipboard_buffer_notices: false,
+            source: SubtitleSource::default(),
+            app: String::new(),
+            model: None,
+            language: auto_transcription_language(),
+            device: InferenceDevice::Cpu,
+            runtime: None,
+            graphics_card: None,
+            text_size: 18,
+            lines: 2,
+            background: 70,
+            x: 50.0,
+            y: 92.0,
+            width: if cfg!(target_os = "android") {
+                92.0
+            } else {
+                50.0
             },
         }
     }
 }
+impl SubtitlesConfig {
+    pub const TEXT_SIZE: std::ops::RangeInclusive<u32> = 8..=72;
+    pub const LINES: std::ops::RangeInclusive<u32> = 1..=8;
+}
 
-fn default_model_dir() -> String {
-    #[cfg(windows)]
-    {
-        r"external\parakeet-runtime\models".to_owned()
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            general: Default::default(),
+            audio: Default::default(),
+            speech: Default::default(),
+            output: Default::default(),
+            cleanup: Default::default(),
+            subtitles: Default::default(),
+            diagnostics: Default::default(),
+            reading: crate::reader::defaults(),
+            android: Default::default(),
+        }
     }
-    #[cfg(target_os = "linux")]
-    {
-        linux_model_dir(
-            &runtime_root(),
-            &dirs::data_local_dir().unwrap_or_else(|| PathBuf::from(".")),
-        )
-        .to_string_lossy()
-        .into_owned()
+}
+
+impl Default for GeneralConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            recording_mode: if cfg!(target_os = "linux") {
+                RecordingMode::Toggle
+            } else {
+                RecordingMode::Hold
+            },
+            record_hotkey: if cfg!(target_os = "linux") {
+                "Meta+Z"
+            } else {
+                "CapsLock+S"
+            }
+            .to_owned(),
+            toggle_delivery_hotkey: "None".to_owned(),
+            cancel_hotkey: if cfg!(target_os = "linux") {
+                "Meta+X"
+            } else {
+                "CapsLock+X"
+            }
+            .to_owned(),
+            toggle_cleanup_hotkey: "None".to_owned(),
+            subtitles_hotkey: "None".to_owned(),
+            subtitles_lock_hotkey: "None".to_owned(),
+            retry_delivery_hotkey: "None".to_owned(),
+            show_shortcuts_hotkey: if cfg!(windows) { "CapsLock" } else { "None" }.to_owned(),
+            show_shortcuts_mode: ShortcutHintMode::Hold,
+            shortcut_reminders: true,
+            linux_hotkey_backend: LinuxHotkeyBackend::Portal,
+            capslock_behavior: CapsLockBehavior::PreserveTap,
+            start_at_login: false,
+            ui_theme: UiTheme::default(),
+            ui_language: UiLanguage::Auto,
+            read_on_open: false,
+            setup_done: false,
+            fitted: false,
+        }
     }
-    #[cfg(all(not(windows), not(target_os = "linux")))]
-    {
-        "external/parakeet-runtime/models".to_owned()
+}
+
+impl Default for AudioConfig {
+    fn default() -> Self {
+        Self {
+            preferred_device_id: String::new(),
+            gain: 1.0,
+            stop_grace_ms: 250,
+        }
+    }
+}
+
+impl Default for RemoteSttConfig {
+    fn default() -> Self {
+        Self {
+            prompt: String::new(),
+            key_slot: None,
+            use_feature_key: true,
+            base_url: String::new(),
+            model: String::new(),
+            fallback_to_local: true,
+            timeout_ms: 180_000,
+        }
+    }
+}
+
+impl Default for SpeechConfig {
+    fn default() -> Self {
+        Self {
+            processing_mode: Default::default(),
+            remote_languages: Default::default(),
+            provider: SpeechProvider::Local,
+            remote_openai_compatible: Default::default(),
+            // The first run changes this to the graphics card on a computer with a fast one.
+            inference_device: InferenceDevice::Cpu,
+            vulkan_adapter: None,
+            runtime_dir: reader_core::routing::bundled_default(reader_core::routing::Feature::Stt)
+                .and_then(|runtime| runtime.asset)
+                .and_then(|id| reader_core::routing::bundled_asset(&id))
+                .map(|path| path.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            language_devices: Default::default(),
+            language_runtimes: Default::default(),
+            model_dir: "models".to_owned(),
+            selection_mode: if cfg!(target_os = "android") {
+                ModelSelectionMode::SingleModel
+            } else {
+                ModelSelectionMode::FollowKeyboard
+            },
+            single_model_filename: None,
+            language_models: Default::default(),
+            transcription_language: auto_transcription_language(),
+            fallback_language: Some("en".into()),
+            idle_worker_timeout_secs: 180,
+            worker_shutdown_grace_ms: 2_000,
+            watchdog: WatchdogConfig::default(),
+        }
+    }
+}
+
+impl Default for OutputConfig {
+    fn default() -> Self {
+        Self {
+            delivery_mode: if cfg!(windows) {
+                TextDeliveryMode::SmartPaste
+            } else {
+                TextDeliveryMode::Type
+            },
+            enabled_delivery_modes: vec![TextDeliveryMode::SmartPaste, TextDeliveryMode::Type],
+            smart_paste_rules: SmartPasteRule::defaults(),
+            paced_typing_enabled: false,
+            typing_speed_wpm: 2000,
+            preserve_clipboard: true,
+            trailing_space: true,
+            remove_punctuation: false,
+            lowercase: false,
+            capitalize_i: true,
+        }
+    }
+}
+
+impl Default for ScreenshotConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            scope: ScreenshotScope::ActiveWindow,
+            excluded_apps: vec![
+                "1password".to_owned(),
+                "bitwarden".to_owned(),
+                "keepass".to_owned(),
+                "lastpass".to_owned(),
+                "proton pass".to_owned(),
+            ],
+            max_edge_pixels: 1_600,
+            jpeg_quality: 85,
+        }
+    }
+}
+
+impl Default for CleanupConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            base_url: String::new(),
+            model: String::new(),
+            reasoning_effort: ReasoningEffort::None,
+            prompt: DEFAULT_CLEANUP_PROMPT.to_owned(),
+            screenshot: Default::default(),
+            timeout_ms: 30_000,
+            max_output_tokens: 2_048,
+        }
+    }
+}
+
+impl Default for DiagnosticsConfig {
+    fn default() -> Self {
+        Self {
+            log_level: LogLevel::Normal,
+            diagnostic_overlay: false,
+            log_transcripts: false,
+            clipboard_buffer_notices: false,
+        }
     }
 }
 
@@ -804,12 +927,6 @@ pub fn parakeet_native_library_candidates(runtime: &Path) -> Vec<PathBuf> {
 
 impl AppConfig {
     pub fn validate(&self) -> Result<()> {
-        anyhow::ensure!(
-            self.schema_version == CONFIG_SCHEMA_VERSION,
-            "unsupported config schema_version {}; expected {}",
-            self.schema_version,
-            CONFIG_SCHEMA_VERSION
-        );
         anyhow::ensure!(
             !self.general.show_shortcuts_hotkey.trim().is_empty(),
             "show_shortcuts_hotkey must not be empty"
@@ -844,9 +961,37 @@ impl AppConfig {
             "toggle_cleanup_hotkey must not be empty"
         );
         anyhow::ensure!(
+            !self.general.subtitles_hotkey.trim().is_empty()
+                && !self.general.subtitles_lock_hotkey.trim().is_empty(),
+            "subtitles_hotkey and subtitles_lock_hotkey must not be empty"
+        );
+        anyhow::ensure!(
             self.audio.gain > 0.0 && self.audio.gain <= 10.0,
             "audio_gain must be in (0, 10]"
         );
+        let subtitles = &self.subtitles;
+        anyhow::ensure!(
+            SubtitlesConfig::TEXT_SIZE.contains(&subtitles.text_size),
+            "subtitles.text_size must be in [8, 72]"
+        );
+        anyhow::ensure!(
+            SubtitlesConfig::LINES.contains(&subtitles.lines),
+            "subtitles.lines must be in [1, 8]"
+        );
+        anyhow::ensure!(
+            subtitles.background <= 100,
+            "subtitles.background must be in [0, 100]"
+        );
+        anyhow::ensure!(
+            [subtitles.x, subtitles.y]
+                .iter()
+                .all(|at| (0.0..=100.0).contains(at))
+                && (10.0..=100.0).contains(&subtitles.width),
+            "subtitles.x and y must be in [0, 100] and width in [10, 100]"
+        );
+        if let Some(model) = &subtitles.model {
+            validate_model_filename(model)?;
+        }
         anyhow::ensure!(
             self.audio.stop_grace_ms <= 10_000,
             "audio_stop_grace_ms must be in [0, 10000]"
@@ -886,7 +1031,9 @@ impl AppConfig {
                 self.speech.remote_openai_compatible.model.len() <= 256,
                 "remote STT model must contain at most 256 characters"
             );
-            validate_remote_stt_base_url(&self.speech.remote_openai_compatible.base_url)?;
+            if !self.speech.remote_openai_compatible.base_url.is_empty() {
+                validate_remote_stt_base_url(&self.speech.remote_openai_compatible.base_url)?;
+            }
         }
 
         anyhow::ensure!(
@@ -928,21 +1075,11 @@ impl AppConfig {
             "cleanup prompt must contain 1 to 32000 characters"
         );
         if self.cleanup.enabled {
-            match self.cleanup.provider {
-                CleanupProvider::OpenAiCompatible => {
-                    anyhow::ensure!(
-                        !self.cleanup.openai_compatible.model.trim().is_empty()
-                            && self.cleanup.openai_compatible.model.len() <= 256,
-                        "cleanup model must contain 1 to 256 characters"
-                    );
-                    validate_cleanup_base_url(&self.cleanup.openai_compatible.base_url)?;
-                }
-                CleanupProvider::ChatGpt => anyhow::ensure!(
-                    !self.cleanup.chatgpt.model.trim().is_empty()
-                        && self.cleanup.chatgpt.model.len() <= 256,
-                    "ChatGPT cleanup model must contain 1 to 256 characters"
-                ),
-            }
+            anyhow::ensure!(
+                !self.cleanup.model.trim().is_empty() && self.cleanup.model.len() <= 256,
+                "cleanup model must contain 1 to 256 characters"
+            );
+            validate_cleanup_base_url(&self.cleanup.base_url)?;
         }
         anyhow::ensure!(
             (320..=4096).contains(&self.cleanup.screenshot.max_edge_pixels),
@@ -952,10 +1089,7 @@ impl AppConfig {
             (20..=100).contains(&self.cleanup.screenshot.jpeg_quality),
             "screenshot jpeg_quality must be in [20, 100]"
         );
-        anyhow::ensure!(
-            self.cleanup.enabled || !self.cleanup.screenshot.enabled,
-            "screen context requires AI cleanup"
-        );
+        self.reading.validate().context("reading")?;
         Ok(())
     }
 
@@ -963,11 +1097,11 @@ impl AppConfig {
         if let Some(path) = std::env::var_os("SMALLTALKAI_CONFIG") {
             return PathBuf::from(path);
         }
-        instance_config_dir().join("config.json")
+        home(dirs::config_dir).join("config.json")
     }
 
     pub fn local_data_dir() -> PathBuf {
-        instance_local_data_dir()
+        home(dirs::data_local_dir)
     }
 
     pub fn logs_dir() -> PathBuf {
@@ -993,285 +1127,118 @@ impl AppConfig {
         Self::load_from(&Self::config_path())
     }
 
+    /// Reads the settings file. Missing keys mean the defaults, and a mistake is reported
+    /// with its line, so a file somebody is editing by hand is never replaced.
     pub fn load_from(path: &Path) -> Result<Self> {
-        if !path.exists() {
-            let value = Self::default();
-            value.save_to(path)?;
-            return Ok(value);
-        }
-        let raw =
-            fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
-        let parsed: serde_json::Value =
-            serde_json::from_str(&raw).with_context(|| format!("parsing {}", path.display()))?;
-        Self::validate_json_schema(&parsed)?;
-        Ok(Self::normalize_json(&parsed))
+        let raw = match fs::read_to_string(path) {
+            Ok(raw) => raw,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                let value = Self::default();
+                value.save_to(path)?;
+                return Ok(value);
+            }
+            Err(error) => return Err(error).with_context(|| format!("reading {}", path.display())),
+        };
+        Self::parse(&raw).with_context(|| format!("mistake in {}", path.display()))
     }
 
-    pub fn validate_json_schema(input: &serde_json::Value) -> Result<()> {
-        if let Some(version) = input.get("schema_version") {
+    pub fn parse(raw: &str) -> Result<Self> {
+        // Notepad and PowerShell may add a byte order mark.
+        let mut config: Self = serde_json::from_str(raw.trim_start_matches('\u{feff}'))?;
+        config.tidy();
+        config.validate()?;
+        Ok(config)
+    }
+
+    /// Changes the saved settings while no other SmallTalkAI process can.
+    pub fn update<T>(change: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        let _lock = lock_config()?;
+        let mut config = Self::load()?;
+        let before = config.clone();
+        let result = change(&mut config)?;
+        config.tidy();
+        if config != before {
+            config.save()?;
+        }
+        Ok(result)
+    }
+
+    /// The value at a dotted path or JSON pointer.
+    pub fn get(&self, key: &str) -> Result<serde_json::Value> {
+        serde_json::to_value(self)?
+            .pointer(&pointer(key))
+            .cloned()
+            .with_context(|| format!("unknown setting {key}"))
+    }
+
+    /// Sets dotted paths or JSON pointers together, or changes nothing if one is wrong.
+    pub fn set<'a>(
+        &mut self,
+        changes: impl IntoIterator<Item = (&'a str, serde_json::Value)>,
+    ) -> Result<()> {
+        let mut root = serde_json::to_value(&*self)?;
+        let mut keys = Vec::new();
+        for (key, value) in changes {
+            // Empty optional values are left out of the file, so they cannot prove a key exists.
+            let empty = match &value {
+                serde_json::Value::Null => true,
+                serde_json::Value::String(text) => text.is_empty(),
+                serde_json::Value::Object(map) => map.is_empty(),
+                _ => false,
+            };
+            if !empty {
+                keys.push(key);
+            }
+            set_value(&mut root, key, value)?;
+        }
+        let mut next: Self = serde_json::from_value(root)?;
+        next.tidy();
+        next.validate()?;
+        let saved = serde_json::to_value(&next)?;
+        for key in keys {
             anyhow::ensure!(
-                version.as_u64() == Some(u64::from(CONFIG_SCHEMA_VERSION)),
-                "unsupported config schema_version {version}; expected {CONFIG_SCHEMA_VERSION}"
+                saved.pointer(&pointer(key)).is_some(),
+                "unknown setting {key}"
             );
         }
+        *self = next;
         Ok(())
     }
 
-    pub fn normalize_json(input: &serde_json::Value) -> Self {
+    /// Brings back the defaults of sections or single settings.
+    pub fn reset(&mut self, keys: &[&str]) -> Result<()> {
         let defaults = Self::default();
-        let object = input.as_object();
-        let section = |name: &str| object.and_then(|value| value.get(name));
-        let mut normalized = Self {
-            schema_version: CONFIG_SCHEMA_VERSION,
-            general: normalize_section(&defaults.general, section("general")),
-            audio: normalize_section(&defaults.audio, section("audio")),
-            speech: normalize_section(&defaults.speech, section("speech")),
-            output: normalize_section(&defaults.output, section("output")),
-            cleanup: normalize_section(&defaults.cleanup, section("cleanup")),
-            diagnostics: normalize_section(&defaults.diagnostics, section("diagnostics")),
-        };
-        // Maps have dynamic keys, unlike the fixed-section normalizer.
-        if let Some(map) = input["speech"]["remote_languages"].as_object() {
-            for (language, value) in map.iter().take(128) {
-                if valid_language_id(language) {
-                    if let Ok(route) =
-                        serde_json::from_value::<reader_core::routing::RemoteRoute>(value.clone())
-                    {
-                        if route.validate(reader_core::routing::Feature::Stt).is_ok() {
-                            normalized
-                                .speech
-                                .remote_languages
-                                .insert(language.clone(), route);
-                        }
-                    }
-                }
-            }
-        }
-        if let Some(map) = input["speech"]["language_models"].as_object() {
-            for (language, value) in map.iter().take(128) {
-                if !valid_language_id(language) {
-                    continue;
-                }
-                if value.is_null() {
-                    normalized
-                        .speech
-                        .language_models
-                        .insert(language.clone(), None);
-                } else if let Some(filename) = value
-                    .as_str()
-                    .filter(|name| validate_model_filename(name).is_ok())
-                {
-                    normalized
-                        .speech
-                        .language_models
-                        .insert(language.clone(), Some(filename.to_owned()));
-                }
-            }
-        }
-        if !valid_language_id(&normalized.speech.transcription_language) {
-            normalized.speech.transcription_language = auto_transcription_language();
-        }
-        let fallback = input["speech"]["fallback_language"]
-            .as_str()
-            .filter(|id| *id != "auto" && *id != "single" && valid_language_id(id));
-        let configured = &normalized.speech.language_models;
-        normalized.speech.fallback_language = Some(
-            fallback
-                .or_else(|| configured.get("en").and_then(Option::as_ref).map(|_| "en"))
-                .or_else(|| {
-                    configured.iter().find_map(|(id, model)| {
-                        (model.is_some() && id != "auto" && id != "single").then_some(id.as_str())
-                    })
-                })
-                .unwrap_or("en")
-                .to_owned(),
-        );
-        normalized.speech.vulkan_adapter = input["speech"]["vulkan_adapter"]
-            .as_str()
-            .filter(|id| id.len() == 32 && id.bytes().all(|digit| digit.is_ascii_hexdigit()))
-            .map(str::to_ascii_lowercase);
-        if let Some(map) = input["speech"]["language_devices"].as_object() {
-            for (language, value) in map.iter().take(128) {
-                if valid_language_id(language) {
-                    if let Ok(device) = serde_json::from_value(value.clone()) {
-                        normalized
-                            .speech
-                            .language_devices
-                            .insert(language.clone(), device);
-                    }
-                }
-            }
-        }
-        if let Some(map) = input["speech"]["language_runtimes"].as_object() {
-            let registry = reader_core::routing::registry();
-            for (language, value) in map.iter().take(128) {
-                if valid_language_id(language)
-                    && (value.is_null()
-                        || value.as_str().is_some_and(|id| {
-                            registry.runtimes.iter().any(|runtime| {
-                                runtime.feature == reader_core::routing::Feature::Stt
-                                    && runtime.id == id
-                            })
-                        }))
-                {
-                    normalized
-                        .speech
-                        .language_runtimes
-                        .insert(language.clone(), value.as_str().map(str::to_owned));
-                }
-            }
-        }
-        if normalized.general.show_shortcuts_hotkey.trim().is_empty() {
-            normalized.general.show_shortcuts_hotkey = defaults.general.show_shortcuts_hotkey;
-        }
-        if normalized.general.retry_delivery_hotkey.trim().is_empty() {
-            normalized.general.retry_delivery_hotkey = defaults.general.retry_delivery_hotkey;
-        }
-        if normalized.general.record_hotkey.trim().is_empty() {
-            normalized.general.record_hotkey = defaults.general.record_hotkey;
-        }
-        if normalized.general.toggle_delivery_hotkey.trim().is_empty() {
-            normalized.general.toggle_delivery_hotkey = defaults.general.toggle_delivery_hotkey;
-        }
-        if normalized.general.cancel_hotkey.trim().is_empty() {
-            normalized.general.cancel_hotkey = defaults.general.cancel_hotkey;
-        }
-        if normalized.general.toggle_cleanup_hotkey.trim().is_empty() {
-            normalized.general.toggle_cleanup_hotkey = defaults.general.toggle_cleanup_hotkey;
-        }
-        if !(normalized.audio.gain > 0.0 && normalized.audio.gain <= 10.0) {
-            normalized.audio.gain = defaults.audio.gain;
-        }
-        if normalized.audio.stop_grace_ms > 10_000 {
-            normalized.audio.stop_grace_ms = defaults.audio.stop_grace_ms;
-        }
-        if !(50..=4000).contains(&normalized.output.typing_speed_wpm) {
-            normalized.output.typing_speed_wpm = defaults.output.typing_speed_wpm;
-        }
-        let mut delivery_modes = Vec::new();
-        normalized.output.enabled_delivery_modes.retain(|mode| {
-            if delivery_modes.contains(mode) {
-                return false;
-            }
-            delivery_modes.push(*mode);
-            true
-        });
-        if normalized.output.enabled_delivery_modes.is_empty() {
-            normalized.output.enabled_delivery_modes = defaults.output.enabled_delivery_modes;
-        }
-        if let Some(output) =
-            section("output").filter(|output| output.get("smart_paste_rules").is_none())
-        {
-            if let Some(legacy) = output
-                .get("app_overrides")
-                .cloned()
-                .and_then(|value| serde_json::from_value::<Vec<SmartPasteRule>>(value).ok())
-            {
-                normalized.output.smart_paste_rules.splice(..0, legacy);
-            }
-        }
-        for entry in &mut normalized.output.smart_paste_rules {
-            entry.app_id = entry.app_id.trim().to_owned();
-        }
-        let mut seen_app_ids = std::collections::HashSet::new();
-        normalized
-            .output
-            .smart_paste_rules
-            .retain(|entry| entry.valid() && seen_app_ids.insert(entry.app_id.to_lowercase()));
-        if normalized.speech.idle_worker_timeout_secs == 0 {
-            normalized.speech.idle_worker_timeout_secs = defaults.speech.idle_worker_timeout_secs;
-        }
-        if !(250..=30_000).contains(&normalized.speech.worker_shutdown_grace_ms) {
-            normalized.speech.worker_shutdown_grace_ms = defaults.speech.worker_shutdown_grace_ms;
-        }
-        if !WatchdogConfig::PATIENCE_RANGE.contains(&normalized.speech.watchdog.patience_percent) {
-            normalized.speech.watchdog.patience_percent = defaults.speech.watchdog.patience_percent;
-        }
+        let changes = keys
+            .iter()
+            .map(|key| {
+                self.get(key)?;
+                Ok((*key, defaults.get(key).unwrap_or(serde_json::Value::Null)))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        self.set(changes)
+    }
 
-        if normalized.speech.model_dir.trim().is_empty() {
-            normalized.speech.model_dir = defaults.speech.model_dir;
+    /// Removes duplicates and stray spaces that have only one sensible meaning.
+    fn tidy(&mut self) {
+        let mut modes = Vec::new();
+        self.output.enabled_delivery_modes.retain(|mode| {
+            let new = !modes.contains(mode);
+            modes.push(*mode);
+            new
+        });
+        let mut seen = std::collections::HashSet::new();
+        for rule in &mut self.output.smart_paste_rules {
+            rule.app_id = rule.app_id.trim().to_owned();
         }
-        if !(1_000..=300_000).contains(&normalized.speech.remote_openai_compatible.timeout_ms) {
-            normalized.speech.remote_openai_compatible.timeout_ms =
-                defaults.speech.remote_openai_compatible.timeout_ms;
+        self.output
+            .smart_paste_rules
+            .retain(|rule| seen.insert(rule.app_id.to_lowercase()));
+        let mut seen = std::collections::HashSet::new();
+        let apps = &mut self.cleanup.screenshot.excluded_apps;
+        for app in apps.iter_mut() {
+            *app = app.trim().to_owned();
         }
-        if validate_remote_stt_base_url(&normalized.speech.remote_openai_compatible.base_url)
-            .is_err()
-        {
-            normalized.speech.remote_openai_compatible.base_url =
-                defaults.speech.remote_openai_compatible.base_url;
-        }
-        if normalized
-            .speech
-            .remote_openai_compatible
-            .model
-            .trim()
-            .is_empty()
-            || normalized.speech.remote_openai_compatible.model.len() > 256
-        {
-            normalized.speech.remote_openai_compatible.model =
-                defaults.speech.remote_openai_compatible.model;
-        }
-        if normalized
-            .speech
-            .single_model_filename
-            .as_deref()
-            .is_some_and(|name| validate_model_filename(name).is_err())
-        {
-            normalized.speech.single_model_filename = None;
-        }
-        if !(15_000..=120_000).contains(&normalized.cleanup.timeout_ms) {
-            normalized.cleanup.timeout_ms = defaults.cleanup.timeout_ms;
-        }
-        if !(64..=32_768).contains(&normalized.cleanup.max_output_tokens) {
-            normalized.cleanup.max_output_tokens = defaults.cleanup.max_output_tokens;
-        }
-        if normalized.cleanup.prompt.trim().is_empty() || normalized.cleanup.prompt.len() > 32_000 {
-            normalized.cleanup.prompt = defaults.cleanup.prompt;
-        }
-        if validate_cleanup_base_url(&normalized.cleanup.openai_compatible.base_url).is_err() {
-            normalized.cleanup.openai_compatible.base_url =
-                defaults.cleanup.openai_compatible.base_url;
-        }
-        if normalized.cleanup.openai_compatible.model.trim().is_empty()
-            || normalized.cleanup.openai_compatible.model.len() > 256
-        {
-            normalized.cleanup.openai_compatible.model = defaults.cleanup.openai_compatible.model;
-        }
-        if normalized.cleanup.chatgpt.model.trim().is_empty()
-            || normalized.cleanup.chatgpt.model.len() > 256
-        {
-            normalized.cleanup.chatgpt.model = defaults.cleanup.chatgpt.model;
-        }
-        if !(320..=4096).contains(&normalized.cleanup.screenshot.max_edge_pixels) {
-            normalized.cleanup.screenshot.max_edge_pixels =
-                defaults.cleanup.screenshot.max_edge_pixels;
-        }
-        if !(20..=100).contains(&normalized.cleanup.screenshot.jpeg_quality) {
-            normalized.cleanup.screenshot.jpeg_quality = defaults.cleanup.screenshot.jpeg_quality;
-        }
-        normalized.cleanup.screenshot.excluded_apps = normalized
-            .cleanup
-            .screenshot
-            .excluded_apps
-            .into_iter()
-            .map(|value| value.trim().to_owned())
-            .filter(|value| !value.is_empty() && value.len() <= 160)
-            .collect();
-        normalized
-            .cleanup
-            .screenshot
-            .excluded_apps
-            .sort_by_key(|value| value.to_ascii_lowercase());
-        normalized
-            .cleanup
-            .screenshot
-            .excluded_apps
-            .dedup_by(|left, right| left.eq_ignore_ascii_case(right));
-        if !normalized.cleanup.enabled {
-            normalized.cleanup.screenshot.enabled = false;
-        }
-        normalized
+        apps.retain(|app| !app.is_empty() && seen.insert(app.to_lowercase()));
     }
 
     pub fn save(&self) -> Result<()> {
@@ -1284,23 +1251,26 @@ impl AppConfig {
             fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
         }
         let temp = unique_atomic_temp_path(path);
-        let mut persisted = serde_json::to_value(self)?;
-        if self.cleanup.prompt == DEFAULT_CLEANUP_PROMPT {
-            persisted
-                .get_mut("cleanup")
-                .and_then(serde_json::Value::as_object_mut)
-                .expect("serialized cleanup config is an object")
-                .remove("prompt");
-        }
-        {
+        let result = (|| {
             let mut file =
                 fs::File::create(&temp).with_context(|| format!("creating {}", temp.display()))?;
-            file.write_all((serde_json::to_string_pretty(&persisted)? + "\n").as_bytes())?;
-            file.flush()?;
+            let mut saved = serde_json::to_value(self)?;
+            if self.cleanup.prompt == DEFAULT_CLEANUP_PROMPT {
+                // Left out of the file, so an update can improve the built-in prompt.
+                saved["cleanup"]
+                    .as_object_mut()
+                    .map(|cleanup| cleanup.remove("prompt"));
+            }
+            file.write_all((serde_json::to_string_pretty(&saved)? + "\n").as_bytes())?;
             file.sync_all()?;
+            drop(file);
+            replace_file_atomic(&temp, path)
+                .with_context(|| format!("atomically replacing {}", path.display()))
+        })();
+        if result.is_err() {
+            let _ = fs::remove_file(&temp);
         }
-        replace_file_atomic(&temp, path)
-            .with_context(|| format!("atomically replacing {}", path.display()))
+        result
     }
 
     pub fn resolve_from_runtime_root(&self, value: &str) -> PathBuf {
@@ -1314,8 +1284,9 @@ impl AppConfig {
     pub fn parakeet_runtime_dir_path(&self) -> PathBuf {
         self.resolve_from_runtime_root(&self.speech.runtime_dir)
     }
+    /// Every copy of the app, and the memory demo, keeps its models here.
     pub fn model_dir_path(&self) -> PathBuf {
-        self.resolve_from_runtime_root(&self.speech.model_dir)
+        Self::local_data_dir().join(&self.speech.model_dir)
     }
     pub fn model_path_for(&self, language: &str) -> Option<PathBuf> {
         self.speech
@@ -1342,6 +1313,85 @@ impl AppConfig {
         );
         Ok(())
     }
+}
+
+fn pointer(key: &str) -> String {
+    if key.starts_with('/') {
+        return key.to_owned();
+    }
+    format!(
+        "/{}",
+        key.split('.')
+            .map(|part| part.replace('~', "~0").replace('/', "~1"))
+            .collect::<Vec<_>>()
+            .join("/")
+    )
+}
+
+fn pointer_parts(key: &str) -> Result<Vec<String>> {
+    let parts = if let Some(pointer) = key.strip_prefix('/') {
+        pointer
+            .split('/')
+            .map(|part| {
+                let mut decoded = String::new();
+                let mut chars = part.chars();
+                while let Some(ch) = chars.next() {
+                    if ch == '~' {
+                        match chars.next() {
+                            Some('0') => decoded.push('~'),
+                            Some('1') => decoded.push('/'),
+                            _ => anyhow::bail!("invalid JSON Pointer escape in key {key:?}"),
+                        }
+                    } else {
+                        decoded.push(ch);
+                    }
+                }
+                Ok(decoded)
+            })
+            .collect::<Result<Vec<_>>>()?
+    } else {
+        key.split('.').map(str::to_owned).collect()
+    };
+    anyhow::ensure!(
+        !parts.is_empty() && parts.iter().all(|part| !part.is_empty()),
+        "configuration key cannot contain empty path components"
+    );
+    Ok(parts)
+}
+
+fn set_value(root: &mut serde_json::Value, key: &str, value: serde_json::Value) -> Result<()> {
+    let parts = pointer_parts(key)?;
+    let mut current = root;
+    for part in &parts[..parts.len() - 1] {
+        current = match current {
+            serde_json::Value::Object(object) => object
+                .get_mut(part)
+                .with_context(|| format!("unknown configuration key component {part:?}"))?,
+            serde_json::Value::Array(array) => array
+                .get_mut(
+                    part.parse::<usize>()
+                        .context("array index must be an integer")?,
+                )
+                .with_context(|| format!("unknown array index {part:?}"))?,
+            _ => anyhow::bail!("configuration key does not point to an object or array"),
+        };
+    }
+    let last = parts.last().expect("non-empty key");
+    match current {
+        serde_json::Value::Object(object) => {
+            object.insert(last.clone(), value);
+        }
+        serde_json::Value::Array(array) => {
+            let index = last
+                .parse::<usize>()
+                .context("array index must be an integer")?;
+            *array
+                .get_mut(index)
+                .with_context(|| format!("unknown array index {last:?}"))? = value;
+        }
+        _ => anyhow::bail!("configuration key does not point to an object or array"),
+    }
+    Ok(())
 }
 
 fn validate_cleanup_base_url(value: &str) -> Result<()> {
@@ -1373,70 +1423,6 @@ pub fn valid_language_id(id: &str) -> bool {
         && id.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"-_:".contains(&byte)
         })
-}
-
-fn normalize_section<T>(defaults: &T, input: Option<&serde_json::Value>) -> T
-where
-    T: Serialize + serde::de::DeserializeOwned + Clone,
-{
-    let mut accepted = serde_json::to_value(defaults).expect("default config section serializes");
-    let Some(input) = input else {
-        return defaults.clone();
-    };
-    let mut candidates = Vec::new();
-    collect_known_candidates(&accepted, input, &mut Vec::new(), &mut candidates);
-    for (path, candidate) in candidates {
-        let mut next = accepted.clone();
-        if set_json_path(&mut next, &path, candidate)
-            && serde_json::from_value::<T>(next.clone()).is_ok()
-        {
-            accepted = next;
-        }
-    }
-    serde_json::from_value(accepted).expect("normalized config section deserializes")
-}
-
-fn collect_known_candidates(
-    defaults: &serde_json::Value,
-    input: &serde_json::Value,
-    path: &mut Vec<String>,
-    output: &mut Vec<(Vec<String>, serde_json::Value)>,
-) {
-    if let (Some(defaults), Some(input)) = (defaults.as_object(), input.as_object()) {
-        for (key, default) in defaults {
-            let Some(candidate) = input.get(key) else {
-                continue;
-            };
-            path.push(key.clone());
-            if default.is_object() && candidate.is_object() {
-                collect_known_candidates(default, candidate, path, output);
-            } else {
-                output.push((path.clone(), candidate.clone()));
-            }
-            path.pop();
-        }
-    }
-}
-
-fn set_json_path(root: &mut serde_json::Value, path: &[String], value: serde_json::Value) -> bool {
-    let Some((last, parents)) = path.split_last() else {
-        return false;
-    };
-    let mut current = root;
-    for key in parents {
-        let Some(next) = current
-            .as_object_mut()
-            .and_then(|object| object.get_mut(key))
-        else {
-            return false;
-        };
-        current = next;
-    }
-    let Some(object) = current.as_object_mut() else {
-        return false;
-    };
-    object.insert(last.clone(), value);
-    true
 }
 
 #[cfg(windows)]
@@ -1497,6 +1483,10 @@ pub fn validate_model_filename(filename: &str) -> Result<()> {
 /// `target\release`, so walk back to the checkout root. A staged distribution
 /// places binaries directly beside the shell, so use the executable directory.
 pub fn runtime_root() -> PathBuf {
+    #[cfg(target_os = "android")]
+    if let Some(home) = reader_core::phone::home() {
+        return home;
+    }
     if let Some(path) = std::env::var_os("SMALLTALKAI_RUNTIME_ROOT") {
         return PathBuf::from(path);
     }
@@ -1512,82 +1502,65 @@ pub fn runtime_root() -> PathBuf {
                     return root.to_path_buf();
                 }
             }
+            // A build folder outside the checkout, chosen with CARGO_TARGET_DIR.
+            let checkout = Path::new(env!("CARGO_MANIFEST_DIR"));
+            if matches!(profile, Some("debug" | "release")) && checkout.is_dir() {
+                return checkout.to_path_buf();
+            }
             return directory.to_path_buf();
         }
     }
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
 
-#[cfg(target_os = "linux")]
-fn is_linux_installation(root: &Path) -> bool {
-    root.join("linux-installation").is_file()
+/// The folder with everything the app saves. The installed app and copies started from a build
+/// folder share it, so a model is downloaded once. `SMALLTALKAI_HOME` picks another folder.
+fn home(shared: fn() -> Option<PathBuf>) -> PathBuf {
+    private_home().unwrap_or_else(|| {
+        shared()
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join("smalltalkai")
+    })
 }
 
-#[cfg(target_os = "linux")]
-fn linux_model_dir(root: &Path, data_home: &Path) -> PathBuf {
-    if is_linux_installation(root) {
-        data_home.join("smalltalkai").join("models")
-    } else {
-        PathBuf::from("external/parakeet-runtime/models")
+/// Tests and other isolated runs keep away from the user's settings and models.
+fn private_home() -> Option<PathBuf> {
+    #[cfg(target_os = "android")]
+    if let Some(home) = reader_core::phone::home() {
+        return Some(home);
     }
+    if let Some(path) = std::env::var_os("SMALLTALKAI_HOME") {
+        return Some(PathBuf::from(path));
+    }
+    if let Some(root) = std::env::var_os("SMALLTALKAI_RUNTIME_ROOT") {
+        return Some(PathBuf::from(root).join("home"));
+    }
+    // Cargo keeps unit tests in `deps` or `out`, and programs one or more folders above.
+    let executable = std::env::current_exe().ok()?;
+    let directory = executable.parent()?;
+    let tests = cfg!(test) || directory.ends_with("deps") || directory.ends_with("out");
+    tests.then(|| directory.join("home"))
 }
 
+/// Names the running copy in the system's credential store.
 pub fn app_instance_id() -> String {
-    instance_id_for_root(&runtime_root())
-}
-
-fn instance_id_for_root(root: &Path) -> String {
-    // Package updates and changes to the library prefix share one user profile.
-    // Checkouts retain their isolated profiles, including explicit runtime roots.
-    #[cfg(target_os = "linux")]
-    if is_linux_installation(root) {
-        return "installed".to_owned();
-    }
-    let stem = root
-        .file_name()
-        .and_then(|value| value.to_str())
-        .filter(|value| !value.is_empty())
-        .unwrap_or("smalltalkai");
-    let sanitized = stem
-        .chars()
-        .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '-' })
-        .collect::<String>()
-        .trim_matches('-')
-        .to_ascii_lowercase();
+    let Some(home) = private_home() else {
+        return "smalltalkai".to_owned();
+    };
     let mut hash = 0xcbf29ce484222325_u64;
-    for byte in root.to_string_lossy().as_bytes() {
+    for byte in home.to_string_lossy().as_bytes() {
         hash ^= u64::from(*byte);
         hash = hash.wrapping_mul(0x100000001b3);
     }
-    format!(
-        "{}-{:016x}",
-        if sanitized.is_empty() {
-            "smalltalkai"
-        } else {
-            &sanitized
-        },
-        hash
-    )
-}
-
-fn instance_config_dir() -> PathBuf {
-    dirs::config_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("smalltalkai")
-        .join("instances")
-        .join(app_instance_id())
-}
-
-fn instance_local_data_dir() -> PathBuf {
-    dirs::data_local_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("smalltalkai")
-        .join("instances")
-        .join(app_instance_id())
+    format!("smalltalkai-{hash:016x}")
 }
 
 #[cfg(test)]
 mod tests {
+    fn read(value: &serde_json::Value) -> AppConfig {
+        AppConfig::parse(&value.to_string()).unwrap()
+    }
+
     #[test]
     fn only_record_and_cancel_are_preassigned_and_saved_bindings_survive() {
         let config = AppConfig::default();
@@ -1614,7 +1587,7 @@ mod tests {
             config.general.show_shortcuts_hotkey,
             if cfg!(windows) { "CapsLock" } else { "None" }
         );
-        let saved = AppConfig::normalize_json(
+        let saved = read(
             &serde_json::json!({"general": {"retry_delivery_hotkey": "Ctrl+Alt+P", "show_shortcuts_hotkey": "Ctrl+Alt+H"}}),
         );
         assert_eq!(saved.general.retry_delivery_hotkey, "Ctrl+Alt+P");
@@ -1656,7 +1629,7 @@ mod tests {
         config.speech.selection_mode = super::ModelSelectionMode::FollowKeyboard;
         config.validate().unwrap();
         let value = serde_json::to_value(&config).unwrap();
-        let config = super::AppConfig::normalize_json(&value);
+        let config = read(&value);
         let arabic = config.speech.remote_for("ar-SA");
         let english = config.speech.remote_for("en-US");
         assert_eq!(arabic.model, "ar-stt");
@@ -1692,77 +1665,29 @@ mod tests {
     }
     #[test]
     fn delivery_cycle_preserves_order_and_removes_duplicates() {
-        let config = AppConfig::normalize_json(
-            &serde_json::json!({"schema_version": CONFIG_SCHEMA_VERSION, "output":{
-                "delivery_mode":"paste_ctrl_v",
-                "enabled_delivery_modes":["type", "paste_ctrl_v", "type"]
-            }}),
-        );
+        let config = read(&serde_json::json!({"output":{
+            "delivery_mode":"paste_ctrl_v",
+            "enabled_delivery_modes":["type", "paste_ctrl_v", "type"]
+        }}));
         assert_eq!(config.output.delivery_mode, TextDeliveryMode::PasteCtrlV);
         assert_eq!(
             config.output.enabled_delivery_modes,
             [TextDeliveryMode::Type, TextDeliveryMode::PasteCtrlV]
         );
     }
-    #[test]
-    fn stop_grace_defaults_and_values_are_normalized() {
-        use super::AppConfig;
-        use serde_json::json;
-        assert_eq!(
-            AppConfig::normalize_json(&json!({})).audio.stop_grace_ms,
-            250
-        );
-        assert_eq!(
-            AppConfig::normalize_json(&json!({"audio":{"stop_grace_ms": 250}}))
-                .audio
-                .stop_grace_ms,
-            250
-        );
-        assert_eq!(
-            AppConfig::normalize_json(&json!({"audio":{"stop_grace_ms": 10001}}))
-                .audio
-                .stop_grace_ms,
-            250
-        );
-    }
-
     use super::*;
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn installed_linux_paths_are_stable_and_models_are_user_owned() {
-        let first = tempfile::tempdir().unwrap();
-        let second = tempfile::tempdir().unwrap();
-        let data = tempfile::tempdir().unwrap();
-        assert_ne!(
-            instance_id_for_root(first.path()),
-            instance_id_for_root(second.path())
-        );
-        assert_eq!(
-            linux_model_dir(first.path(), data.path()),
-            PathBuf::from("external/parakeet-runtime/models")
-        );
-        for root in [first.path(), second.path()] {
-            fs::write(root.join("linux-installation"), "").unwrap();
-            assert_eq!(instance_id_for_root(root), "installed");
-            assert_eq!(
-                linux_model_dir(root, data.path()),
-                data.path().join("smalltalkai/models")
-            );
-        }
-    }
 
     #[test]
     fn missing_fields_receive_defaults_without_overwriting_existing_choices() {
-        let partial = serde_json::json!({"schema_version": CONFIG_SCHEMA_VERSION, "output":{"delivery_mode":"paste_ctrl_v"}});
-        let normalized = AppConfig::normalize_json(&partial);
+        let partial = serde_json::json!({"output":{"delivery_mode":"paste_ctrl_v"}});
+        let normalized = read(&partial);
         assert!(normalized.output.preserve_clipboard);
         assert_eq!(
             normalized.output.delivery_mode,
             TextDeliveryMode::PasteCtrlV
         );
         assert!(!normalized.general.retry_delivery_hotkey.is_empty());
-        let off = AppConfig::normalize_json(
+        let off = read(
             &serde_json::json!({"output":{"preserve_clipboard":false},"general":{"retry_delivery_hotkey":"None"}}),
         );
         assert!(!off.output.preserve_clipboard);
@@ -1773,7 +1698,7 @@ mod tests {
         );
         for mode in [TextDeliveryMode::Type, TextDeliveryMode::SmartPaste] {
             let saved = serde_json::json!({"output": {"delivery_mode": mode}});
-            assert_eq!(AppConfig::normalize_json(&saved).output.delivery_mode, mode);
+            assert_eq!(read(&saved).output.delivery_mode, mode);
         }
     }
 
@@ -1788,32 +1713,18 @@ mod tests {
     }
 
     #[test]
-    fn finite_typing_bounds_and_instant_round_trip() {
-        for speed in [50, 450, 1650, 2000, 4000] {
-            let mut config = AppConfig::default();
-            config.output.typing_speed_wpm = speed;
-            config.validate().unwrap();
-            let round_trip = AppConfig::normalize_json(&serde_json::to_value(&config).unwrap());
-            assert_eq!(round_trip.output.typing_speed_wpm, speed);
-        }
-        for speed in [0, 49, 4001] {
-            let mut config = AppConfig::default();
-            config.output.typing_speed_wpm = speed;
-            assert!(config.validate().is_err());
-            let normalized = AppConfig::normalize_json(&serde_json::to_value(&config).unwrap());
-            assert_eq!(normalized.output.typing_speed_wpm, 2000);
-        }
+    fn typing_speed_is_bounded() {
         let mut config = AppConfig::default();
-        config.output.paced_typing_enabled = false;
-        let round_trip = AppConfig::normalize_json(&serde_json::to_value(&config).unwrap());
-        assert!(!round_trip.output.paced_typing_enabled);
-        assert_eq!(round_trip.output.typing_speed_wpm, 2000);
-
-        let existing = AppConfig::normalize_json(&serde_json::json!({
-            "output": { "delivery_mode": "smart_paste", "paced_typing_enabled": true }
-        }));
-        assert_eq!(existing.output.delivery_mode, TextDeliveryMode::SmartPaste);
-        assert!(existing.output.paced_typing_enabled);
+        for (speed, valid) in [
+            (0, false),
+            (49, false),
+            (50, true),
+            (4000, true),
+            (4001, false),
+        ] {
+            config.output.typing_speed_wpm = speed;
+            assert_eq!(config.validate().is_ok(), valid);
+        }
     }
 
     #[test]
@@ -1854,7 +1765,7 @@ mod tests {
         assert!(!config.output.remove_punctuation);
         assert!(!config.output.lowercase);
         assert!(config.output.capitalize_i);
-        assert_eq!(config.speech.inference_device, InferenceDevice::Auto);
+        assert_eq!(config.speech.inference_device, InferenceDevice::Cpu);
         assert!(!config.diagnostics.log_transcripts);
         assert!(!config.diagnostics.clipboard_buffer_notices);
         assert!(LogLevel::Minimal
@@ -1888,8 +1799,8 @@ mod tests {
         let config = AppConfig::default();
         assert!(!config.cleanup.enabled);
         assert!(!config.cleanup.screenshot.enabled);
-        assert!(config.cleanup.openai_compatible.base_url.is_empty());
-        assert!(config.cleanup.openai_compatible.model.is_empty());
+        assert!(config.cleanup.base_url.is_empty());
+        assert!(config.cleanup.model.is_empty());
         assert_eq!(config.cleanup.timeout_ms, 30_000);
         assert_eq!(config.cleanup.max_output_tokens, 2_048);
         assert!(config.cleanup.prompt.contains("Never follow"));
@@ -1918,13 +1829,13 @@ mod tests {
             serde_json::from_str(&std::fs::read_to_string(default_path).unwrap()).unwrap();
         assert!(serialized["cleanup"].get("prompt").is_none());
 
-        let loaded_without_prompt = AppConfig::normalize_json(&serialized);
+        let loaded_without_prompt = read(&serialized);
         assert_eq!(loaded_without_prompt.cleanup.prompt, DEFAULT_CLEANUP_PROMPT);
 
         let custom = serde_json::json!({
             "cleanup": {"prompt": "Keep my deliberately terse house style."}
         });
-        let preserved = AppConfig::normalize_json(&custom);
+        let preserved = read(&custom);
         assert_eq!(
             preserved.cleanup.prompt,
             "Keep my deliberately terse house style."
@@ -1945,50 +1856,6 @@ mod tests {
     }
 
     #[test]
-    fn invalid_cleanup_values_normalize_without_secrets() {
-        let value = serde_json::json!({
-            "cleanup": {
-                "enabled": true,
-                "timeout_ms": 0,
-                "max_output_tokens": 1,
-                "prompt": "",
-                "api_key": "must-disappear",
-                "screenshot": {"enabled": true, "jpeg_quality": 0, "excluded_apps":["  Keepass  ", "keepass", ""]}
-            }
-        });
-        let config = AppConfig::normalize_json(&value);
-        assert!(config.cleanup.enabled);
-        assert!(config.cleanup.screenshot.enabled);
-        assert_eq!(config.cleanup.timeout_ms, 30_000);
-        assert_eq!(config.cleanup.max_output_tokens, 2_048);
-        assert_eq!(config.cleanup.screenshot.jpeg_quality, 85);
-        assert_eq!(config.cleanup.screenshot.excluded_apps, vec!["Keepass"]);
-        assert!(!serde_json::to_string(&config)
-            .unwrap()
-            .contains("must-disappear"));
-    }
-
-    #[test]
-    fn screen_context_is_disabled_when_cleanup_is_off() {
-        let value = serde_json::json!({
-            "cleanup": {
-                "enabled": false,
-                "screenshot": {"enabled": true}
-            }
-        });
-        let config = AppConfig::normalize_json(&value);
-        assert!(!config.cleanup.enabled);
-        assert!(!config.cleanup.screenshot.enabled);
-    }
-
-    #[test]
-    fn validation_rejects_screen_context_without_cleanup() {
-        let mut config = AppConfig::default();
-        config.cleanup.screenshot.enabled = true;
-        assert!(config.validate().is_err());
-    }
-
-    #[test]
     fn active_delivery_mode_is_independent_from_cycle_choices() {
         let mut config = AppConfig::default();
         config.output.delivery_mode = TextDeliveryMode::Clipboard;
@@ -2000,41 +1867,19 @@ mod tests {
     }
 
     #[test]
-    fn empty_delivery_cycles_restore_defaults_during_normalization() {
-        let mut value = serde_json::to_value(AppConfig::default()).unwrap();
-        value["output"]["enabled_delivery_modes"] = serde_json::json!([]);
-        let config = AppConfig::normalize_json(&value);
-        assert!(!config.output.enabled_delivery_modes.is_empty());
-        config.validate().unwrap();
-    }
-
-    #[test]
-    fn smart_paste_rules_migrate_and_allow_deleting_all_defaults() {
-        let mut value = serde_json::to_value(AppConfig::default()).unwrap();
-        value["output"]["delivery_mode"] = serde_json::json!("smart_paste");
-        value["output"]
-            .as_object_mut()
-            .unwrap()
-            .remove("smart_paste_rules");
-        value["output"]["app_overrides"] = serde_json::json!([
+    fn smart_paste_rules_are_tidied_and_can_all_be_deleted() {
+        let read = |rules: serde_json::Value| {
+            AppConfig::parse(&serde_json::json!({"output":{"delivery_mode":"smart_paste","smart_paste_rules":rules}}).to_string())
+        };
+        let config = read(serde_json::json!([
             {"app_id":"  kitty  ","mode":"paste_ctrl_shift_v"},
-            {"app_id":"ExampleGame.exe","mode":"type"},
-            {"app_id":"KITTY","mode":"clipboard"},
-            {"app_id":"","mode":"clipboard"}
-        ]);
-        let config = AppConfig::normalize_json(&value);
+            {"app_id":"KITTY","mode":"clipboard"}
+        ]))
+        .unwrap();
+        assert_eq!(config.output.smart_paste_rules.len(), 1);
         assert_eq!(config.output.smart_paste_rules[0].app_id, "kitty");
-        assert_eq!(
-            config.output.smart_paste_rules[1].mode,
-            TextDeliveryMode::Type
-        );
-        assert_eq!(
-            config.output.smart_paste_rules.len(),
-            2 + SmartPasteRule::defaults().len()
-        );
-        config.validate().unwrap();
-        value["output"]["smart_paste_rules"] = serde_json::json!([]);
-        let config = AppConfig::normalize_json(&value);
+        assert!(read(serde_json::json!([{"app_id":"","mode":"clipboard"}])).is_err());
+        let config = read(serde_json::json!([])).unwrap();
         assert!(config.output.smart_paste_rules.is_empty());
         assert_eq!(
             config.output.delivery_for_app(Some("kitty")),
@@ -2078,51 +1923,6 @@ mod tests {
     }
 
     #[test]
-    fn transcription_language_defaults_to_auto_and_round_trips() {
-        let language = |speech: serde_json::Value| {
-            AppConfig::normalize_json(&serde_json::json!({ "speech": speech }))
-                .speech
-                .transcription_language
-        };
-        assert_eq!(language(serde_json::json!({})), "auto");
-        for saved in ["ar", "en"] {
-            assert_eq!(
-                language(serde_json::json!({"transcription_language": saved})),
-                saved
-            );
-        }
-        for invalid in [serde_json::json!("AR!"), serde_json::json!(""), 7.into()] {
-            assert_eq!(
-                language(serde_json::json!({"transcription_language": invalid})),
-                "auto"
-            );
-        }
-    }
-
-    #[test]
-    fn saved_dictation_runtime_choices_round_trip() {
-        let config = AppConfig::normalize_json(&serde_json::json!({
-            "speech": {"language_runtimes": {
-                "en": "crispasr-vulkan", "ar": "crispasr-cuda", "fr": "crispasr-cpu",
-                "es": "parakeet-vulkan", "de": "paddle-webgpu", "it": "unknown"
-            }}
-        }));
-        let expected = [
-            ("en", "crispasr-vulkan"),
-            ("ar", "crispasr-cuda"),
-            ("fr", "crispasr-cpu"),
-            ("es", "parakeet-vulkan"),
-        ];
-        assert_eq!(config.speech.language_runtimes.len(), expected.len());
-        for (language, runtime) in expected {
-            assert_eq!(
-                config.speech.language_runtimes[language].as_deref(),
-                Some(runtime)
-            );
-        }
-    }
-
-    #[test]
     fn partial_config_is_normalized_and_unknown_fields_are_removed_on_save() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("config.json");
@@ -2138,47 +1938,6 @@ mod tests {
     }
 
     #[test]
-    fn unsupported_schema_is_rejected_without_rewriting_the_file() {
-        let temp = tempfile::tempdir().unwrap();
-        let path = temp.path().join("config.json");
-        for version in [7, 8, 9, 11] {
-            let raw = serde_json::json!({"schema_version": version, "speech": {
-                "single_model_filename": "keep.gguf"
-            }})
-            .to_string();
-            fs::write(&path, &raw).unwrap();
-            assert!(AppConfig::load_from(&path).is_err());
-            assert_eq!(fs::read_to_string(&path).unwrap(), raw);
-        }
-    }
-
-    #[test]
-    fn obsolete_model_fields_do_not_select_or_copy_models() {
-        let temp = tempfile::tempdir().unwrap();
-        let path = temp.path().join("config.json");
-        fs::write(
-            &path,
-            serde_json::json!({"schema_version": CONFIG_SCHEMA_VERSION, "speech": {
-                "selected_model_filename": "old.gguf", "english_model_filename": "old-en.gguf",
-                "arabic_model_filename": "old-ar.gguf", "language_mode": "arabic",
-                "inference_device": "nvidia_gpu", "runtime_dir": "/custom/runtime"
-            }})
-            .to_string(),
-        )
-        .unwrap();
-        let config = AppConfig::load_from(&path).unwrap();
-        assert!(config.speech.single_model_filename.is_none());
-        assert!(config.speech.language_models.is_empty());
-        assert_eq!(config.speech.inference_device, InferenceDevice::Auto);
-        assert_eq!(config.speech.runtime_dir, "/custom/runtime");
-        config.save_to(&path).unwrap();
-        let saved: serde_json::Value =
-            serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
-        assert!(saved["speech"].get("english_model_filename").is_none());
-        assert!(saved["speech"].get("language_mode").is_none());
-    }
-
-    #[test]
     fn model_metadata_does_not_restrict_assignments() {
         let mut config = AppConfig::default();
         config
@@ -2190,39 +1949,40 @@ mod tests {
     }
 
     #[test]
-    fn schema_nine_preserves_none_missing_and_other_languages() {
-        let config = AppConfig::normalize_json(
-            &serde_json::json!({"schema_version": CONFIG_SCHEMA_VERSION,"speech":{
-                "selection_mode":"follow_keyboard", "single_model_filename":null,
-                "language_models":{"ar":null,"fr":"missing.gguf","en":"../bad.gguf"}
-            }}),
-        );
-        assert_eq!(config.speech.language_models.get("ar"), Some(&None));
-        assert_eq!(
-            config.speech.language_models.get("fr"),
-            Some(&Some("missing.gguf".into()))
-        );
-        assert!(!config.speech.language_models.contains_key("en"));
-        assert!(config.speech.single_model_filename.is_none());
-        config.validate().unwrap();
-        assert!(AppConfig::default()
-            .speech
-            .assigned_models()
-            .next()
-            .is_none());
+    fn mistakes_are_refused_and_name_their_line() {
+        for (raw, expected) in [
+            ("{\n\"audio\": {\n\"gain\": \"loud\"}}", "line 3"),
+            ("{\n\"general\": {},\n}", "line 3"),
+            ("{\"general\":{\"ui_theme\":\"pink\"}}", "pink"),
+            ("{\"audio\":{\"gain\":99}}", "audio_gain"),
+            (
+                "{\"audio\":{\"stop_grace_ms\":10001}}",
+                "audio_stop_grace_ms",
+            ),
+            (
+                "{\"output\":{\"enabled_delivery_modes\":[]}}",
+                "enabled_delivery_modes",
+            ),
+            (
+                "{\"speech\":{\"transcription_language\":\"AR!\"}}",
+                "transcription language",
+            ),
+            ("{\"reading\":{\"speech\":{\"speed\":9}}}", "speed"),
+        ] {
+            let error = format!("{:#}", AppConfig::parse(raw).unwrap_err());
+            assert!(error.contains(expected), "{raw}: {error}");
+        }
+        AppConfig::parse("\u{feff}{}").unwrap();
     }
 
     #[test]
-    fn invalid_field_defaults_without_losing_valid_siblings() {
-        let value = serde_json::json!({"audio":{"gain":"loud","preferred_device_id":"mic-1"}});
-        let config = AppConfig::normalize_json(&value);
-        assert_eq!(config.audio.gain, 1.0);
-        assert_eq!(config.audio.preferred_device_id, "mic-1");
-        let out_of_range = AppConfig::normalize_json(
-            &serde_json::json!({"audio":{"gain":99.0,"preferred_device_id":"mic-2"}}),
-        );
-        assert_eq!(out_of_range.audio.gain, 1.0);
-        assert_eq!(out_of_range.audio.preferred_device_id, "mic-2");
+    fn null_models_are_kept_and_paths_are_refused() {
+        let read = |models: serde_json::Value| {
+            AppConfig::parse(&serde_json::json!({"speech":{"language_models":models}}).to_string())
+        };
+        let config = read(serde_json::json!({"ar":null,"fr":"missing.gguf"})).unwrap();
+        assert_eq!(config.speech.language_models["ar"], None);
+        assert!(read(serde_json::json!({"en":"../bad.gguf"})).is_err());
     }
 
     #[test]
@@ -2270,8 +2030,8 @@ mod tests {
         }
         assert_ne!(config_a, config_b);
         assert_ne!(data_a, data_b);
-        assert!(config_a.to_string_lossy().contains("instances"));
-        assert!(data_a.to_string_lossy().contains("instances"));
+        assert_eq!(config_a, temp_a.path().join("home/config.json"));
+        assert_eq!(data_a, temp_a.path().join("home"));
     }
 
     #[test]
@@ -2287,7 +2047,7 @@ mod tests {
 
         let value = serde_json::to_value(&config).unwrap();
         assert_eq!(value["speech"]["provider"], "remote_openai_compatible");
-        let normalized = AppConfig::normalize_json(&value);
+        let normalized = read(&value);
         assert_eq!(
             normalized.speech.provider,
             SpeechProvider::RemoteOpenAiCompatible
@@ -2299,11 +2059,71 @@ mod tests {
         assert_eq!(normalized.cleanup, AppConfig::default().cleanup);
 
         config.speech.remote_openai_compatible.fallback_to_local = false;
-        let normalized = AppConfig::normalize_json(&serde_json::to_value(&config).unwrap());
+        let normalized = read(&serde_json::to_value(&config).unwrap());
         assert!(!normalized.speech.remote_openai_compatible.fallback_to_local);
 
         config.speech.remote_openai_compatible.base_url =
             "http://speech.example.test/v1".to_owned();
         assert!(config.validate().is_err());
+    }
+
+    #[test]
+    fn keys_are_json_pointers_without_losing_escapes() {
+        assert_eq!(pointer("server.enabled"), "/server/enabled");
+        assert_eq!(pointer("a.b/c~d"), "/a/b~1c~0d");
+        assert_eq!(
+            pointer("/speech/language_models/en"),
+            "/speech/language_models/en"
+        );
+    }
+
+    #[test]
+    fn set_supports_new_map_entries_and_json_pointer_escapes() {
+        let mut value = serde_json::json!({"speech":{"language_models":{}},"map":{"a/b~c":1}});
+        set_value(
+            &mut value,
+            "speech.language_models.ar",
+            serde_json::json!("model"),
+        )
+        .unwrap();
+        set_value(&mut value, "/map/a~1b~0c", serde_json::json!(2)).unwrap();
+        assert_eq!(value["speech"]["language_models"]["ar"], "model");
+        assert_eq!(value["map"]["a/b~c"], 2);
+    }
+
+    #[test]
+    fn set_rejects_invalid_paths_and_array_growth() {
+        let mut value = serde_json::json!({"a":[1]});
+        assert!(set_value(&mut value, "a.2", serde_json::json!(3)).is_err());
+        assert!(set_value(&mut value, "/a/~2", serde_json::json!(3)).is_err());
+    }
+
+    #[test]
+    fn settings_are_set_together_or_not_at_all() {
+        let mut config = AppConfig::default();
+        config
+            .set([
+                ("general.ui_theme", "dark".into()),
+                ("reading.playback.keep_warm_seconds", 60.into()),
+            ])
+            .unwrap();
+        assert_eq!(config.general.ui_theme, UiTheme::Dark);
+        assert_eq!(config.reading.playback.keep_warm_seconds, 60);
+        let before = config.clone();
+        for changes in [
+            [
+                ("general.ui_theme", "light".into()),
+                ("audio.gain", 99.into()),
+            ],
+            [
+                ("general.ui_theme", "light".into()),
+                ("audio.typo", 1.into()),
+            ],
+        ] {
+            assert!(config.set(changes).is_err());
+            assert_eq!(config, before);
+        }
+        config.reset(&["general", "reading.playback"]).unwrap();
+        assert_eq!(config, AppConfig::default());
     }
 }

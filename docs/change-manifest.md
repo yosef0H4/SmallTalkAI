@@ -32,7 +32,8 @@ src/capture/ipc_server.rs
 src/capture/process.rs
 src/capture/mod.rs
 src/capture/overlay.rs
-src/capture/overlay_windows.rs
+src/capture/overlay_panel.rs
+src/capture/overlay_win32.rs
 src/capture/state.rs
 src/common/line_codec.rs
 src/common/mod.rs

@@ -3,6 +3,10 @@ use clap::Parser;
 use crossbeam_channel::{bounded, select, unbounded, Receiver, Sender};
 use reader_core::processing::ProcessingMode;
 use smalltalkai::capture::audio::{self, AudioEvent};
+use smalltalkai::capture::downloads::{self, Downloads};
+use smalltalkai::capture::events::{
+    message as message_response, notice as notice_event, EventBuffer,
+};
 use smalltalkai::capture::inference_supervisor::{
     nonzero_pid, shutdown_shared, shutdown_shared_if_current, WorkerConfig, WorkerSupervisor,
 };
@@ -12,13 +16,14 @@ use smalltalkai::capture::recording_chunks::RecordingChunks;
 use smalltalkai::capture::screen_context;
 use smalltalkai::capture::state::ServiceState;
 use smalltalkai::capture::watchdog::{Phase as WatchdogPhase, StuckError, Watchdog};
-use smalltalkai::cleanup::{self, CleanupHistoryEntry};
+use smalltalkai::cleanup;
 use smalltalkai::common::shell_protocol::{NoticeLevel, ServiceEvent, ShellCommand, ShellResponse};
 use smalltalkai::config::{AppConfig, CleanupConfig, ModelSelectionMode};
 use smalltalkai::infer::chunks::speech_has_ended;
 use smalltalkai::infer::chunks::transcribe_pcm_chunks;
 use smalltalkai::localization::tr;
-use std::collections::{HashMap, HashSet, VecDeque};
+use smalltalkai::subtitles::{self, Subtitles};
+use std::collections::HashSet;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::{
@@ -34,7 +39,6 @@ const MIN_RECORDING_SAMPLES: usize = 1_600 + audio::LEAD_IN_MS * 16;
 const SYLLABLE_GRACE_MS: u64 = 500;
 // Bound pending audio when no chunk can be retired, including one-shot recording.
 const MAX_PENDING_SAMPLES: usize = audio::OUTPUT_SAMPLE_RATE as usize * 30 * 60;
-const EVENT_HISTORY_LIMIT: usize = 512;
 const DEVICE_RETRY_DELAYS: [Duration; 5] = [
     Duration::from_millis(100),
     Duration::from_millis(250),
@@ -314,20 +318,13 @@ enum BackgroundResult {
         language: String,
         result: Result<bool, String>,
     },
+    /// The text, with the seconds of speech and how long they took on this computer.
     ModelTested {
         generation: u64,
-        result: Result<String, String>,
+        result: Result<(String, Option<(f64, Duration)>), String>,
     },
-    DownloadProgress {
-        filename: String,
-        downloaded: u64,
-        total: Option<u64>,
-    },
-    DownloadFinished {
-        filename: String,
-        result: Result<PathBuf, String>,
-        cancelled: bool,
-    },
+    Download(downloads::News),
+    Subtitles(subtitles::News),
 }
 
 #[derive(Default)]
@@ -363,68 +360,12 @@ impl LastDeliveryCache {
     }
 }
 
-struct DownloadJob {
-    config: AppConfig,
-    cancellation: Arc<smalltalkai::models::DownloadCancellation>,
-    running: bool,
-}
-#[derive(Default)]
-struct DownloadJobs {
-    jobs: HashMap<String, DownloadJob>,
-    queue: VecDeque<String>,
-    running: usize,
-}
-impl DownloadJobs {
-    fn start_queued(&mut self, tx: &Sender<BackgroundResult>) {
-        while self.running < 2 {
-            let Some(filename) = self.queue.pop_front() else {
-                break;
-            };
-            let Some(job) = self.jobs.get_mut(&filename) else {
-                continue;
-            };
-            job.running = true;
-            self.running += 1;
-            let _ = tx.send(BackgroundResult::DownloadProgress {
-                filename: filename.clone(),
-                downloaded: 0,
-                total: None,
-            });
-            let config = job.config.clone();
-            let cancellation = Arc::clone(&job.cancellation);
-            let tx = tx.clone();
-            std::thread::spawn(move || {
-                let progress_tx = tx.clone();
-                let result = smalltalkai::models::download_model_cancellable(
-                    &config,
-                    &filename,
-                    &cancellation,
-                    |downloaded, total| {
-                        let _ = progress_tx.send(BackgroundResult::DownloadProgress {
-                            filename: filename.clone(),
-                            downloaded,
-                            total,
-                        });
-                    },
-                )
-                .map_err(|error| error.to_string());
-                let cancelled = cancellation.finish();
-                let _ = tx.send(BackgroundResult::DownloadFinished {
-                    filename,
-                    result,
-                    cancelled,
-                });
-            });
-        }
-    }
-}
-
 struct ControlContext<'a> {
     config: &'a mut AppConfig,
     worker: &'a Arc<Mutex<WorkerSupervisor>>,
     worker_pid: &'a Arc<AtomicU32>,
     background_tx: &'a Sender<BackgroundResult>,
-    downloads: &'a mut DownloadJobs,
+    downloads: &'a mut Downloads,
     overlay: &'a OverlayHandle,
     recording_active: &'a Arc<AtomicBool>,
     capture: &'a mut Option<audio::CaptureHandle>,
@@ -439,14 +380,14 @@ struct ControlContext<'a> {
     pending_model_tests: &'a mut usize,
     cleaning: &'a mut HashSet<u64>,
     delivering: &'a mut HashSet<u64>,
-    cleanup_history: &'a mut VecDeque<CleanupHistoryEntry>,
     last_delivery: &'a mut LastDeliveryCache,
     shutting_down: &'a mut bool,
+    subtitles: &'a mut Option<Subtitles>,
 }
 
 struct BackgroundContext<'a> {
     reload_config: &'a mut bool,
-    downloads: &'a mut DownloadJobs,
+    downloads: &'a mut Downloads,
     overlay: &'a OverlayHandle,
     events: &'a mut EventBuffer,
     log_transcripts: bool,
@@ -459,39 +400,8 @@ struct BackgroundContext<'a> {
     pending_model_tests: &'a mut usize,
     cleaning: &'a mut HashSet<u64>,
     delivering: &'a mut HashSet<u64>,
-    cleanup_history: &'a mut VecDeque<CleanupHistoryEntry>,
     cancel_generation: &'a AtomicU64,
-}
-
-#[derive(Debug, Default)]
-struct EventBuffer {
-    next_seq: u64,
-    items: VecDeque<ServiceEvent>,
-}
-impl EventBuffer {
-    fn push(&mut self, mut event: ServiceEvent) {
-        self.next_seq += 1;
-        event.seq = self.next_seq;
-        self.items.push_back(event);
-        while self.items.len() > EVENT_HISTORY_LIMIT {
-            self.items.pop_front();
-        }
-    }
-    fn after(&self, seq: u64) -> Vec<ServiceEvent> {
-        self.items
-            .iter()
-            .filter(|event| event.seq > seq)
-            .cloned()
-            .collect()
-    }
-    fn response(&self, after_seq: u64) -> ShellResponse {
-        let mut response = ShellResponse::ok("events");
-        response.events = self.after(after_seq);
-        response
-            .values
-            .insert("latest_seq".into(), self.next_seq.to_string());
-        response
-    }
+    subtitles: &'a mut Option<Subtitles>,
 }
 
 /// A client that asked for events before there were any. Holding its reply lets it
@@ -544,7 +454,6 @@ fn main() -> Result<()> {
 
     let overlay = OverlayHandle::spawn()?;
     overlay.set_locale(locale);
-    #[cfg(target_os = "linux")]
     overlay.set_theme(config.general.ui_theme);
     overlay.set_shortcuts(
         smalltalkai::shortcuts::current(&config, locale),
@@ -595,6 +504,8 @@ fn main() -> Result<()> {
     let shell_link = args
         .shell_window
         .map(|window| (window, token.clone(), control_tx.clone()));
+    let settings_control = control_tx.clone();
+    let settings_notices = overlay.clone();
     let server = ipc_server::spawn(token, control_tx)?;
     ServiceState::new(server.address.clone()).save_atomic(&state_file)?;
     #[cfg(windows)]
@@ -612,8 +523,35 @@ fn main() -> Result<()> {
 
     let (background_tx, background_rx) = unbounded::<BackgroundResult>();
     let mut events = EventBuffer::default();
-    let mut downloads = DownloadJobs::default();
+    let mut downloads = Downloads::new({
+        let tx = background_tx.clone();
+        Arc::new(move |news| {
+            let _ = tx.send(BackgroundResult::Download(news));
+        })
+    });
     events.push(ServiceEvent::simple("service_ready"));
+    smalltalkai::common::settings_watch::spawn(AppConfig::config_path(), move || {
+        let (reply, response) = bounded(1);
+        let (_written, response_written) = bounded(1);
+        let request = ipc_server::ControlRequest {
+            command: ShellCommand::ReloadConfig,
+            reply,
+            response_written,
+        };
+        if settings_control.send(request).is_err() {
+            return false;
+        }
+        let Ok(response) = response.recv() else {
+            return false;
+        };
+        if !response.ok {
+            settings_notices.notify_warning(
+                format!("{}\n{}", tr("notice.settingsMistake"), response.message),
+                Duration::from_secs(8),
+            );
+        }
+        true
+    });
     let mut next_tick = Instant::now();
     let mut active: Option<Recording> = None;
     let mut transcribing = HashSet::<u64>::new();
@@ -621,9 +559,9 @@ fn main() -> Result<()> {
     let mut pending_model_tests = 0usize;
     let mut cleaning = HashSet::<u64>::new();
     let mut delivering = HashSet::<u64>::new();
-    let mut cleanup_history = VecDeque::<CleanupHistoryEntry>::new();
     let mut last_delivery = LastDeliveryCache::default();
     let mut shutting_down = false;
+    let mut subtitles: Option<Subtitles> = None;
     let mut preferred_detected_notice_sent = false;
     let mut device_recovery: Option<DeviceRecovery> = None;
     let mut watchdog_countdown: Option<u64> = None;
@@ -667,8 +605,9 @@ fn main() -> Result<()> {
                         events: &mut events, active: &mut active, transcribing: &mut transcribing,
                         warming: &mut warming, pending_model_tests: &mut pending_model_tests,
                         cleaning: &mut cleaning, delivering: &mut delivering,
-                        cleanup_history: &mut cleanup_history, last_delivery: &mut last_delivery,
+                        last_delivery: &mut last_delivery,
                         shutting_down: &mut shutting_down,
+                        subtitles: &mut subtitles,
                     });
                 }
             },
@@ -701,6 +640,9 @@ fn main() -> Result<()> {
                     }
                     AudioEvent::DeviceTopologyChanged => {
                         tracing::debug!("audio endpoint topology changed");
+                        if let Some(subtitles) = &subtitles {
+                            subtitles.sound_changed();
+                        }
                         if device_recovery.is_none() {
                             device_recovery = Some(DeviceRecovery::new(Instant::now()));
                         }
@@ -724,8 +666,8 @@ fn main() -> Result<()> {
                     pending_model_tests: &mut pending_model_tests,
                     cleaning: &mut cleaning,
                     delivering: &mut delivering,
-                    cleanup_history: &mut cleanup_history,
                     cancel_generation: &cancel_generation,
+                    subtitles: &mut subtitles,
                 });
                 if reload_config {
                     match AppConfig::load() {
@@ -767,9 +709,9 @@ fn main() -> Result<()> {
                     pending_model_tests: &mut pending_model_tests,
                     cleaning: &mut cleaning,
                     delivering: &mut delivering,
-                    cleanup_history: &mut cleanup_history,
                     last_delivery: &mut last_delivery,
                     shutting_down: &mut shutting_down,
+                    subtitles: &mut subtitles,
                 });
                 let _ = request.reply.send(response);
                 if shutting_down {
@@ -778,7 +720,7 @@ fn main() -> Result<()> {
             },
             recv(timer) -> _ => {
                 next_tick = Instant::now() + Duration::from_millis(250);
-                show_watchdog_countdown(&watchdog, &overlay, &mut events, &mut watchdog_countdown);
+                show_watchdog_countdown(&watchdog, &overlay, &mut watchdog_countdown);
                 if active.as_ref().is_some_and(|recording| {
                     recording.preview && recording.started.elapsed() >= Duration::from_secs(45)
                 }) {
@@ -804,8 +746,9 @@ fn main() -> Result<()> {
                         audio_event_tx: &audio_event_tx, cancel_generation: &cancel_generation,
                         events: &mut events, active: &mut active, transcribing: &mut transcribing,
                         warming: &mut warming, pending_model_tests: &mut pending_model_tests, cleaning: &mut cleaning, delivering: &mut delivering,
-                        cleanup_history: &mut cleanup_history, last_delivery: &mut last_delivery,
+                        last_delivery: &mut last_delivery,
                         shutting_down: &mut shutting_down,
+                        subtitles: &mut subtitles,
                     });
                 }
                 if active.is_none() {
@@ -915,6 +858,7 @@ fn main() -> Result<()> {
         );
     }
     overlay.hide();
+    drop(subtitles);
     if let Err(error) = shutdown_shared(
         Arc::clone(&worker),
         Arc::clone(&worker_pid),
@@ -1032,9 +976,9 @@ fn handle_control(command: ShellCommand, context: ControlContext<'_>) -> ShellRe
         pending_model_tests,
         cleaning,
         delivering,
-        cleanup_history,
         last_delivery,
         shutting_down,
+        subtitles,
     } = context;
     match command {
         ShellCommand::Ping => {
@@ -1042,6 +986,8 @@ fn handle_control(command: ShellCommand, context: ControlContext<'_>) -> ShellRe
             response
                 .values
                 .insert("service_pid".into(), std::process::id().to_string());
+            let state = Subtitles::state(subtitles.as_ref());
+            response.values.insert("subtitles".into(), state.into());
             if let Some(pid) = nonzero_pid(worker_pid) {
                 response.values.insert("worker_pid".into(), pid.to_string());
             }
@@ -1170,7 +1116,7 @@ fn handle_control(command: ShellCommand, context: ControlContext<'_>) -> ShellRe
             if !preview {
                 let _ = smalltalkai::reader::pause_for_dictation();
             }
-            let frozen_worker = match worker_config(config, &language, model_path) {
+            let frozen_worker = match WorkerConfig::for_model(config, &language, model_path) {
                 Ok(worker) => worker,
                 Err(error) => return ShellResponse::error(error.to_string()),
             };
@@ -1518,7 +1464,7 @@ fn handle_control(command: ShellCommand, context: ControlContext<'_>) -> ShellRe
                     }
                 }
             }
-            let next = match worker_config(config, &language, model_path) {
+            let next = match WorkerConfig::for_model(config, &language, model_path) {
                 Ok(next) => next,
                 Err(error) => return ShellResponse::error(error.to_string()),
             };
@@ -1875,35 +1821,21 @@ fn handle_control(command: ShellCommand, context: ControlContext<'_>) -> ShellRe
             message_response(true, "capture.cancelRequested")
         }
         ShellCommand::PollEvents { after_seq, .. } => events.response(after_seq),
-        ShellCommand::ListCleanupHistory => {
-            if !config.diagnostics.log_transcripts {
-                cleanup_history.clear();
-            }
-            let mut response = ShellResponse::ok("cleanup history");
-            response.values.insert(
-                "history".into(),
-                serde_json::to_string(cleanup_history).unwrap_or_else(|_| "[]".into()),
-            );
-            response
-        }
-        ShellCommand::ClearCleanupHistory => {
-            cleanup_history.clear();
-            message_response(true, "capture.cleanupHistoryCleared")
-        }
         ShellCommand::ReloadConfig => match AppConfig::load() {
+            // The settings watcher and the program that saved both ask for a reload.
+            Ok(next) if next == *config => message_response(true, "capture.configReload"),
             Ok(next) => {
                 let audio_changed = next.audio != config.audio
                     || next.diagnostics.log_level != config.diagnostics.log_level;
                 match idle_worker_config(&next) {
                     Ok(next_worker) => {
                         *config = next;
-                        if !config.diagnostics.log_transcripts {
-                            cleanup_history.clear();
+                        if let Some(subtitles) = subtitles {
+                            subtitles.configure(config);
                         }
                         let locale =
                             smalltalkai::localization::set_language(config.general.ui_language);
                         overlay.set_locale(locale);
-                        #[cfg(target_os = "linux")]
                         overlay.set_theme(config.general.ui_theme);
                         overlay.set_shortcuts(
                             smalltalkai::shortcuts::current(config, locale),
@@ -1949,13 +1881,10 @@ fn handle_control(command: ShellCommand, context: ControlContext<'_>) -> ShellRe
                     Err(error) => ShellResponse::error(error.to_string()),
                 }
             }
-            Err(error) => ShellResponse::error(error.to_string()),
+            Err(error) => ShellResponse::error(error.root_cause().to_string()),
         },
         ShellCommand::PrepareFactoryReset => {
-            for job in downloads.jobs.values() {
-                job.cancellation.cancel();
-            }
-            if !downloads.jobs.is_empty() {
+            if downloads.cancel_all() {
                 return ShellResponse::error(
                     "Wait for the dictation download to stop, then try again",
                 );
@@ -2015,6 +1944,7 @@ fn handle_control(command: ShellCommand, context: ControlContext<'_>) -> ShellRe
                             &audio,
                             Some(&language),
                         )
+                        .map(|text| (text, None))
                         .map_err(|error| error.to_string())
                     };
                     let _ = tx.send(BackgroundResult::ModelTested { generation, result });
@@ -2049,7 +1979,7 @@ fn handle_control(command: ShellCommand, context: ControlContext<'_>) -> ShellRe
             let generation = cancel_generation.load(Ordering::SeqCst);
             let cancel_generation = Arc::clone(cancel_generation);
             let tx = background_tx.clone();
-            let next_worker = worker_config(config, language_id, model_path);
+            let next_worker = WorkerConfig::for_model(config, language_id, model_path);
             *pending_model_tests += 1;
             std::thread::spawn(move || {
                 if cancel_generation.load(Ordering::SeqCst) != generation {
@@ -2066,66 +1996,31 @@ fn handle_control(command: ShellCommand, context: ControlContext<'_>) -> ShellRe
                         if cancel_generation.load(Ordering::SeqCst) != generation {
                             return Err("model test cancelled".to_owned());
                         }
+                        // The first run loads the model, so only the second one is timed.
                         worker
                             .replace_config(next)
                             .and_then(|_| worker.transcribe_wav(0, &audio))
+                            .and_then(|_| {
+                                let started = Instant::now();
+                                let text = worker.transcribe_wav(0, &audio)?;
+                                Ok((text, Some((wav_seconds(&audio), started.elapsed()))))
+                            })
                             .map_err(|error| error.to_string())
                     });
                 let _ = tx.send(BackgroundResult::ModelTested { generation, result });
             });
             message_response(true, "capture.modelTestQueued")
         }
-        ShellCommand::DownloadModel { filename } => {
-            if let Err(error) = smalltalkai::config::validate_model_filename(&filename) {
-                return ShellResponse::error(error.to_string());
+        ShellCommand::DownloadModel { filename } => downloads.start(config, filename, events),
+        ShellCommand::CancelModelDownload { filename } => downloads.cancel(filename, events),
+        ShellCommand::RemoveModel { filename } => match downloads.remove_model(&filename) {
+            Ok(next) => {
+                *config = next;
+                events.push(ServiceEvent::simple("configuration_reloaded"));
+                message_response(true, "capture.modelRemoved")
             }
-            if downloads.jobs.contains_key(&filename) {
-                return message_response(true, "capture.downloadQueued");
-            }
-            downloads.jobs.insert(
-                filename.clone(),
-                DownloadJob {
-                    config: config.clone(),
-                    cancellation: Arc::new(smalltalkai::models::DownloadCancellation::default()),
-                    running: false,
-                },
-            );
-            downloads.queue.push_back(filename.clone());
-            let mut event = ServiceEvent::simple("model_download_queued");
-            event.values.insert("filename".into(), filename);
-            events.push(event);
-            downloads.start_queued(background_tx);
-            message_response(true, "capture.downloadQueued")
-        }
-        ShellCommand::CancelModelDownload { filename } => {
-            let Some(job) = downloads.jobs.get(&filename) else {
-                return ShellResponse::error("download is not active");
-            };
-            if !job.cancellation.cancel() {
-                return ShellResponse::error("download already finished");
-            }
-            if !job.running {
-                downloads.jobs.remove(&filename);
-                downloads.queue.retain(|queued| queued != &filename);
-                let mut event = ServiceEvent::simple("model_download_cancelled");
-                event.values.insert("filename".into(), filename);
-                events.push(event);
-            }
-            ShellResponse::ok("download cancellation requested")
-        }
-        ShellCommand::RemoveModel { filename } => {
-            if downloads.jobs.contains_key(&filename) {
-                return ShellResponse::error("Wait for the download to finish");
-            }
-            match smalltalkai::models::remove_model(&filename) {
-                Ok(next) => {
-                    *config = next;
-                    events.push(ServiceEvent::simple("configuration_reloaded"));
-                    message_response(true, "capture.modelRemoved")
-                }
-                Err(error) => ShellResponse::error(error.to_string()),
-            }
-        }
+            Err(response) => response,
+        },
         ShellCommand::ListInputs => match audio::list_input_devices() {
             Ok(devices) => {
                 let mut response = ShellResponse::ok("microphone devices");
@@ -2197,6 +2092,43 @@ fn handle_control(command: ShellCommand, context: ControlContext<'_>) -> ShellRe
             }
             ShellResponse::ok("shortcuts refreshed")
         }
+        ShellCommand::Subtitles { on } => {
+            let wanted = on.unwrap_or(subtitles.is_none());
+            if wanted && subtitles.is_none() {
+                let tx = background_tx.clone();
+                match Subtitles::start(config, move |news| {
+                    let _ = tx.send(BackgroundResult::Subtitles(news));
+                }) {
+                    Ok(started) => *subtitles = Some(started),
+                    Err(error) => {
+                        let error = error.to_string();
+                        overlay.notify_error(&error, Duration::from_secs(6));
+                        return ShellResponse::error(error);
+                    }
+                }
+            } else if !wanted && subtitles.is_some() {
+                // Ending a busy worker takes a moment. Dictation does not wait for it.
+                let ended = subtitles.take();
+                std::thread::spawn(move || drop(ended));
+                overlay.notify_info(tr("subtitles.off"), Some(Duration::from_secs(2)));
+            }
+            subtitles_state(subtitles.as_ref(), events)
+        }
+        ShellCommand::SubtitlesLock { locked } => {
+            let Some(running) = subtitles.as_mut() else {
+                overlay.notify_warning(tr("subtitles.not_on"), Duration::from_secs(3));
+                return ShellResponse::error(tr("subtitles.not_on"));
+            };
+            let locked = locked.unwrap_or(running.unlocked());
+            running.unlock(!locked);
+            let notice = if locked {
+                "subtitles.locked"
+            } else {
+                "subtitles.unlocked"
+            };
+            overlay.notify_info(tr(notice), Some(Duration::from_secs(4)));
+            subtitles_state(subtitles.as_ref(), events)
+        }
         ShellCommand::ShowNotice { level, text } => {
             match level {
                 NoticeLevel::Info => overlay.notify_info(&text, Some(Duration::from_secs(2))),
@@ -2218,8 +2150,36 @@ fn handle_control(command: ShellCommand, context: ControlContext<'_>) -> ShellRe
     }
 }
 
+/// Tells everyone who follows the events, and whoever asked.
+fn subtitles_state(subtitles: Option<&Subtitles>, events: &mut EventBuffer) -> ShellResponse {
+    let state = Subtitles::state(subtitles);
+    let mut event = ServiceEvent::simple("subtitles");
+    event.values.insert("state".into(), state.into());
+    events.push(event);
+    let mut response = ShellResponse::ok(state);
+    response.values.insert("subtitles".into(), state.into());
+    response
+}
+
 fn handle_background(result: BackgroundResult, context: &mut BackgroundContext<'_>) {
     match result {
+        BackgroundResult::Subtitles(subtitles::News::Warning(text)) => {
+            context.overlay.notify_warning(text, Duration::from_secs(8));
+        }
+        BackgroundResult::Subtitles(subtitles::News::Locked) => {
+            if let Some(running) = context.subtitles.as_mut() {
+                running.unlock(false);
+                context
+                    .overlay
+                    .notify_info(tr("subtitles.locked"), Some(Duration::from_secs(4)));
+                subtitles_state(context.subtitles.as_ref(), context.events);
+            }
+        }
+        BackgroundResult::Subtitles(subtitles::News::Failed(text)) => {
+            context.overlay.notify_error(text, Duration::from_secs(8));
+            *context.subtitles = None;
+            subtitles_state(None, context.events);
+        }
         BackgroundResult::CliTranscription {
             generation,
             job_id,
@@ -2371,20 +2331,7 @@ fn handle_background(result: BackgroundResult, context: &mut BackgroundContext<'
             context.cleaning.remove(&session_id);
             match result {
                 Ok(cleaned) => {
-                    tracing::info!(target: "smalltalkai_privacy", session_id, raw_chars = raw.chars().count(), cleaned_chars = cleaned.text.chars().count(), latency_ms = cleaned.latency_ms, provider = %cleaned.provider, model = %cleaned.model, "AI cleanup complete");
-                    if context.log_transcripts {
-                        context.cleanup_history.push_front(CleanupHistoryEntry {
-                            raw,
-                            cleaned: cleaned.text.clone(),
-                            provider: cleaned.provider,
-                            model: cleaned.model,
-                            latency_ms: cleaned.latency_ms,
-                            outcome: "cleaned".into(),
-                        });
-                    } else {
-                        context.cleanup_history.clear();
-                    }
-                    trim_cleanup_history(context.cleanup_history);
+                    tracing::info!(target: "smalltalkai_privacy", session_id, raw_chars = raw.chars().count(), cleaned_chars = cleaned.text.chars().count(), latency_ms = cleaned.latency_ms, model = %cleaned.model, "AI cleanup complete");
                     context.delivering.insert(session_id);
                     restore_overlay_after_success(
                         context.overlay,
@@ -2398,36 +2345,10 @@ fn handle_background(result: BackgroundResult, context: &mut BackgroundContext<'
                     tracing::warn!(session_id, %error, "AI cleanup failed; delivering original transcript");
                     let failure_notice =
                         cleanup_failure_notice(&error, context.cleanup_config.timeout_ms);
-                    if context.log_transcripts {
-                        context.cleanup_history.push_front(CleanupHistoryEntry {
-                            raw: raw.clone(),
-                            cleaned: raw.clone(),
-                            provider: match context.cleanup_config.provider {
-                                smalltalkai::config::CleanupProvider::OpenAiCompatible => {
-                                    "openai_compatible"
-                                }
-                                smalltalkai::config::CleanupProvider::ChatGpt => "chatgpt",
-                            }
-                            .into(),
-                            model: match context.cleanup_config.provider {
-                                smalltalkai::config::CleanupProvider::OpenAiCompatible => {
-                                    context.cleanup_config.openai_compatible.model.clone()
-                                }
-                                smalltalkai::config::CleanupProvider::ChatGpt => {
-                                    context.cleanup_config.chatgpt.model.clone()
-                                }
-                            },
-                            latency_ms: 0,
-                            outcome: "original_used".into(),
-                        });
-                    } else {
-                        context.cleanup_history.clear();
-                    }
-                    trim_cleanup_history(context.cleanup_history);
                     context
                         .overlay
                         .notify_warning(&failure_notice, Duration::from_secs(5));
-                    let id = cleanup_failure_id(&error);
+                    let id = smalltalkai::cleanup::failure_id(&error);
                     let args = [(
                         "seconds",
                         timeout_ms_seconds(context.cleanup_config.timeout_ms),
@@ -2560,7 +2481,7 @@ fn handle_background(result: BackgroundResult, context: &mut BackgroundContext<'
                 return;
             }
             match result {
-                Ok(text) => {
+                Ok((text, speed)) => {
                     tracing::info!(target: "smalltalkai_privacy", model_test = true, transcript_chars = text.chars().count(), "model-test transcript ready");
                     if context.log_transcripts {
                         tracing::info!(target: "smalltalkai_privacy", model_test = true, privacy_opt_in = true, transcript = %text, "model-test transcript content logging enabled by user");
@@ -2579,6 +2500,14 @@ fn handle_background(result: BackgroundResult, context: &mut BackgroundContext<'
                             "notice.testResult",
                             &[("count", &text.chars().count().to_string())],
                         ));
+                    if let Some((audio, took)) = speed {
+                        event
+                            .values
+                            .insert("audio_seconds".into(), audio.to_string());
+                        event
+                            .values
+                            .insert("seconds".into(), took.as_secs_f64().to_string());
+                    }
                     context.events.push(event);
                 }
                 Err(error) => {
@@ -2592,58 +2521,9 @@ fn handle_background(result: BackgroundResult, context: &mut BackgroundContext<'
                 }
             }
         }
-        BackgroundResult::DownloadProgress {
-            filename,
-            downloaded,
-            total,
-        } => {
-            let mut event = ServiceEvent::simple("model_download_progress");
-            event.values.insert("filename".into(), filename);
-            event
-                .values
-                .insert("downloaded".into(), downloaded.to_string());
-            if let Some(total) = total {
-                event.values.insert("total".into(), total.to_string());
-            }
-            context.events.push(event);
-        }
-        BackgroundResult::DownloadFinished {
-            filename,
-            result,
-            cancelled,
-        } => {
-            context.downloads.jobs.remove(&filename);
-            context.downloads.running = context.downloads.running.saturating_sub(1);
-            context.downloads.start_queued(context.background_tx);
-            if cancelled {
-                let mut event = ServiceEvent::simple("model_download_cancelled");
-                event.values.insert("filename".into(), filename);
-                context.events.push(event);
-            } else {
-                match result {
-                    Ok(path) => {
-                        match smalltalkai::modules::persist_auto_select(&filename) {
-                            Ok(changes) if changes.stt => *context.reload_config = true,
-                            Ok(_) => {}
-                            Err(error) => {
-                                tracing::warn!(%error, "automatic selection after download failed")
-                            }
-                        }
-                        let mut event = ServiceEvent::simple("model_download_complete");
-                        event.values.insert("filename".into(), filename);
-                        event
-                            .values
-                            .insert("path".into(), path.display().to_string());
-                        context.events.push(event);
-                    }
-                    Err(error) => {
-                        tracing::error!(%error, "model download failed");
-                        let mut event = notice_event(NoticeLevel::Error, "notice.downloadFailed");
-                        event.kind = "model_download_failed".into();
-                        event.values.insert("filename".into(), filename);
-                        context.events.push(event);
-                    }
-                }
+        BackgroundResult::Download(news) => {
+            if context.downloads.news(news, context.events) {
+                *context.reload_config = true;
             }
         }
     }
@@ -2651,43 +2531,12 @@ fn handle_background(result: BackgroundResult, context: &mut BackgroundContext<'
 
 fn cleanup_failure_notice(error: &str, timeout_ms: u64) -> String {
     smalltalkai::localization::format(
-        cleanup_failure_id(error),
+        smalltalkai::cleanup::failure_id(error),
         &[("seconds", &timeout_ms_seconds(timeout_ms))],
     )
 }
 fn timeout_ms_seconds(timeout_ms: u64) -> String {
     timeout_ms.div_ceil(1_000).to_string()
-}
-fn cleanup_failure_id(error: &str) -> &'static str {
-    let detail = error.to_ascii_lowercase();
-    if detail.contains("timed out") || detail.contains("timeout") {
-        "notice.cleanupTimeout"
-    } else if detail.contains("http 401")
-        || detail.contains("http 403")
-        || detail.contains("authentication")
-    {
-        "notice.cleanupAuth"
-    } else if detail.contains("http 429") || detail.contains("rate limit") {
-        "notice.cleanupRate"
-    } else if detail.contains("token limit") || detail.contains("too many tokens") {
-        "notice.cleanupTokens"
-    } else if detail.contains("image") || detail.contains("vision") {
-        "notice.cleanupImage"
-    } else if detail.contains("sending cleanup request")
-        || detail.contains("connect")
-        || detail.contains("dns")
-    {
-        "notice.cleanupConnect"
-    } else if detail.contains("unreadable")
-        || detail.contains("decoding")
-        || detail.contains("response text")
-    {
-        "notice.cleanupResponse"
-    } else if detail.contains("empty text") {
-        "notice.cleanupEmpty"
-    } else {
-        "notice.cleanupFailed"
-    }
 }
 fn restore_overlay_after_success(
     overlay: &OverlayHandle,
@@ -2785,25 +2634,9 @@ fn truncate_notice(text: &str, limit: usize) -> String {
     value
 }
 
-fn trim_cleanup_history(history: &mut VecDeque<CleanupHistoryEntry>) {
-    while history.len() > 5 {
-        history.pop_back();
-    }
-}
-
 /// Last seconds before the watchdog ends a stuck worker, so the person sees what is about to
 /// happen. The overlay line refreshes each second and expires by itself.
-fn show_watchdog_countdown(
-    watchdog: &Watchdog,
-    overlay: &OverlayHandle,
-    events: &mut EventBuffer,
-    shown: &mut Option<u64>,
-) {
-    if watchdog.take_gpu_retry_notice() {
-        let id = "notice.gpuStuckRetry";
-        overlay.notify_warning(tr(id), Duration::from_secs(5));
-        events.push(notice_event(NoticeLevel::Warning, id));
-    }
+fn show_watchdog_countdown(watchdog: &Watchdog, overlay: &OverlayHandle, shown: &mut Option<u64>) {
     let countdown = watchdog
         .snapshot()
         .and_then(|snapshot| Some((snapshot.phase, snapshot.countdown_seconds()?)));
@@ -2849,19 +2682,6 @@ fn stuck_notice(
     event
 }
 
-fn notice_event(level: NoticeLevel, text: &str) -> ServiceEvent {
-    let mut event = ServiceEvent::simple("notice");
-    event.level = level;
-    if smalltalkai::localization::contains(text) {
-        event.text = tr(text);
-        event
-            .values
-            .extend(smalltalkai::localization::message_values(text, &[]));
-    } else {
-        event.text = text.into();
-    }
-    event
-}
 fn notice_event_for_session(level: NoticeLevel, text: &str, session_id: u64) -> ServiceEvent {
     let mut event = notice_event(level, text);
     event.session_id = Some(session_id);
@@ -2908,63 +2728,19 @@ fn idle_worker_config(config: &AppConfig) -> Result<WorkerConfig> {
         .assigned_models()
         .next()
         .unwrap_or("__unassigned.gguf");
-    worker_config(config, "idle", config.model_dir_path().join(filename))
+    WorkerConfig::for_model(config, "idle", config.model_dir_path().join(filename))
 }
 
-fn worker_config(config: &AppConfig, language: &str, model_path: PathBuf) -> Result<WorkerConfig> {
-    let runtime_dir = smalltalkai::modules::stt_runtime_for_model(config, language, &model_path)
-        .or_else(|| smalltalkai::modules::stt_runtime(config, language))
-        .unwrap_or_else(|| config.parakeet_runtime_dir_path());
-    Ok(WorkerConfig {
-        executable: sibling_executable("smalltalkai-infer")?,
-        vulkan_adapter: smalltalkai::modules::dictation_vulkan_adapter(config, &runtime_dir),
-        runtime_dir,
-        transcription_language: smalltalkai::models::transcription_language(
-            &config.speech,
-            language,
-            &model_path,
-        ),
-        model_path,
-        log_path: AppConfig::infer_log_path(),
-        log_level: config.diagnostics.log_level.clone(),
-        inference_device: if config.speech.selection_mode == ModelSelectionMode::FollowKeyboard {
-            config
-                .speech
-                .language_devices
-                .get(language)
-                .copied()
-                .unwrap_or(config.speech.inference_device)
-        } else {
-            config.speech.inference_device
-        },
-        speech_language: language.into(),
-        idle_timeout: Duration::from_secs(config.speech.idle_worker_timeout_secs),
-        shutdown_grace: Duration::from_millis(config.speech.worker_shutdown_grace_ms),
-        watchdog: config.speech.watchdog,
+fn wav_seconds(path: &std::path::Path) -> f64 {
+    hound::WavReader::open(path).map_or(0.0, |wav| {
+        f64::from(wav.duration()) / f64::from(wav.spec().sample_rate.max(1))
     })
 }
-fn sibling_executable(stem: &str) -> Result<PathBuf> {
-    let current = std::env::current_exe().context("resolving current executable")?;
-    let parent = current
-        .parent()
-        .context("capture executable has no parent directory")?;
-    Ok(parent.join(format!("{stem}{}", std::env::consts::EXE_SUFFIX)))
-}
 
-fn message_response(ok: bool, id: &str) -> ShellResponse {
-    let mut response = if ok {
-        ShellResponse::ok(tr(id))
-    } else {
-        ShellResponse::error(tr(id))
-    };
-    response
-        .values
-        .extend(smalltalkai::localization::message_values(id, &[]));
-    response
-}
 #[cfg(test)]
 mod tests {
     use super::*;
+    use smalltalkai::capture::events::HISTORY;
 
     fn test_recording(session_id: u64) -> Recording {
         Recording {
@@ -3095,14 +2871,14 @@ mod tests {
             .language_devices
             .insert("en".into(), InferenceDevice::Gpu);
         assert_eq!(
-            worker_config(&config, "single", PathBuf::new())
+            WorkerConfig::for_model(&config, "single", PathBuf::new())
                 .unwrap()
                 .inference_device,
             InferenceDevice::Cpu
         );
         config.speech.selection_mode = ModelSelectionMode::FollowKeyboard;
         assert_eq!(
-            worker_config(&config, "en", PathBuf::new())
+            WorkerConfig::for_model(&config, "en", PathBuf::new())
                 .unwrap()
                 .inference_device,
             InferenceDevice::Gpu
@@ -3184,7 +2960,7 @@ mod tests {
         let (language, path) = resolve_recording_model(&config, || Ok("fr".into()))
             .unwrap()
             .unwrap();
-        let frozen = worker_config(&config, &language, path.clone()).unwrap();
+        let frozen = WorkerConfig::for_model(&config, &language, path.clone()).unwrap();
         config.speech.language_models.insert("fr".into(), None);
         config.speech.inference_device = smalltalkai::config::InferenceDevice::Cpu;
         assert_eq!(frozen.model_path, path);
@@ -3220,11 +2996,12 @@ mod tests {
     #[test]
     fn event_buffer_discards_oldest_items_at_the_history_limit() {
         let mut events = EventBuffer::default();
-        for index in 0..=EVENT_HISTORY_LIMIT {
+        for index in 0..=HISTORY {
             events.push(ServiceEvent::simple(format!("event-{index}")));
         }
-        assert_eq!(events.items.len(), EVENT_HISTORY_LIMIT);
-        assert_eq!(events.items.front().unwrap().seq, 2);
+        let kept = events.after(0);
+        assert_eq!(kept.len(), HISTORY);
+        assert_eq!(kept[0].seq, 2);
     }
 
     #[test]
@@ -3305,17 +3082,17 @@ mod tests {
     fn cleanup_failures_explain_the_actionable_reason() {
         assert_eq!(
             cleanup_failure_notice("operation timed out", 30_000),
-            "AI cleanup timed out after 30 seconds — original text used"
+            "The AI took over 30 seconds — using your original text"
         );
         assert!(
             cleanup_failure_notice("cleanup provider returned HTTP 401", 30_000)
-                .contains("API key or account was rejected")
+                .contains("did not accept your key")
         );
         assert!(cleanup_failure_notice(
             "cleanup output reached the configured token limit",
             30_000
         )
-        .contains("output token limit reached"));
+        .contains("too long for the AI"));
     }
 
     #[test]
@@ -3329,7 +3106,7 @@ mod tests {
             event.values.get("terminal").map(String::as_str),
             Some("true")
         );
-        assert_eq!(event.text, "No speech detected");
+        assert_eq!(event.text, "I heard nothing");
         let response = message_response(true, "capture.modelTestQueued");
         assert_eq!(
             response.values.get("message_id").map(String::as_str),
@@ -3344,29 +3121,10 @@ mod tests {
         assert!(!screenshot.values.contains_key("terminal"));
 
         let no_speech =
-            terminal_notice_event_for_session(NoticeLevel::Warning, "No speech detected", 42);
+            terminal_notice_event_for_session(NoticeLevel::Warning, "I heard nothing", 42);
         assert_eq!(
             no_speech.values.get("terminal").map(String::as_str),
             Some("true")
         );
-    }
-
-    #[test]
-    fn cleanup_history_is_bounded_to_five_entries() {
-        let mut history = VecDeque::new();
-        for index in 0..8 {
-            history.push_front(CleanupHistoryEntry {
-                raw: index.to_string(),
-                cleaned: index.to_string(),
-                provider: "test".into(),
-                model: "test".into(),
-                latency_ms: 0,
-                outcome: "cleaned".into(),
-            });
-        }
-        trim_cleanup_history(&mut history);
-        assert_eq!(history.len(), 5);
-        assert_eq!(history.front().unwrap().raw, "7");
-        assert_eq!(history.back().unwrap().raw, "3");
     }
 }

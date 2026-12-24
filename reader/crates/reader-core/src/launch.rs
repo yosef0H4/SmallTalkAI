@@ -1,8 +1,8 @@
 //! How a speech or OCR worker is started for one resolved route, and a complete
 //! reading plan for hosts that run the workers without the desktop controller.
 use crate::{
-    config::OcrApi, language, routing::Feature, text, text_prep, AppConfig, DevicePreference,
-    OcrProvider, SpeechProvider,
+    config::OcrApi, language, routing::Feature, text, text_prep, AppConfig, OcrProvider,
+    SpeechProvider,
 };
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
@@ -24,22 +24,6 @@ fn request_args(config: &AppConfig, fallback: bool) -> Vec<OsString> {
         args.push(duration.as_secs().to_string().into());
     }
     args
-}
-
-pub fn speech_device(device: DevicePreference) -> &'static str {
-    match device {
-        DevicePreference::Auto => "auto",
-        DevicePreference::Cpu => "cpu",
-        DevicePreference::Cuda => "cuda",
-    }
-}
-
-pub fn ocr_device(device: DevicePreference) -> &'static str {
-    match device {
-        DevicePreference::Auto => "auto",
-        DevicePreference::Cpu => "cpu",
-        DevicePreference::Cuda => "gpu",
-    }
 }
 
 /// Arguments for `smalltalkai-tts`, from a config that is already routed.
@@ -64,7 +48,7 @@ pub fn speech_args(config: &AppConfig) -> Vec<OsString> {
         "--runtime-dir".into(),
         speech.runtime_dir.clone().into(),
         "--device".into(),
-        speech_device(speech.device).into(),
+        speech.device.as_str().into(),
     ]);
     match &speech.provider {
         SpeechProvider::LocalKokoro => {}
@@ -115,7 +99,7 @@ pub fn ocr_args(config: &AppConfig, max_image_pixels: u32) -> Vec<OsString> {
         "--runtime-dir".into(),
         ocr.runtime_dir.clone().into(),
         "--device".into(),
-        ocr_device(ocr.device).into(),
+        ocr.device.as_str().into(),
         "--max-image-pixels".into(),
         max_image_pixels.to_string().into(),
     ]);
@@ -344,22 +328,11 @@ pub fn plan(request: PlanRequest) -> Result<Plan> {
             voice: current.speech.voice.clone(),
             steps: current.speech.selection.single.steps,
             speed: current.speech.speed,
-            device: speech_device(current.speech.device),
+            device: current.speech.device.as_str(),
         });
     }
     anyhow::ensure!(!plan.units.is_empty(), "there is no readable text");
     Ok(plan)
-}
-
-/// Reads one [`PlanRequest`] from standard input and prints the [`Plan`].
-pub fn run_plan() -> Result<()> {
-    let request = serde_json::from_reader(std::io::stdin().lock())?;
-    let answer = match plan(request) {
-        Ok(plan) => serde_json::to_value(plan)?,
-        Err(error) => serde_json::json!({ "error": format!("{error:#}") }),
-    };
-    println!("{answer}");
-    Ok(())
 }
 
 #[cfg(test)]

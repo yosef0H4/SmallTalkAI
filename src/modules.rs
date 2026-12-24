@@ -50,6 +50,9 @@ fn webgpu_adapter_inventory(runtime: &routing::Runtime) -> Option<Vec<Value>> {
 
     let asset = runtime.asset.as_deref()?;
     let directory = crate::assets::directory(asset);
+    #[cfg(target_os = "android")]
+    let executable = reader_core::phone::native()?.join("libsmalltalkai-ocr.so");
+    #[cfg(not(target_os = "android"))]
     let executable = std::env::current_exe().ok().and_then(|path| {
         path.parent()
             .map(|parent| parent.join(format!("smalltalkai-ocr{}", std::env::consts::EXE_SUFFIX)))
@@ -121,46 +124,42 @@ pub(crate) fn apply_first_run_runtimes() -> anyhow::Result<()> {
             .iter()
             .find(|runtime| runtime.id == id && routing::runtime_installed(runtime, &root))
     };
-    let _lock = crate::config::lock_config()?;
-    let mut app = AppConfig::load()?;
-    if app.speech.inference_device == InferenceDevice::Auto {
-        let vulkan = available("parakeet-vulkan").and_then(stt_runtime_path);
-        let using_vulkan = vulkan.as_ref().is_some_and(|path| {
-            app.speech.runtime_dir.is_empty() || app.parakeet_runtime_dir_path() == *path
-        });
-        app.speech.inference_device = if dedicated && using_vulkan {
-            InferenceDevice::Gpu
-        } else {
-            InferenceDevice::Cpu
-        };
-        if let Some(path) = vulkan.filter(|_| using_vulkan) {
-            app.speech.runtime_dir = path.to_string_lossy().into_owned();
+    AppConfig::update(|app| {
+        if std::mem::replace(&mut app.general.fitted, true) {
+            return Ok(());
         }
-        app.save()?;
-    }
-    let mut reader = crate::reader::load()?;
-    let mut changed = false;
-    for (feature, selection, cpu_id) in [
-        (Feature::Tts, &mut reader.speech.selection, "sherpa-cpu"),
-        (Feature::Ocr, &mut reader.ocr.selection, "paddle-cpu"),
-    ] {
-        let binding = &mut selection.single;
-        if binding.device != Device::Auto
-            || binding.runtime.as_deref().is_some_and(|id| id != cpu_id)
-        {
-            continue;
+        // A phone's processor is the better choice, and an X11 desktop has no shortcut portal.
+        if cfg!(target_os = "android") {
+            return Ok(());
         }
-        let webgpu =
-            feature == Feature::Tts && available("sherpa-webgpu").is_some_and(webgpu_ready);
-        binding.runtime = Some(if webgpu { "sherpa-webgpu" } else { cpu_id }.into());
-        binding.device = if webgpu { Device::Gpu } else { Device::Cpu };
-        changed = true;
-    }
-    if changed {
-        let revision = reader.revision;
-        crate::reader::store().save(reader, revision)?;
-    }
-    Ok(())
+        if std::env::var("XDG_SESSION_TYPE").is_ok_and(|kind| kind == "x11") {
+            app.general.linux_hotkey_backend = crate::config::LinuxHotkeyBackend::X11;
+        }
+        if dedicated {
+            let vulkan = available("parakeet-vulkan").and_then(stt_runtime_path);
+            if vulkan.is_some() || available("crispasr-vulkan").is_some() {
+                app.speech.inference_device = InferenceDevice::Gpu;
+            }
+            if let Some(path) = vulkan {
+                app.speech.runtime_dir = path.to_string_lossy().into_owned();
+            }
+        }
+        let reader = &mut app.reading;
+        for (feature, selection, cpu_id) in [
+            (Feature::Tts, &mut reader.speech.selection, "sherpa-cpu"),
+            (Feature::Ocr, &mut reader.ocr.selection, "paddle-cpu"),
+        ] {
+            let binding = &mut selection.single;
+            if binding.runtime.as_deref().is_some_and(|id| id != cpu_id) {
+                continue;
+            }
+            let webgpu =
+                feature == Feature::Tts && available("sherpa-webgpu").is_some_and(webgpu_ready);
+            binding.runtime = Some(if webgpu { "sherpa-webgpu" } else { cpu_id }.into());
+            binding.device = if webgpu { Device::Gpu } else { Device::Cpu };
+        }
+        Ok(())
+    })
 }
 pub fn stt_runtime(config: &AppConfig, language: &str) -> Option<PathBuf> {
     let language_runtime = config
@@ -210,63 +209,73 @@ pub fn choose_runtime(id: &str) -> anyhow::Result<bool> {
     }
     if runtime.feature == routing::Feature::Stt {
         let path = stt_runtime_path(runtime).context("Runtime has no directory")?;
-        let _lock = crate::config::lock_config()?;
-        let mut config = AppConfig::load()?;
-        config.speech.runtime_dir = path.to_string_lossy().into_owned();
-        let device = if runtime.backend == "cpu" {
-            crate::config::InferenceDevice::Cpu
-        } else {
-            crate::config::InferenceDevice::Gpu
-        };
-        config.speech.inference_device = device;
-        for language in config.speech.language_models.keys() {
-            config
+        AppConfig::update(|config| {
+            config.speech.runtime_dir = path.to_string_lossy().into_owned();
+            let device = if runtime.backend == "cpu" {
+                crate::config::InferenceDevice::Cpu
+            } else {
+                crate::config::InferenceDevice::Gpu
+            };
+            config.speech.inference_device = device;
+            for language in config
                 .speech
-                .language_runtimes
-                .insert(language.clone(), Some(id.into()));
-            config
-                .speech
-                .language_devices
-                .insert(language.clone(), device);
-        }
-        config.save()?;
+                .language_models
+                .keys()
+                .cloned()
+                .collect::<Vec<_>>()
+            {
+                config
+                    .speech
+                    .language_runtimes
+                    .insert(language.clone(), Some(id.into()));
+                config
+                    .speech
+                    .language_devices
+                    .insert(language.clone(), device);
+            }
+            Ok(())
+        })?;
         return Ok(true);
     }
-    let mut config = crate::reader::load()?;
-    let selection = match runtime.feature {
-        routing::Feature::Tts => &mut config.speech.selection,
-        routing::Feature::Ocr => &mut config.ocr.selection,
-        routing::Feature::Stt => unreachable!(),
-    };
-    let bindings = std::iter::once(&mut selection.single).chain(selection.languages.values_mut());
-    for binding in bindings {
-        if let Some(model) = registry
-            .models
-            .iter()
-            .find(|model| Some(&model.id) == binding.model.as_ref())
-        {
-            anyhow::ensure!(
-                model.engine == runtime.engine,
-                "Model and runtime use different engines"
-            );
-        }
-        let device = if runtime.backend == "cpu" {
-            routing::Device::Cpu
-        } else {
-            routing::Device::Gpu
+    AppConfig::update(|config| {
+        let config = &mut config.reading;
+        let selection = match runtime.feature {
+            routing::Feature::Tts => &mut config.speech.selection,
+            routing::Feature::Ocr => &mut config.ocr.selection,
+            routing::Feature::Stt => unreachable!(),
         };
-        if binding.runtime.as_deref() == Some(id) && binding.device == device {
-            continue;
+        let bindings =
+            std::iter::once(&mut selection.single).chain(selection.languages.values_mut());
+        for binding in bindings {
+            if let Some(model) = registry
+                .models
+                .iter()
+                .find(|model| Some(&model.id) == binding.model.as_ref())
+            {
+                anyhow::ensure!(
+                    model.engine == runtime.engine,
+                    "Model and runtime use different engines"
+                );
+            }
+            let device = if runtime.backend == "cpu" {
+                routing::Device::Cpu
+            } else {
+                routing::Device::Gpu
+            };
+            if binding.runtime.as_deref() == Some(id) && binding.device == device {
+                continue;
+            }
+            binding.runtime = Some(id.into());
+            binding.device = device;
+            binding.webgpu_adapter = None;
         }
-        binding.runtime = Some(id.into());
-        binding.device = device;
-        binding.webgpu_adapter = None;
-    }
-    let revision = config.revision;
-    crate::reader::store().save(config, revision)?;
-    Ok(false)
+        Ok(false)
+    })
 }
 pub fn runtime_ready(path: Option<&std::path::Path>) -> bool {
+    if cfg!(target_os = "android") {
+        return true;
+    }
     path.is_some_and(|path| {
         crate::infer::crispasr::library_path(path).is_file()
             || crate::config::parakeet_native_library_candidates(path)
@@ -303,9 +312,18 @@ pub fn stt_runtime_for_model(config: &AppConfig, language: &str, model: &Path) -
         }
     }
     // The saved runtime belongs to another engine: stay on the same device.
-    let root = crate::assets::root();
-    let device = stt_device(config, language);
     let backend = selected_runtime.map(|runtime| runtime.backend.as_str());
+    best_stt_runtime(&registry, engine, stt_device(config, language), backend)
+        .and_then(stt_runtime_path)
+}
+
+fn best_stt_runtime<'a>(
+    registry: &'a routing::Registry,
+    engine: &str,
+    device: crate::config::InferenceDevice,
+    backend: Option<&str>,
+) -> Option<&'a routing::Runtime> {
+    let root = crate::assets::root();
     registry
         .runtimes
         .iter()
@@ -315,7 +333,28 @@ pub fn stt_runtime_for_model(config: &AppConfig, language: &str, model: &Path) -
                 && routing::runtime_installed(runtime, &root)
         })
         .min_by_key(|runtime| backend_rank(&runtime.backend, device, backend))
-        .and_then(stt_runtime_path)
+}
+
+/// The folder of the engine that subtitles run on, and the graphics card for it.
+pub fn subtitles_runtime(config: &AppConfig, model: &str) -> Option<(PathBuf, Option<String>)> {
+    let subtitles = &config.subtitles;
+    let registry = routing::registry();
+    let engine = crate::models::model_engine(model);
+    let wanted = subtitles.runtime.as_deref();
+    let runtime = registry
+        .runtimes
+        .iter()
+        .find(|runtime| {
+            wanted == Some(&runtime.id)
+                && runtime.engine == engine
+                && routing::runtime_installed(runtime, &crate::assets::root())
+        })
+        .or_else(|| best_stt_runtime(&registry, engine, subtitles.device, None))?;
+    let card = subtitles
+        .graphics_card
+        .clone()
+        .filter(|_| runtime.backend == "vulkan");
+    Some((stt_runtime_path(runtime)?, card))
 }
 
 fn stt_device(config: &AppConfig, language: &str) -> crate::config::InferenceDevice {
@@ -518,11 +557,10 @@ pub fn inventory(config: &AppConfig) -> Value {
                 "asset": model.asset,
                 "recommended": recommendation.is_some(),
                 "recommendation": recommendation,
-                "benchmark_score": model.benchmark_score,
+                "size_mb": crate::assets::download_mb(&model.asset),
             })
         })
         .collect::<Vec<_>>();
-    let leaderboard_scores = crate::open_asr::scores();
     models.extend(
         crate::models::catalog_for_config(config)
             .iter()
@@ -536,22 +574,6 @@ pub fn inventory(config: &AppConfig) -> Value {
                             .map(|(_, id)| id.trim_end_matches(')').to_owned())
                     })
                     .collect::<Vec<_>>();
-                let benchmark = crate::models::benchmark_wer(&model.file);
-                let params = crate::models::model_params(
-                    &model.family,
-                    &model.file,
-                    &model.quant,
-                    model.size_mb,
-                );
-                let estimate = leaderboard_scores.get(&model.family).map(|family| {
-                    crate::models::estimate_wer(
-                        &model.file,
-                        &model.quant,
-                        params,
-                        model.download_url.as_deref(),
-                        *family,
-                    )
-                });
                 json!({
                     "id": model.file,
                     "feature": "stt",
@@ -563,15 +585,6 @@ pub fn inventory(config: &AppConfig) -> Value {
                     "recommendation": crate::models::recommendation(&model.file),
                     "asset": null,
                     "size_mb": model.size_mb,
-                    "benchmark_wer": benchmark.map(|(_, wer)| wer),
-                    "benchmark_dataset": benchmark.map(|(dataset, _)| dataset),
-                    "published_wer": crate::models::published_wer(&model.file),
-                    "leaderboard_wer": leaderboard_scores.get(&model.family),
-                    "estimated_wer": estimate.map(|estimate| estimate.wer),
-                    "wer_factor": estimate.map(|estimate| estimate.factor),
-                    "wer_basis": estimate.map(|estimate| estimate.basis),
-                    "params_millions": params.millions,
-                    "params_basis": params.basis,
                 })
             }),
     );
@@ -598,8 +611,78 @@ fn cpu_name() -> Option<String> {
         };
         short_cpu_name(&String::from_utf8_lossy(&bytes))
     }
-    #[cfg(not(target_arch = "x86_64"))]
+    #[cfg(target_os = "android")]
+    {
+        let read = |name: &std::ffi::CStr| {
+            unsafe extern "C" {
+                fn __system_property_get(
+                    name: *const std::ffi::c_char,
+                    value: *mut std::ffi::c_char,
+                ) -> i32;
+            }
+            // Android's own limit for a value, with the zero at its end.
+            let mut value = [0u8; 92];
+            // SAFETY: The name ends with a zero and the buffer has the size Android asks for.
+            let length = unsafe { __system_property_get(name.as_ptr(), value.as_mut_ptr().cast()) };
+            String::from_utf8_lossy(&value[..length.clamp(0, 91) as usize])
+                .trim()
+                .to_owned()
+        };
+        phone_chip(&read(c"ro.soc.manufacturer"), &read(c"ro.soc.model"))
+    }
+    #[cfg(not(any(target_arch = "x86_64", target_os = "android")))]
     None
+}
+
+/// Phones only know the number of their chip. These are the names people know from the box.
+#[cfg(any(target_os = "android", test))]
+fn phone_chip(maker: &str, model: &str) -> Option<String> {
+    const NAMES: &[(&str, &str)] = &[
+        ("SM8850", "Snapdragon 8 Elite Gen 5"),
+        ("SM8750", "Snapdragon 8 Elite"),
+        ("SM8735", "Snapdragon 8s Gen 4"),
+        ("SM8650", "Snapdragon 8 Gen 3"),
+        ("SM8635", "Snapdragon 8s Gen 3"),
+        ("SM8550", "Snapdragon 8 Gen 2"),
+        ("SM8475", "Snapdragon 8+ Gen 1"),
+        ("SM8450", "Snapdragon 8 Gen 1"),
+        ("SM8350", "Snapdragon 888"),
+        ("SM8250", "Snapdragon 865"),
+        ("SM8150", "Snapdragon 855"),
+        ("SM7675", "Snapdragon 7+ Gen 3"),
+        ("SM7550", "Snapdragon 7 Gen 3"),
+        ("SM7475", "Snapdragon 7+ Gen 2"),
+        ("SM7450", "Snapdragon 7 Gen 1"),
+        ("SM7325", "Snapdragon 778G"),
+        ("SM7250", "Snapdragon 765G"),
+        ("SM6450", "Snapdragon 6 Gen 1"),
+        ("SM6375", "Snapdragon 695"),
+        ("SM6225", "Snapdragon 680"),
+        ("MT6991", "Dimensity 9400"),
+        ("MT6989", "Dimensity 9300"),
+        ("MT6985", "Dimensity 9200"),
+        ("MT6983", "Dimensity 9000"),
+        ("MT6897", "Dimensity 8300"),
+        ("MT6896", "Dimensity 8200"),
+        ("MT6895", "Dimensity 8100"),
+        ("S5E9955", "Exynos 2500"),
+        ("S5E9945", "Exynos 2400"),
+        ("S5E9925", "Exynos 2200"),
+        ("S5E8845", "Exynos 1480"),
+        ("S5E8835", "Exynos 1380"),
+        ("S5E8825", "Exynos 1280"),
+    ];
+    let number = model.to_uppercase();
+    if let Some((_, name)) = NAMES.iter().find(|(start, _)| number.starts_with(start)) {
+        return Some((*name).to_owned());
+    }
+    // An emulator says AOSP, and older phones say nothing.
+    let maker = match maker {
+        "" | "AOSP" | "unknown" => return None,
+        "QTI" => "Qualcomm",
+        maker => maker,
+    };
+    (!model.is_empty()).then(|| format!("{maker} {model}"))
 }
 
 #[cfg(any(target_arch = "x86_64", test))]
@@ -630,7 +713,6 @@ pub struct AutoInventory {
     pub installed: std::collections::BTreeSet<String>,
     pub stt_models: Vec<crate::models::ModelSpec>,
     pub nvidia_cuda12: bool,
-    pub dedicated_gpu: bool,
 }
 
 impl AutoInventory {
@@ -638,18 +720,19 @@ impl AutoInventory {
         let registry = routing::registry();
         let mut installed = std::collections::BTreeSet::new();
         for asset in crate::assets::catalog() {
-            if crate::assets::installed_at(&crate::assets::root(), &asset) {
+            if crate::assets::installed_at(&crate::assets::root(), &asset)
+                || routing::bundled_asset(&asset.id).is_some()
+            {
                 installed.insert(asset.id);
             }
         }
+        #[cfg(target_os = "android")]
+        installed.extend(registry.runtimes.iter().filter_map(|r| r.asset.clone()));
         Self {
             registry,
             installed,
             stt_models: crate::models::installed_models(config),
             nvidia_cuda12: nvidia_cuda12_available(),
-            dedicated_gpu: crate::infer::parakeet_native::vulkan_adapters()
-                .iter()
-                .any(|adapter| adapter.kind == 1),
         }
     }
     fn has_runtime(&self, runtime: &routing::Runtime) -> bool {
@@ -708,49 +791,20 @@ pub fn auto_select(
     result
 }
 
-/// Merge completion selections into the latest on-disk configurations.
+/// Uses a finished download wherever nothing usable was chosen yet.
 pub fn persist_auto_select(completed: &str) -> anyhow::Result<AutoChanges> {
-    let _guard = crate::config::lock_config()?;
-    let mut stt = AppConfig::load()?;
     let languages = crate::capture::input_language::keyboard_languages()
         .languages
         .into_iter()
         .map(|language| language.id)
         .collect::<Vec<_>>();
-    let inventory = AutoInventory::capture(&stt);
-    let mut reader = crate::reader::load()?;
-    let changes = auto_select(&mut stt, &mut reader, completed, &languages, &inventory);
-    if changes.stt {
-        stt.save()?;
-    }
-    if changes.reader {
-        for attempt in 0..3 {
-            let revision = reader.revision;
-            match crate::reader::store().save(reader.clone(), revision) {
-                Ok(_) => return Ok(changes),
-                Err(error) if attempt < 2 && error.to_string().contains("revision conflict") => {
-                    reader = crate::reader::load()?;
-                    let mut latest_stt = stt.clone();
-                    if !auto_select(
-                        &mut latest_stt,
-                        &mut reader,
-                        completed,
-                        &languages,
-                        &inventory,
-                    )
-                    .reader
-                    {
-                        return Ok(AutoChanges {
-                            stt: changes.stt,
-                            reader: false,
-                        });
-                    }
-                }
-                Err(error) => return Err(error),
-            }
-        }
-    }
-    Ok(changes)
+    AppConfig::update(|config| {
+        let inventory = AutoInventory::capture(config);
+        let mut reading = std::mem::take(&mut config.reading);
+        let changes = auto_select(config, &mut reading, completed, &languages, &inventory);
+        config.reading = reading;
+        Ok(changes)
+    })
 }
 
 fn crispasr_device(runtime: &routing::Runtime) -> crate::config::InferenceDevice {
@@ -773,11 +827,7 @@ fn auto_select_stt(
         .iter()
         .filter(|r| r.feature == routing::Feature::Stt && inventory.has_runtime(r))
         .collect();
-    use crate::config::InferenceDevice;
-    let device = match config.speech.inference_device {
-        InferenceDevice::Auto if !inventory.dedicated_gpu => InferenceDevice::Cpu,
-        device => device,
-    };
+    let device = config.speech.inference_device;
     runtimes.sort_by_key(|r| {
         (
             r.asset.as_deref() != Some(completed),
@@ -876,8 +926,6 @@ fn auto_select_stt(
                                                 .language_models
                                                 .get(language)
                                                 .is_none_or(Option::is_none))
-                                            || config.speech.inference_device
-                                                == crate::config::InferenceDevice::Auto
                                             || config.speech.runtime_dir.is_empty()
                                             || stt_runtime_path(runtime).is_some_and(|path| {
                                                 config.parakeet_runtime_dir_path() == path
@@ -949,11 +997,7 @@ fn auto_select_reader(
                         .get(&language)
                         .cloned()
                         .unwrap_or_else(|| routing::Binding {
-                            runtime: selection
-                                .single
-                                .runtime
-                                .clone()
-                                .filter(|_| selection.single.device != routing::Device::Auto),
+                            runtime: selection.single.runtime.clone(),
                             device: selection.single.device,
                             ..Default::default()
                         });
@@ -1084,6 +1128,16 @@ mod recommendation_tests {
     use super::*;
 
     #[test]
+    fn every_catalog_model_states_its_download_size() {
+        for model in routing::registry().models {
+            assert!(crate::assets::download_mb(&model.asset) > 0, "{}", model.id);
+        }
+        for model in crate::models::catalog() {
+            assert!(model.size_mb > 0, "{}", model.file);
+        }
+    }
+
+    #[test]
     fn keyboard_fallback_requires_an_usable_assignment_and_keeps_available_languages() {
         let dir = tempfile::tempdir().unwrap();
         let mut config = AppConfig::default();
@@ -1135,7 +1189,6 @@ mod recommendation_tests {
             .collect(),
             stt_models,
             nvidia_cuda12: false,
-            dedicated_gpu: false,
         }
     }
 
@@ -1166,7 +1219,29 @@ mod recommendation_tests {
         ] {
             assert_eq!(short_cpu_name(brand).as_deref(), Some(expected));
         }
-        assert_eq!(short_cpu_name("\0\0  "), None);
+        assert_eq!(short_cpu_name("    "), None);
+    }
+
+    #[test]
+    fn phones_show_the_name_people_know() {
+        assert_eq!(
+            phone_chip("QTI", "SM8550").as_deref(),
+            Some("Snapdragon 8 Gen 2")
+        );
+        assert_eq!(
+            phone_chip("QTI", "SM8650-AC").as_deref(),
+            Some("Snapdragon 8 Gen 3")
+        );
+        assert_eq!(
+            phone_chip("Samsung", "s5e9945").as_deref(),
+            Some("Exynos 2400")
+        );
+        assert_eq!(
+            phone_chip("Google", "Tensor G3").as_deref(),
+            Some("Google Tensor G3")
+        );
+        assert_eq!(phone_chip("QTI", "SM1").as_deref(), Some("Qualcomm SM1"));
+        assert_eq!(phone_chip("AOSP", "ranchu"), None);
     }
 
     #[test]

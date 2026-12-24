@@ -60,10 +60,7 @@ def run():
         if args.typing:
             settings['output'] = {'delivery_mode': 'type'}
         config.write_text(json.dumps(settings))
-        hashed = 0xcbf29ce484222325
-        for byte in str(runtime).encode():
-            hashed = ((hashed ^ byte) * 0x100000001b3) & ((1 << 64) - 1)
-        state_root = data / 'smalltalkai' / 'instances' / f'runtime-{hashed:016x}'
+        state_root = runtime / 'home'
         state_dir = state_root / 'state'
         state_dir.mkdir(parents=True, exist_ok=True)
         (state_root / 'linux-token').write_text('isolated-portal-test')

@@ -3,12 +3,8 @@ use anyhow::Result;
 use smalltalkai::capture::overlay::OverlayHandle;
 use std::time::{Duration, Instant};
 fn main() -> Result<()> {
-    #[cfg(windows)]
     let overlay = OverlayHandle::spawn_reader()?;
-    #[cfg(not(windows))]
-    let overlay = OverlayHandle::spawn()?;
     let config = smalltalkai::config::AppConfig::load()?;
-    #[cfg(target_os = "linux")]
     let (config_path, mut config_modified) = {
         overlay.set_theme(config.general.ui_theme);
         let path = smalltalkai::config::AppConfig::config_path();
@@ -36,7 +32,6 @@ fn main() -> Result<()> {
     let mut idle = Instant::now();
     let mut hints_enabled = config.general.shortcut_reminders;
     while let Some(status) = smalltalkai::reader::status() {
-        #[cfg(target_os = "linux")]
         if let Some(modified) = config_path
             .metadata()
             .and_then(|metadata| metadata.modified())

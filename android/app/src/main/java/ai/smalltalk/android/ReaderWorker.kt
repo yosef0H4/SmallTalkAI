@@ -113,15 +113,18 @@ class ReaderWorker private constructor(private val process: Process, val route: 
 
         private fun little(value: Int) = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(value).array()
 
+        /** The model that recognizes languages is an asset; the shared code needs it as a file. */
+        private fun detector(context: Context) = File(context.filesDir, "lid.176.ftz").also { model ->
+            if (!model.isFile) context.assets.open("lid.176.ftz").use { from ->
+                val part = File(model.path + ".part")
+                part.outputStream().use(from::copyTo)
+                part.renameTo(model)
+            }
+        }
+
         private fun command(context: Context, name: String, args: List<String>): ProcessBuilder {
             val folder = context.applicationInfo.nativeLibraryDir
-            // Language detection's model is an asset; the worker needs it as a file.
-            val languages = File(context.noBackupFilesDir, "lid.176.ftz")
-            if (!languages.isFile) context.assets.open("lid.176.ftz").use { from ->
-                val part = File(languages.path + ".part")
-                part.outputStream().use(from::copyTo)
-                part.renameTo(languages)
-            }
+            val languages = detector(context)
             return ProcessBuilder(listOf("$folder/lib$name.so") + args).apply {
                 environment().putAll(mapOf(
                     "SMALLTALKAI_READER_DATA" to File(context.filesDir, "reader").path,
@@ -137,24 +140,17 @@ class ReaderWorker private constructor(private val process: Process, val route: 
         /** Pictures waiting for recognition. The OCR worker refuses files from anywhere else. */
         fun scratch(context: Context) = File(context.cacheDir, "capture").apply { mkdirs() }
 
-        /** What to run and say, decided by the same code as on the desktop. */
-        fun plan(context: Context, config: JSONObject, text: String?, warmVoice: String? = null): JSONObject {
-            val process = command(context, "smalltalkai-tts", listOf("--plan")).start()
-            val request = JSONObject().put("config", config)
-            if (text != null) request.put("text", text)
-            if (warmVoice != null) request.put("warm_voice", true).put("language", warmVoice)
-            process.outputStream.use { it.write(request.toString().toByteArray()) }
-            val answer = process.inputStream.use { it.readBytes() }.decodeToString()
-            process.waitFor()
-            val plan = JSONObject(answer.ifBlank { error("the reading plan failed") })
-            if (plan.has("error")) {
-                val reason = plan.getString("error")
-                val language = Regex("TTS model does not support (\\w+)").find(reason)?.groupValues?.get(1) ?: error(reason)
+        /** What to run and say, decided by the same code as on the desktop. [request] is empty for text recognition. */
+        fun plan(context: Context, request: JSONObject = JSONObject()): JSONObject {
+            detector(context)
+            return try {
+                Native.ask("plan", request).getJSONObject("ok")
+            } catch (failure: IllegalStateException) {
+                val language = Regex("TTS model does not support (\\w+)").find(failure.message.orEmpty())?.groupValues?.get(1) ?: throw failure
                 val strings = Strings(context)
                 val name = Locale.forLanguageTag(language).getDisplayLanguage(Locale.forLanguageTag(if (strings.arabic) "ar" else "en"))
                 throw Explained(strings.t("android.reader.voiceLanguage", "language" to name))
             }
-            return plan
         }
 
         /** Keeps [current] when it already serves this route. */
@@ -173,7 +169,11 @@ class ReaderWorker private constructor(private val process: Process, val route: 
             val speech = name == "smalltalkai-tts"
             val slot = if (route.isNull("key_slot")) null else route.getString("key_slot")
             builder.environment()[if (speech) "SMALLTALKAI_SPEECH_API_KEY" else "SMALLTALKAI_OCR_API_KEY"] =
-                slot?.let { prefs.keyFor(it, route.getString("base_url")) }.orEmpty()
+                when (slot) {
+                    null -> null
+                    "speech", "ocr" -> Keys.get(context, "$slot-api-key")
+                    else -> Keys.get(context, "connection-$slot")
+                }.orEmpty()
             builder.environment()[if (speech) "SMALLTALKAI_READER_REMOTE_SPEECH_INSTRUCTIONS" else "SMALLTALKAI_READER_REMOTE_OCR_PROMPT"] = route.getString("prompt")
             Log.add(context, "Starting $name" + if (job != null) " on the GPU" else "")
             val worker = ReaderWorker(builder.start(), key, prefs, job)

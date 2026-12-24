@@ -6,7 +6,6 @@
 
 use crate::config::RemoteSttConfig;
 use anyhow::{Context, Result};
-use reqwest::blocking::Client;
 use serde::Deserialize;
 use std::io::Read;
 use std::path::Path;
@@ -49,6 +48,23 @@ pub fn transcribe_pcm(
 ) -> Result<String> {
     let wav = pcm_to_wav(samples)?;
     transcribe_bytes(config, &wav, language)
+}
+
+/// The same, for a worker that was handed the key and cannot reach the key store.
+pub fn transcribe_pcm_with_key(
+    config: &RemoteSttConfig,
+    samples: &[i16],
+    language: Option<&str>,
+    key: &str,
+) -> Result<String> {
+    let endpoint = endpoint(&config.base_url)?;
+    transcribe_bytes_with_token(
+        config,
+        &endpoint,
+        &pcm_to_wav(samples)?,
+        language,
+        Some(key),
+    )
 }
 
 fn pcm_to_wav(samples: &[i16]) -> Result<Vec<u8>> {
@@ -94,14 +110,19 @@ fn transcribe_bytes(
         "remote STT timeout_ms must be in [1000, 300000]"
     );
     let endpoint = endpoint(&config.base_url)?;
-    let token = if let Some(slot) = &config.key_slot {
-        reader_core::secrets::connection_key(slot)?
-    } else if config.use_feature_key {
-        crate::cleanup::secrets::stt_api_key()?
-    } else {
-        None
-    };
+    let token = api_key(config)?;
     transcribe_bytes_with_token(config, &endpoint, audio, language, token.as_deref())
+}
+
+/// The key saved for this connection.
+pub fn api_key(config: &RemoteSttConfig) -> Result<Option<String>> {
+    if let Some(slot) = &config.key_slot {
+        reader_core::secrets::connection_key(slot)
+    } else if config.use_feature_key {
+        crate::cleanup::secrets::stt_api_key()
+    } else {
+        Ok(None)
+    }
 }
 
 fn transcribe_bytes_with_token(
@@ -198,7 +219,7 @@ fn transcribe_once(
         .as_nanos();
     let sequence = BOUNDARY_SEQUENCE.fetch_add(1, Ordering::Relaxed);
     let boundary = format!("smalltalkai-{}-{timestamp}-{sequence}", std::process::id());
-    let client = Client::builder()
+    let client = crate::download::blocking_client()
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(connect_timeout)
         .timeout(timeout)

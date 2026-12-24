@@ -23,6 +23,7 @@ configFile := SmallTalkAITempFile("ipc-smoke-config")
 state := SmallTalkAITempFile("ipc-smoke-state")
 pid := 0
 EnvSet("SMALLTALKAI_CONFIG", configFile)
+EnvSet("SMALLTALKAI_HOME", configFile . "-home")
 OnExit(Cleanup)
 OnError(ReportError)
 config := ConfigStore(ctl)
@@ -67,4 +68,5 @@ Cleanup(*) {
         try ProcessClose(pid)
     try FileDelete(state)
     try FileDelete(configFile)
+    try DirDelete(configFile . "-home", true)
 }

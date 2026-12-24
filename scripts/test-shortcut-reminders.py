@@ -40,7 +40,7 @@ def main():
         runtime = folder / 'runtime'
         runtime.mkdir()
         (runtime / 'linux-installation').touch()
-        data = folder / 'data/smalltalkai/instances/installed'
+        data = folder / 'data/smalltalkai'
         (data / 'state').mkdir(parents=True)
         (data / 'state/linux-capture-state.json').write_bytes(state.read_bytes())
         (data / 'linux-token').write_text(TOKEN)

@@ -1,6 +1,7 @@
 <resources>
-    <string name="voice_dictation">الإملاء من SmallTalkAI</string>
-    <string name="extract_text">استخراج النص</string>
+    <string name="voice_dictation">الكتابة بالصوت من SmallTalkAI</string>
+    <string name="extract_text">أخذ النص</string>
     <string name="read_aloud">اقرأ بصوت عالٍ</string>
-    <string name="floating_reader">القارئ العائم</string>
+    <string name="floating_reader">الزر العائم</string>
+    <string name="subtitles">الترجمة على الشاشة</string>
 </resources>

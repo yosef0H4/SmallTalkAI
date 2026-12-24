@@ -16,6 +16,9 @@ android {
         ndk { abiFilters += listOf("arm64-v8a") }
     }
 
+    // The Kotlin half of Rune, the window toolkit, from the same place as its Rust half (build-apk.py passes it).
+    (findProperty("runeSources") as String?)?.let { sourceSets["main"].kotlin.directories.add(it) }
+
     buildTypes {
         release {
             isMinifyEnabled = true

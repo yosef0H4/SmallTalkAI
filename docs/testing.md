@@ -146,13 +146,14 @@ shell JSON Unicode and malformed JSON
 escaped helper protocol Unicode/control-character round trip
 worker framed protocol PCM and Unicode transcript framing
 protocol-version and malformed-size rejection
-schema-v10 normalization, unknown-field removal, and malformed-file preservation
-AI cleanup defaults, nested invalid-value recovery, OAuth PKCE, and Codex SSE parsing
+partial, hand-edited and broken config.json files; a broken file is never overwritten
+AI cleanup defaults and OpenAI-compatible responses
 approved model-name restriction
 lazy launch / warm reuse / model replacement / idle policy
 install-relative runtime root behavior
 worker logging-level propagation
 stationary compact Unicode waveform behavior
+tooltip layout with bars and status together, edge placement, and skipped repaints
 new-recording supersession and delivery-completion acknowledgement
 ```
 
@@ -476,6 +477,15 @@ Rust tests exercise bounded cache replacement, stale/cancelled/empty writes, and
 ### UI localization
 
 Run `node scripts/test-settings-localization.cjs` with Playwright available. Set `SETTINGS_VISUAL_REVIEW=1` to retain English/Arabic light/dark captures at 360/768/1280px, including RTL, draft language changes, dropdowns, search, and mixed identifiers. The suite also checks 200% zoom. Run `cargo run --bin overlay-e2e -- --offscreen` for isolated PNG rendering with the production Pango/Cairo font, bidi, measurement and drawing paths under `artifacts/localization/offscreen`. For an explicitly requested desktop check, run `cargo run --bin overlay-e2e` inside KDE Wayland with Spectacle to capture the production overlay's Arabic loading/ready/unloaded, multiline, mixed-direction, and recording states under `artifacts/localization/native`. These are screenshots of a real compositor surface, not browser approximations. Inspect joining, clipping, alignment, waveform order, and font fallback. Native Windows/AHK validation still requires `scripts\test-full.cmd` on Windows.
+
+### Windows tooltip
+
+`overlay-e2e --offscreen` also runs on Windows and writes every tooltip state in
+both themes at 100%, 150% and 200% scale. After `cargo build --bin overlay-e2e`,
+`python scripts/test-windows-tooltip.py --private` checks the real window on a
+private desktop: it does not activate, notices extend the bars, the region
+picker keeps it hidden, and a held shortcut shows the list. `--measure` reports
+CPU time, private memory and GDI objects for each phase there.
 
 ### Overlay output loss
 

@@ -35,13 +35,11 @@ impl Phase {
     }
 }
 
-/// How much to trust the device to be fast. `Auto` lets the worker choose, so
-/// it starts with the generous CPU limits and is tightened by measured speed.
+/// How much to trust the device to be fast.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Hardware {
     Gpu,
     Cpu,
-    Auto,
 }
 
 impl Hardware {
@@ -49,14 +47,12 @@ impl Hardware {
         match self {
             Self::Gpu => "gpu",
             Self::Cpu => "cpu",
-            Self::Auto => "auto",
         }
     }
     pub(crate) fn parse(text: &str) -> Option<Self> {
         match text {
             "gpu" => Some(Self::Gpu),
             "cpu" => Some(Self::Cpu),
-            "auto" => Some(Self::Auto),
             _ => None,
         }
     }
@@ -64,21 +60,20 @@ impl Hardware {
     fn limits(self) -> (Duration, f64) {
         match self {
             Self::Gpu => (Duration::from_secs(45), 10.0),
-            Self::Cpu | Self::Auto => (Duration::from_secs(120), 20.0),
+            Self::Cpu => (Duration::from_secs(120), 20.0),
         }
     }
     /// Shortest deadline an adaptive estimate may produce.
     fn adaptive_floor(self) -> Duration {
         match self {
             Self::Gpu => Duration::from_secs(20),
-            Self::Cpu | Self::Auto => Duration::from_secs(45),
+            Self::Cpu => Duration::from_secs(45),
         }
     }
     pub(crate) fn slot(self) -> usize {
         match self {
             Self::Gpu => 0,
             Self::Cpu => 1,
-            Self::Auto => 2,
         }
     }
 }

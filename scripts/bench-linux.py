@@ -145,7 +145,7 @@ class Desktop:
         self.speech_config = {"inference_device": device}
         if extra.get("runtime"):
             self.speech_config["runtime_dir"] = str(extra["runtime"])
-        instance = folder / "data/smalltalkai/instances/installed"
+        instance = folder / "data/smalltalkai"
         instance.mkdir(parents=True)
         (instance / "assets").mkdir()
         for asset in sorted(assets.iterdir()):
@@ -188,7 +188,7 @@ class Desktop:
         self.editor()
 
     def write_config(self, **general):
-        path = self.folder / "config/smalltalkai/instances/installed/config.json"
+        path = self.folder / "config/smalltalkai/config.json"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps({
             "schema_version": 10,
@@ -318,7 +318,7 @@ def main():
     home = Path.home() / ".local/share"
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--bin-dir", type=Path, default=Path("/usr/lib/smalltalkai"))
-    parser.add_argument("--assets", type=Path, default=home / "smalltalkai/instances/installed/assets")
+    parser.add_argument("--assets", type=Path, default=home / "smalltalkai/assets")
     parser.add_argument("--models", type=Path, default=home / "smalltalkai/models")
     parser.add_argument("--model", default="tdt_ctc-110m-q8_0.gguf")
     parser.add_argument("--runtime", type=Path, help="speech runtime folder, when the model is not a Parakeet one")

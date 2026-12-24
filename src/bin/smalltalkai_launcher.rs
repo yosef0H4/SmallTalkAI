@@ -36,27 +36,70 @@ fn launch() -> std::io::Result<()> {
         .parent()
         .ok_or_else(|| Error::other("Could not locate the launcher directory"))?;
     let runtime = folder.join("runtime");
-    let interpreter = runtime.join("AutoHotkey64.exe");
-    let script = runtime.join("smalltalkai.ahk");
+    let packaged = runtime.join("smalltalkai.ahk").is_file();
+    let (interpreter, script) = if packaged {
+        (
+            runtime.join("AutoHotkey64.exe"),
+            runtime.join("smalltalkai.ahk"),
+        )
+    } else {
+        from_build(folder)?
+    };
     for path in [&interpreter, &script] {
         if !path.is_file() {
             return Err(Error::new(
                 ErrorKind::NotFound,
-                format!("Missing bundled file: {}", path.display()),
+                format!("Missing file: {}", path.display()),
             ));
         }
     }
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let mut shell = Command::new(interpreter);
-    shell.arg(script).args(&args);
+    shell.arg(&script).args(&args);
+    if !packaged {
+        shell.env("SMALLTALKAI_BIN", folder);
+    }
     if !args.iter().any(|arg| arg == "--background") {
         shell.arg("--show-settings");
     }
     shell
-        .current_dir(&runtime)
+        .current_dir(script.with_file_name(""))
         .creation_flags(CREATE_NO_WINDOW)
         .spawn()?;
     Ok(())
+}
+
+/// Started straight from Cargo's build folder: the script comes from the checkout, and AutoHotkey
+/// from this computer.
+#[cfg(windows)]
+fn from_build(
+    folder: &std::path::Path,
+) -> std::io::Result<(std::path::PathBuf, std::path::PathBuf)> {
+    use std::path::{Path, PathBuf};
+    let script = folder
+        .ancestors()
+        .chain([Path::new(env!("CARGO_MANIFEST_DIR"))])
+        .map(|root| root.join("ahk").join("smalltalkai.ahk"))
+        .find(|path| path.is_file())
+        .ok_or_else(|| std::io::Error::other("The app's files are not next to this program."))?;
+    let interpreter = [
+        ("ProgramFiles", "AutoHotkey"),
+        ("LOCALAPPDATA", "Programs\\AutoHotkey"),
+        ("LOCALAPPDATA", "Programs\\SmallTalkAI\\runtime"),
+    ]
+    .into_iter()
+    .filter_map(|(variable, folder)| Some(PathBuf::from(std::env::var_os(variable)?).join(folder)))
+    .flat_map(|folder| {
+        [
+            folder.join("v2\\AutoHotkey64.exe"),
+            folder.join("AutoHotkey64.exe"),
+        ]
+    })
+    .find(|path| path.is_file())
+    .ok_or_else(|| {
+        std::io::Error::other("Install AutoHotkey v2 to start the app from a build folder.")
+    })?;
+    Ok((interpreter, script))
 }
 
 #[cfg(not(windows))]

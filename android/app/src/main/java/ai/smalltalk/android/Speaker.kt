@@ -23,7 +23,7 @@ object Speaker {
 
     private class Chunk(val unit: Int, val rate: Int, val pcm: ShortArray, val last: Boolean = false)
 
-    private class Session(val config: JSONObject, val text: String, val done: ((String?) -> Unit)?) {
+    private class Session(val text: String, val binding: JSONObject?, val done: ((String?) -> Unit)?) {
         @Volatile var plan: JSONObject? = null
         /** Raised by every stop and skip. Work for an older turn is thrown away. */
         @Volatile var turn = 0
@@ -53,12 +53,12 @@ object Speaker {
     val place: String
         get() = session?.let { active -> active.plan?.getJSONArray("units")?.length()?.takeIf { it > 1 }?.let { "${active.unit + 1} / $it" } }.orEmpty()
 
-    /** [done] gets null after the last sentence, or what went wrong ("cancelled" when stopped). */
-    fun read(context: Context, text: String, config: JSONObject? = null, done: ((String?) -> Unit)? = null) {
+    /** [binding] is a voice to try instead of the chosen one. [done] gets null after the last sentence, or what went wrong ("cancelled" when stopped). */
+    fun read(context: Context, text: String, binding: JSONObject? = null, done: ((String?) -> Unit)? = null) {
         stop()
         val app = context.applicationContext
         val prefs = Prefs(app)
-        val next = Session(config ?: prefs.reader, text, done)
+        val next = Session(text, binding, done)
         session = next
         error = ""
         paused = false
@@ -78,7 +78,7 @@ object Speaker {
             var seconds = 0
             // The reading itself reports what is wrong.
             runCatching {
-                val plan = ReaderWorker.plan(app, prefs.reader, null, language)
+                val plan = ReaderWorker.plan(app, JSONObject().put("warm_voice", true).put("language", language))
                 seconds = plan.getInt("keep_warm_seconds")
                 ReaderWorker.start(app, prefs, "smalltalkai-tts", plan.getJSONArray("routes").getJSONObject(0), worker) { worker = it }.prepare()
             }.onFailure {
@@ -183,7 +183,7 @@ object Speaker {
     }
 
     private fun produce(context: Context, prefs: Prefs, active: Session, first: Int, turn: Int, live: () -> Boolean, offer: (Chunk) -> Unit) {
-        val plan = active.plan ?: ReaderWorker.plan(context, active.config, active.text).also { active.plan = it }
+        val plan = active.plan ?: ReaderWorker.plan(context, JSONObject().put("text", active.text).put("binding", active.binding)).also { active.plan = it }
         language = plan.getJSONArray("units").getJSONObject(0).getString("language")
         synthesize(context, plan, first, turn, live, { worker }, { route ->
             ReaderWorker.start(context, prefs, "smalltalkai-tts", route, worker) { worker = it }
@@ -199,7 +199,7 @@ object Speaker {
         var own: ReaderWorker? = null
         try {
             AudioFile(target).use { file ->
-                val plan = ReaderWorker.plan(context, prefs.reader, text)
+                val plan = ReaderWorker.plan(context, JSONObject().put("text", text))
                 val total = plan.getJSONArray("units").length()
                 var part = -1
                 synthesize(context, plan, 0, 0, live, { own }, { route ->

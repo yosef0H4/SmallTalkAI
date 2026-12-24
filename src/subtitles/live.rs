@@ -1,0 +1,471 @@
+//! Turns a running sound into subtitles with any dictation model, on every platform.
+//!
+//! The model hears the current line again and again. A word is settled once two passes in a row
+//! agree on it, and a pause ends the line. Time is counted in samples, so a slow model gets
+//! fewer passes instead of falling behind, and nothing runs while nobody speaks.
+use crate::infer::chunks::{pcm_energy, SAMPLE_RATE};
+use std::time::Duration;
+
+const fn ms(milliseconds: usize) -> usize {
+    SAMPLE_RATE as usize * milliseconds / 1000
+}
+const FRAME: usize = ms(20);
+/// Sound kept from before the first word, so it is not cut off.
+const LEAD_IN: usize = ms(300);
+/// Shorter noises, such as a click, never reach the model.
+const SHORTEST: usize = ms(160);
+const FIRST_PASS: usize = ms(700);
+const NEXT_PASS: usize = ms(500);
+const PAUSE: usize = ms(600);
+/// A line without a pause is cut near here, where it is quietest.
+const LONGEST: usize = ms(8_000);
+const CUT_FROM: usize = ms(5_000);
+/// More waiting sound than this means the model is too slow for this computer.
+const TOO_FAR_BEHIND: usize = ms(24_000);
+/// Text disappears after this long without speech.
+const CLEAR_AFTER: usize = ms(4_000);
+/// Finished text that stays, so a tall window has something to show.
+const KEPT: usize = 600;
+/// Removing part of a paragraph moves its lines, so that waits until it is this long.
+const LONGEST_PARAGRAPH: usize = 6_000;
+
+/// What to show: settled words, and the newest ones that may still change.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Caption {
+    pub settled: String,
+    pub unsure: String,
+}
+impl Caption {
+    pub fn is_empty(&self) -> bool {
+        self.settled.is_empty() && self.unsure.is_empty()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum End {
+    /// The line goes on.
+    Open,
+    /// The speaker paused.
+    Pause,
+    /// The line became too long.
+    Cut,
+}
+
+#[derive(Debug, Default)]
+pub struct Live {
+    /// Sound of the current line, with whatever arrived after it.
+    pcm: Vec<i16>,
+    /// Samples of `pcm` already sorted into speech and quiet.
+    sorted: usize,
+    speech: usize,
+    quiet: usize,
+    floor: f32,
+    /// Where the running pass stops, and what follows it.
+    pass: Option<(usize, End)>,
+    /// Length of the line at the last pass, and how much has to be added before the next one.
+    heard: usize,
+    wait: usize,
+    empty_passes: u32,
+    done: String,
+    settled: Vec<String>,
+    unsure: Vec<String>,
+    behind: bool,
+}
+
+impl Live {
+    /// Adds 16 kHz mono sound.
+    pub fn push(&mut self, samples: &[i16]) {
+        self.pcm.extend_from_slice(samples);
+        while self.pcm.len() - self.sorted >= FRAME {
+            let frame = &self.pcm[self.sorted..self.sorted + FRAME];
+            let loud = is_loud(frame, &mut self.floor);
+            self.sorted += FRAME;
+            if loud {
+                self.speech += FRAME;
+                self.quiet = 0;
+            } else {
+                self.quiet += FRAME;
+            }
+            if self.pass.is_none() && self.speech < SHORTEST && self.quiet >= PAUSE.min(LEAD_IN) {
+                self.forget_quiet();
+            }
+        }
+        if self.quiet >= CLEAR_AFTER && self.pass.is_none() && self.speech == 0 {
+            self.done.clear();
+            self.settled.clear();
+            self.unsure.clear();
+        }
+    }
+
+    /// Keeps only the lead-in while nobody speaks.
+    fn forget_quiet(&mut self) {
+        let extra = self.sorted.saturating_sub(LEAD_IN);
+        self.pcm.drain(..extra);
+        self.sorted -= extra;
+        self.speech = 0;
+        self.heard = 0;
+    }
+
+    /// Whether the sound that arrived still needs a pass, now or soon.
+    pub fn pending(&self) -> bool {
+        self.speech > 0 || !self.caption().is_empty()
+    }
+
+    /// The sound to transcribe now. Answer with [`Self::heard`] or [`Self::failed`].
+    pub fn take_pass(&mut self) -> Option<Vec<i16>> {
+        if self.pass.is_some() || self.speech < SHORTEST {
+            return None;
+        }
+        if self.pcm.len() > TOO_FAR_BEHIND {
+            self.behind = true;
+            let drop = self.pcm.len() - LONGEST;
+            self.pcm.drain(..drop);
+            self.sorted -= drop.min(self.sorted);
+            self.end_line(true);
+        }
+        let (length, end) = if self.pcm.len() >= LONGEST {
+            (quietest(&self.pcm[..LONGEST], CUT_FROM), End::Cut)
+        } else if self.quiet >= PAUSE {
+            (self.sorted, End::Pause)
+        } else {
+            let due = if self.heard == 0 {
+                FIRST_PASS.max(self.wait)
+            } else {
+                self.heard + self.wait.max(NEXT_PASS)
+            };
+            if self.pcm.len() < due {
+                return None;
+            }
+            (self.pcm.len(), End::Open)
+        };
+        self.pass = Some((length, end));
+        Some(self.pcm[..length].to_vec())
+    }
+
+    /// Takes the transcript of the last pass and how long it took.
+    pub fn heard(&mut self, text: &str, took: Duration) {
+        let Some((length, end)) = self.pass.take() else {
+            return;
+        };
+        let words = words(text);
+        self.empty_passes = if words.is_empty() {
+            self.empty_passes + 1
+        } else {
+            0
+        };
+        // The model rests at least as long as it works, and more often during music.
+        self.wait = (ms(1) * took.as_millis() as usize * 3)
+            .max(NEXT_PASS << self.empty_passes.min(3))
+            .min(LONGEST / 2);
+        self.heard = length;
+        let previous = std::mem::take(&mut self.unsure);
+        let fresh = words.get(self.settled.len()..).unwrap_or_default();
+        if end == End::Open {
+            let agreed = fresh
+                .iter()
+                .zip(&previous)
+                .take_while(|(new, old)| same(new, old))
+                .count();
+            self.settled.extend_from_slice(&fresh[..agreed]);
+            self.unsure = fresh[agreed..].to_vec();
+            return;
+        }
+        self.settled.extend_from_slice(fresh);
+        if end == End::Cut {
+            // Words after the cut stay visible until the next pass hears them again.
+            self.unsure = previous.get(fresh.len()..).unwrap_or_default().to_vec();
+        }
+        self.end_line(end == End::Pause);
+        self.pcm.drain(..length);
+        self.sorted = self.sorted.saturating_sub(length);
+        self.recount();
+    }
+
+    /// The pass did not work out. The sound stays for the next one.
+    pub fn failed(&mut self) {
+        self.pass = None;
+        self.wait = LONGEST / 4;
+        self.heard = self.pcm.len();
+    }
+
+    /// Whether the model fell behind since the last call.
+    pub fn take_behind(&mut self) -> bool {
+        std::mem::take(&mut self.behind)
+    }
+
+    pub fn caption(&self) -> Caption {
+        let mut settled = self.done.clone();
+        settled.extend(self.settled.iter().map(String::as_str));
+        let mut unsure: String = self.unsure.concat();
+        if settled.is_empty() || settled.ends_with('\n') {
+            unsure = unsure.trim_start().to_owned();
+        }
+        Caption {
+            settled: tidy(&settled),
+            unsure,
+        }
+    }
+
+    fn end_line(&mut self, paused: bool) {
+        for word in self.settled.drain(..) {
+            self.done.push_str(&word);
+        }
+        if paused && !self.done.is_empty() && !self.done.ends_with('\n') {
+            self.done.push('\n');
+        }
+        let kept = self
+            .done
+            .char_indices()
+            .rev()
+            .nth(KEPT)
+            .map_or(0, |(at, _)| at);
+        if let Some(end) = self.done[..kept].rfind('\n') {
+            self.done.drain(..=end);
+        } else if self.done.len() > LONGEST_PARAGRAPH {
+            let end = self.done[kept..].find(char::is_whitespace).unwrap_or(0);
+            self.done.drain(..kept + end);
+        }
+        self.heard = 0;
+    }
+
+    /// Sorts what is left after a line ended, now that the noise floor is known.
+    fn recount(&mut self) {
+        (self.speech, self.quiet) = (0, 0);
+        let mut floor = self.floor;
+        for frame in self.pcm[..self.sorted].as_chunks::<FRAME>().0 {
+            if is_loud(frame, &mut floor) {
+                self.speech += FRAME;
+                self.quiet = 0;
+            } else {
+                self.quiet += FRAME;
+            }
+        }
+        if self.speech < SHORTEST && self.quiet >= LEAD_IN {
+            self.forget_quiet();
+        }
+    }
+}
+
+/// Speech stands out from the quietest sound of the last seconds.
+fn is_loud(frame: &[i16], floor: &mut f32) -> bool {
+    const SOFTEST: f32 = 60.0;
+    const LOUDEST_FLOOR: f32 = 500.0;
+    let level = pcm_energy(frame.iter().copied()) as f32 / frame.len() as f32;
+    *floor = if level < *floor {
+        level
+    } else {
+        // Doubles in about five seconds of steady noise. A floor below `SOFTEST` changes nothing.
+        (floor.max(SOFTEST / 3.0) * 1.003)
+            .min(level)
+            .min(LOUDEST_FLOOR)
+    };
+    level > (*floor * 3.0).max(SOFTEST)
+}
+
+/// The middle of the quietest 100 ms after `from`.
+fn quietest(samples: &[i16], from: usize) -> usize {
+    let window = ms(100);
+    samples[from..]
+        .chunks_exact(window)
+        .enumerate()
+        .min_by_key(|(_, chunk)| pcm_energy(chunk.iter().copied()))
+        .map_or(samples.len(), |(index, _)| {
+            from + index * window + window / 2
+        })
+}
+
+/// Words with the space before them. Scripts without spaces are taken character by character.
+fn words(text: &str) -> Vec<String> {
+    let mut words: Vec<String> = Vec::new();
+    let mut joins = false;
+    for (index, word) in text.split_whitespace().enumerate() {
+        let mut space = if index > 0 || joins || word.starts_with(char::is_alphanumeric) {
+            " "
+        } else {
+            ""
+        };
+        for character in word.chars() {
+            let single = is_unspaced(character);
+            if single || !joins || !space.is_empty() {
+                words.push(format!("{space}{character}"));
+            } else if let Some(last) = words.last_mut() {
+                last.push(character);
+            }
+            space = "";
+            joins = !single;
+        }
+        joins = true;
+    }
+    words
+}
+pub(super) fn is_unspaced(character: char) -> bool {
+    matches!(character as u32, 0x0E00..=0x0EFF | 0x1000..=0x109F | 0x1780..=0x17FF | 0x3040..=0x30FF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF)
+}
+fn same(left: &str, right: &str) -> bool {
+    let plain = |word: &str| {
+        word.chars()
+            .filter(|character| character.is_alphanumeric())
+            .flat_map(char::to_lowercase)
+            .collect::<String>()
+    };
+    plain(left) == plain(right)
+}
+fn tidy(text: &str) -> String {
+    text.trim_start().replace("\n ", "\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn speech(milliseconds: usize) -> Vec<i16> {
+        (0..ms(milliseconds))
+            .map(|at| if at / 40 % 2 == 0 { 4_000 } else { -4_000 })
+            .collect()
+    }
+    fn quiet(milliseconds: usize) -> Vec<i16> {
+        vec![0; ms(milliseconds)]
+    }
+    fn quick() -> Duration {
+        Duration::from_millis(50)
+    }
+
+    #[test]
+    fn silence_and_clicks_never_reach_the_model() {
+        let mut live = Live::default();
+        for _ in 0..100 {
+            live.push(&quiet(500));
+            assert!(live.take_pass().is_none());
+        }
+        live.push(&speech(60));
+        live.push(&quiet(2_000));
+        assert!(live.take_pass().is_none());
+        assert!(!live.pending());
+        assert!(live.pcm.len() <= LEAD_IN + FRAME);
+    }
+
+    #[test]
+    fn words_settle_when_two_passes_agree() {
+        let mut live = Live::default();
+        live.push(&quiet(1_000));
+        live.push(&speech(700));
+        assert_eq!(live.take_pass().unwrap().len(), LEAD_IN + ms(700));
+        assert!(live.take_pass().is_none(), "one pass at a time");
+        live.heard("The quick brown", quick());
+        assert_eq!(
+            live.caption(),
+            Caption {
+                settled: String::new(),
+                unsure: "The quick brown".into()
+            }
+        );
+        live.push(&speech(500));
+        assert!(live.take_pass().is_some());
+        live.heard("the quick, browning fox", quick());
+        assert_eq!(
+            live.caption(),
+            Caption {
+                settled: "the quick,".into(),
+                unsure: " browning fox".into()
+            }
+        );
+    }
+
+    #[test]
+    fn a_pause_ends_the_line_and_old_text_leaves() {
+        let mut live = Live::default();
+        live.push(&speech(900));
+        live.take_pass().unwrap();
+        live.heard("Hello", quick());
+        live.push(&quiet(700));
+        live.take_pass().unwrap();
+        live.heard("Hello there.", quick());
+        assert_eq!(
+            live.caption(),
+            Caption {
+                settled: "Hello there.\n".into(),
+                unsure: String::new()
+            }
+        );
+        live.push(&speech(900));
+        live.take_pass().unwrap();
+        live.heard("Next", quick());
+        assert_eq!(
+            live.caption(),
+            Caption {
+                settled: "Hello there.\n".into(),
+                unsure: "Next".into()
+            }
+        );
+        live.push(&quiet(700));
+        live.take_pass().unwrap();
+        live.heard("Next one.", quick());
+        live.push(&quiet(5_000));
+        assert!(live.caption().is_empty() && !live.pending());
+    }
+
+    #[test]
+    fn a_line_without_a_pause_is_cut_where_it_is_quiet() {
+        let mut live = Live::default();
+        live.push(&speech(6_000));
+        live.take_pass().unwrap();
+        live.heard("one two three four", quick());
+        live.push(&quiet(100));
+        live.push(&speech(3_000));
+        let first = live.take_pass().unwrap().len();
+        assert!((ms(6_000)..=ms(6_100)).contains(&first), "{first}");
+        live.heard("one two three", quick());
+        // Nothing is lost, and "four" does not blink.
+        assert_eq!(
+            live.caption(),
+            Caption {
+                settled: "one two three".into(),
+                unsure: " four".into()
+            }
+        );
+        assert_eq!(live.pcm.len(), ms(9_100) - first);
+        live.take_pass().unwrap();
+        live.heard("four five", quick());
+        assert_eq!(
+            live.caption(),
+            Caption {
+                settled: "one two three four".into(),
+                unsure: " five".into()
+            }
+        );
+    }
+
+    #[test]
+    fn a_slow_model_waits_longer_and_reports_falling_behind() {
+        let mut live = Live::default();
+        live.push(&speech(800));
+        live.take_pass().unwrap();
+        live.heard("a", Duration::from_secs(2));
+        live.push(&speech(3_000));
+        assert!(live.take_pass().is_none());
+        live.push(&speech(1_100));
+        assert!(live.take_pass().is_some());
+        assert!(!live.take_behind());
+        live.push(&speech(30_000));
+        live.heard("a b", Duration::from_secs(30));
+        assert!(live.take_pass().is_some());
+        assert!(live.take_behind() && !live.take_behind());
+        assert!(live.pcm.len() <= LONGEST);
+    }
+
+    #[test]
+    fn steady_noise_is_not_speech_and_scripts_without_spaces_work() {
+        let mut live = Live::default();
+        let hum: Vec<i16> = (0..ms(20_000))
+            .map(|at| if at % 2 == 0 { 90 } else { -90 })
+            .collect();
+        live.push(&hum);
+        live.speech = 0;
+        live.push(&hum[..ms(5_000)]);
+        assert_eq!(live.speech, 0);
+        assert_eq!(
+            words("你好 world 再见"),
+            [" 你", "好", " world", " 再", "见"]
+        );
+    }
+}

@@ -140,7 +140,7 @@ def main():
     parser.add_argument('--repeat-region', action='store_true', help='Manually change dialogue, then Repeat the saved area without reselecting or advancing')
     parser.add_argument('--repeat-read-along', action='store_true', help='Repeat a saved read-along area while its initial audio is still playing')
     args = parser.parse_args()
-    installed = Path.home() / '.local/share/smalltalkai/instances/installed'
+    installed = Path.home() / '.local/share/smalltalkai'
     folder = Path(tempfile.mkdtemp(prefix='smalltalkai-readalong-e2e-'))
     data = folder / 'reader'
     data.mkdir()

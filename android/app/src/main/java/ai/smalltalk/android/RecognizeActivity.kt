@@ -7,19 +7,20 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Bundle
 import android.speech.RecognizerIntent
-import android.widget.Button
+import android.view.Gravity
+import android.view.View
+import android.widget.FrameLayout
 import android.widget.LinearLayout
-import android.widget.TextView
 import java.util.Locale
 
-/** Standard Android speech activity for callers that do not switch input methods. */
+/** Standard Android speech activity for callers that do not switch input methods: a small window over their app. */
 class RecognizeActivity : Activity(), InferClient.Listener {
     private lateinit var prefs: Prefs
     private lateinit var strings: Strings
     private lateinit var infer: InferClient
-    private lateinit var status: TextView
-    private lateinit var record: Button
-    private val recorder = Recorder {}
+    private lateinit var voice: VoiceBox
+    private lateinit var record: PushButton
+    private val recorder = Recorder { level -> runOnUiThread { if (recording) voice.wave.show(level, live = true) } }
     private var recording = false
     private var session = 0
 
@@ -32,35 +33,55 @@ class RecognizeActivity : Activity(), InferClient.Listener {
         prefs = Prefs(this)
         strings = Strings(this)
         infer = InferClient(this, prefs, this, TestInferService::class.java)
-        val spacing = (20 * resources.displayMetrics.density).toInt()
-        val content = LinearLayout(this).apply {
+        val ui = Ui(this, Palette.of(this, prefs), strings)
+        voice = VoiceBox(ui)
+        voice.setOnClickListener { if (!recording && !ready) startActivity(Intent(this, SetupActivity::class.java)) }
+        say("android.status.idle")
+        record = ui.button(strings.t("android.key.talk"), R.drawable.key_record, main = true) { if (recording) transcribe() else requestRecording() }
+        val cancel = ui.button(strings.t("android.key.cancel")) { finish() }
+        val frame = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             keepScreenOn = true
-            setPadding(spacing, spacing * 2, spacing, spacing)
+            layoutDirection = if (strings.arabic) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
+            background = Bevel(context, ui.palette)
+            val edge = context.line * 3
+            setPadding(edge, edge, edge, edge)
+            addView(TitleBar(ui, "SmallTalkAI").apply {
+                icon(getDrawable(R.drawable.smalltalkai)!!)
+                button(R.drawable.key_close, strings.t("android.key.cancel")) { finish() }
+            }, LinearLayout.LayoutParams(-1, -2))
+            addView(voice, LinearLayout.LayoutParams(-1, -2).apply { setMargins(dp(14), dp(14), dp(14), dp(14)) })
+            addView(LinearLayout(context).apply {
+                gravity = Gravity.END
+                addView(record, LinearLayout.LayoutParams(0, -2, 1f))
+                addView(cancel, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(8) })
+            }, LinearLayout.LayoutParams(-1, -2).apply { setMargins(dp(14), 0, dp(14), dp(12)) })
         }
-        status = TextView(this).apply { text = strings.t("android.status.idle") }
-        record = Button(this).apply {
-            text = strings.t("android.key.talk")
-            setOnClickListener { if (recording) transcribe() else requestRecording() }
-        }
-        content.addView(status)
-        content.addView(record)
-        content.addView(Button(this).apply {
-            text = strings.t("android.key.cancel")
-            setOnClickListener { finish() }
+        setContentView(FrameLayout(this).apply {
+            val wide = minOf(dp(420), resources.displayMetrics.widthPixels * 92 / 100)
+            addView(frame, FrameLayout.LayoutParams(wide, -2, Gravity.CENTER))
         })
-        setContentView(content)
         if (savedInstanceState == null) requestRecording()
+    }
+
+    /** The bars stay beside the text: moving while recording, flat and blue while working, gray otherwise. */
+    private fun say(key: String, vararg args: Pair<String, Any>, working: Boolean = false) = show(strings.t(key, *args), working)
+
+    private fun show(text: String, working: Boolean = false) {
+        voice.status.text = text
+        if (!recording) voice.wave.show(0f, live = working)
     }
 
     private fun requestedLanguage(): String =
         intent.getStringExtra(RecognizerIntent.EXTRA_LANGUAGE)
-            ?.let { Locale.forLanguageTag(it).language }?.takeIf { it in Catalog.languages }
+            ?.let { Locale.forLanguageTag(it).language }?.takeIf { it in Prefs.known }
             ?: prefs.language
 
+    private val ready get() = infer.canTranscribe(allowRemote = true, language = requestedLanguage())
+
     private fun requestRecording() {
-        if (!infer.canTranscribe(allowRemote = true, language = requestedLanguage())) {
-            status.text = strings.t("android.status.noModel")
+        if (!ready) {
+            say("android.status.noModel")
             return
         }
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
@@ -68,12 +89,12 @@ class RecognizeActivity : Activity(), InferClient.Listener {
             return
         }
         if (!recorder.start(this, prefs)) {
-            status.text = strings.t("android.status.noPermission")
+            say("android.status.noPermission")
             return
         }
         infer.prepare(allowRemote = true, language = requestedLanguage())
         recording = true
-        status.text = strings.t("android.status.listening")
+        say("android.status.listening")
         record.text = strings.t("android.key.finish")
     }
 
@@ -82,7 +103,7 @@ class RecognizeActivity : Activity(), InferClient.Listener {
         record.isEnabled = false
         record.text = strings.t("android.key.talk")
         val pcm = recorder.stop()
-        status.text = strings.t("android.status.working")
+        say("android.status.working", working = true)
         infer.transcribe(++session, pcm, requestedLanguage(), allowRemote = true)
     }
 
@@ -94,14 +115,14 @@ class RecognizeActivity : Activity(), InferClient.Listener {
 
     override fun onTranscript(session: Int, text: String) {
         if (session != this.session || isFinishing) return
-        if (prefs.cleanup.optBoolean("enabled")) status.text = strings.t("overlay.cleaning")
+        if (prefs.cleanup.optBoolean("enabled")) say("overlay.cleaning", working = true)
         Cleanup.run(prefs, strings, text) { cleaned, _ -> if (session == this.session && !isFinishing) deliver(cleaned) }
     }
 
     private fun deliver(text: String) {
         val output = Native.transform(text, prefs.removePunctuation, prefs.lowercase, prefs.capitalizeI)
         if (output.isBlank()) {
-            status.text = strings.t("notice.noSpeech")
+            say("notice.noSpeech")
             record.isEnabled = true
             return
         }
@@ -121,7 +142,7 @@ class RecognizeActivity : Activity(), InferClient.Listener {
 
     override fun onTranscriptFailed(session: Int, error: String) {
         if (session != this.session) return
-        if (error != "stuck") status.text = strings.dictationError(error)
+        if (error != "stuck") show(strings.dictationError(error))
         record.isEnabled = true
     }
 
@@ -131,7 +152,7 @@ class RecognizeActivity : Activity(), InferClient.Listener {
     override fun onModelUnloaded() {}
     override fun onCountdown(phase: Int, secondsLeft: Int?) {}
     override fun onStuck(phase: Int, seconds: Int) {
-        status.text = strings.t("notice.workerStuckStopped", "seconds" to seconds)
+        say("notice.workerStuckStopped", "seconds" to seconds)
         record.isEnabled = true
     }
 

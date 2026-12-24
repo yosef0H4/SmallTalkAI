@@ -1,6 +1,7 @@
 <resources>
-    <string name="voice_dictation">SmallTalkAI dictation</string>
-    <string name="extract_text">Extract text</string>
+    <string name="voice_dictation">SmallTalkAI voice typing</string>
+    <string name="extract_text">Get text</string>
     <string name="read_aloud">Read aloud</string>
-    <string name="floating_reader">Floating reader</string>
+    <string name="floating_reader">Floating button</string>
+    <string name="subtitles">Subtitles</string>
 </resources>

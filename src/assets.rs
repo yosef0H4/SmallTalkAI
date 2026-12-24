@@ -1,7 +1,6 @@
 //! Optional, pinned native assets. No inference library is loaded by this module.
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
@@ -38,8 +37,9 @@ pub(crate) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
+static CATALOG: std::sync::LazyLock<Vec<Asset>> = std::sync::LazyLock::new(read_catalog);
+
 pub fn catalog() -> Vec<Asset> {
-    static CATALOG: std::sync::LazyLock<Vec<Asset>> = std::sync::LazyLock::new(read_catalog);
     CATALOG.clone()
 }
 
@@ -91,6 +91,24 @@ fn push_dependency(assets: &[Asset], id: &str, result: &mut Vec<String>) {
 pub fn root() -> PathBuf {
     crate::config::AppConfig::local_data_dir().join("assets")
 }
+/// Download size in megabytes, including the parts this file needs.
+pub fn download_mb(id: &str) -> u64 {
+    fn bytes(id: &str) -> u64 {
+        CATALOG
+            .iter()
+            .find(|asset| asset.id == id)
+            .map_or(0, |asset| {
+                asset.bytes
+                    + asset
+                        .dependencies
+                        .iter()
+                        .map(|part| bytes(part))
+                        .sum::<u64>()
+            })
+    }
+    bytes(id).div_ceil(1_000_000)
+}
+
 pub fn directory(id: &str) -> PathBuf {
     reader_core::routing::asset_directory(id, &root())
 }
@@ -124,11 +142,7 @@ pub fn stage_bundled(root: &Path) -> Result<()> {
     }
     Ok(())
 }
-fn clear_assignments(
-    id: &str,
-    stt: &mut crate::config::AppConfig,
-    reader: &mut reader_core::AppConfig,
-) {
+fn clear_assignments(id: &str, config: &mut crate::config::AppConfig) {
     let registry = reader_core::routing::registry();
     let is_runtime = |selected: &str| {
         registry
@@ -143,22 +157,22 @@ fn clear_assignments(
             .any(|model| model.id == selected && model.asset == id)
     };
 
-    if stt.parakeet_runtime_dir_path() == directory(id) {
+    if config.parakeet_runtime_dir_path() == directory(id) {
         if let Some(asset) =
             reader_core::routing::bundled_default(reader_core::routing::Feature::Stt)
                 .and_then(|runtime| runtime.asset)
         {
-            stt.speech.runtime_dir = directory(&asset).to_string_lossy().into_owned();
+            config.speech.runtime_dir = directory(&asset).to_string_lossy().into_owned();
         } else {
-            stt.speech.runtime_dir.clear();
-            stt.speech.single_model_filename = None;
+            config.speech.runtime_dir.clear();
+            config.speech.single_model_filename = None;
         }
     }
-    for (language, runtime) in &mut stt.speech.language_runtimes {
+    for (language, runtime) in &mut config.speech.language_runtimes {
         if runtime.as_deref().is_some_and(is_runtime) {
             *runtime = reader_core::routing::bundled_default(reader_core::routing::Feature::Stt)
                 .map(|runtime| runtime.id);
-            if let Some(model) = stt
+            if let Some(model) = config
                 .speech
                 .language_models
                 .get_mut(language)
@@ -171,11 +185,11 @@ fn clear_assignments(
     for (feature, selection) in [
         (
             reader_core::routing::Feature::Tts,
-            &mut reader.speech.selection,
+            &mut config.reading.speech.selection,
         ),
         (
             reader_core::routing::Feature::Ocr,
-            &mut reader.ocr.selection,
+            &mut config.reading.ocr.selection,
         ),
     ] {
         let default = reader_core::routing::bundled_default(feature).map(|runtime| runtime.id);
@@ -531,35 +545,24 @@ impl Manager {
             );
         }
         let _config_lock = crate::config::lock_config()?;
-        let stt = crate::config::AppConfig::load()?;
-        let reader = crate::reader::load()?;
-        let mut next_stt = stt.clone();
-        let mut next_reader = reader.clone();
+        let config = crate::config::AppConfig::load()?;
+        let mut next = config.clone();
         for id in &ids {
-            clear_assignments(id, &mut next_stt, &mut next_reader);
+            clear_assignments(id, &mut next);
         }
-        let stt_changed = next_stt.speech != stt.speech;
-        let reader_changed = next_reader.speech.selection != reader.speech.selection
-            || next_reader.ocr.selection != reader.ocr.selection;
+        let stt_changed = next.speech != config.speech;
+        let changed = next != config;
         remove_downloads(
             ids.iter().map(|id| root().join(id)),
             |path| fs::remove_dir_all(path),
             || {
-                if stt_changed {
-                    next_stt.save()?;
-                }
-                if reader_changed {
-                    if let Err(error) = crate::reader::store().save(next_reader, reader.revision) {
-                        if stt_changed {
-                            stt.save().context("restoring speech settings")?;
-                        }
-                        return Err(error);
-                    }
+                if changed {
+                    next.save()?;
                 }
                 Ok(())
             },
         )?;
-        if stt_changed || reader_changed {
+        if changed {
             self.selection_changed();
         }
         Ok(stt_changed)
@@ -582,44 +585,26 @@ impl Job {
                 state.downloaded = 0;
                 state.total = asset.bytes;
             }
-            let mut output = File::create(&archive)?;
-            let mut hash = Sha256::new();
-            let count = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()?
-                .block_on(async {
-                    let client = reqwest::Client::builder()
-                        .connect_timeout(Duration::from_secs(20))
-                        .read_timeout(Duration::from_secs(30))
-                        .build()?;
-                    let mut response = tokio::select! {
-                        result = client.get(&asset.url).send() => result?.error_for_status()?,
-                        _ = wait_cancelled(&self.cancelled) => bail!("Download cancelled"),
-                    };
-                    let mut count = 0u64;
-                    loop {
-                        self.check_cancelled()?;
-                        let chunk = tokio::select! {
-                            result = response.chunk() => result?,
-                            _ = wait_cancelled(&self.cancelled) => bail!("Download cancelled"),
-                        };
-                        let Some(chunk) = chunk else {
-                            break;
-                        };
-                        count += chunk.len() as u64;
-                        anyhow::ensure!(count <= asset.bytes, "Download exceeded its pinned size");
-                        hash.update(&chunk);
-                        output.write_all(&chunk)?;
-                        self.state.lock().expect("asset progress").downloaded = count;
-                    }
-                    Ok::<u64, anyhow::Error>(count)
-                })?;
-            output.sync_all()?;
-            self.state.lock().expect("asset progress").phase = "verifying".into();
-            anyhow::ensure!(
-                count == asset.bytes && hex(&hash.finalize()) == asset.sha256,
-                "Download checksum mismatch"
+            // Outside of the staging folder, so an interrupted download can go on later.
+            let part = root.join(format!(".{}.part", asset.id));
+            let hash = crate::download::fetch(
+                &asset.url,
+                &part,
+                &|| self.cancelled.load(Ordering::Acquire),
+                &mut |count, _| {
+                    self.state.lock().expect("asset progress").downloaded = count;
+                },
             );
+            if self.cancelled.load(Ordering::Acquire) {
+                let _ = fs::remove_file(&part);
+            }
+            let hash = hash?;
+            self.state.lock().expect("asset progress").phase = "verifying".into();
+            if fs::metadata(&part)?.len() != asset.bytes || hash != asset.sha256 {
+                let _ = fs::remove_file(&part);
+                bail!("Download checksum mismatch");
+            }
+            fs::rename(&part, &archive)?;
             self.check_cancelled()?;
             self.state.lock().expect("asset progress").phase = "extracting".into();
             let destination = staging.join("content");
@@ -681,12 +666,6 @@ impl Job {
         Ok(())
     }
 }
-async fn wait_cancelled(cancelled: &AtomicBool) {
-    while !cancelled.load(Ordering::Acquire) {
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-}
-
 fn tempfile_dir(root: &Path, id: &str) -> Result<PathBuf> {
     let path = root.join(format!(".{}-{}", id, rand::random::<u64>()));
     fs::create_dir(&path)?;
@@ -853,20 +832,15 @@ mod tests {
     use super::*;
     #[test]
     fn unused_reader_path_defaults_do_not_lock_downloaded_assets() {
-        let mut stt = crate::config::AppConfig::default();
-        let mut reader = crate::reader::defaults();
-        let speech = reader.speech.selection.clone();
-        let ocr = reader.ocr.selection.clone();
+        let mut config = crate::config::AppConfig::default();
         for id in ["kokoro", "paddle-ar-en", "sherpa-cpu"] {
-            clear_assignments(id, &mut stt, &mut reader);
+            clear_assignments(id, &mut config);
         }
-        assert_eq!(reader.speech.selection, speech);
-        assert_eq!(reader.ocr.selection, ocr);
+        assert_eq!(config.reading, crate::reader::defaults());
     }
     #[test]
     fn removing_a_runtime_clears_inactive_keyboard_assignments() {
         let mut stt = crate::config::AppConfig::default();
-        let mut reader = reader_core::AppConfig::default();
         stt.speech
             .language_runtimes
             .insert("ar".into(), Some("parakeet-cuda".into()));
@@ -879,7 +853,7 @@ mod tests {
             .into_iter()
             .find(|runtime| runtime.id == "parakeet-cuda")
             .unwrap();
-        clear_assignments(runtime.asset.as_deref().unwrap(), &mut stt, &mut reader);
+        clear_assignments(runtime.asset.as_deref().unwrap(), &mut stt);
         assert_eq!(stt.speech.language_runtimes["ar"], None);
         assert_eq!(stt.speech.language_models["ar"], None);
     }
@@ -954,7 +928,7 @@ mod delivery_tests {
         asset.filename = "payload".into();
         asset.required = vec!["payload".into()];
         asset.bytes = bytes.len() as u64;
-        asset.sha256 = hex(&Sha256::digest(&bytes));
+        asset.sha256 = hex(&<sha2::Sha256 as sha2::Digest>::digest(&bytes));
         asset.url = url;
         let thread = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
@@ -1021,7 +995,7 @@ mod delivery_tests {
         asset.dependencies.clear();
         asset.components.clear();
         asset.bytes = 7;
-        asset.sha256 = hex(&Sha256::digest(b"fixture"));
+        asset.sha256 = hex(&<sha2::Sha256 as sha2::Digest>::digest(b"fixture"));
         let (hit_tx, hit_rx) = std::sync::mpsc::channel();
         let (release_tx, release_rx) = std::sync::mpsc::channel();
         let server = std::thread::spawn(move || {

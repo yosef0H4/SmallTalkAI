@@ -1,43 +1,29 @@
-# Inference Demo
+# Memory demo
 
-A standalone Tauri showcase for comparing memory after model unload and after worker exit. It runs real Parakeet speech inference against the same WAV and model in both modes.
+Shows what SmallTalkAI does with memory: it loads the recommended Cohere model, dictates one sentence, and
+unloads the model again. "Its own process" runs the app's real supervisor and worker
+(`WorkerSupervisor` and `smalltalkai-infer`). "The app itself" loads the same engine into the measured
+process, as an app without a worker would. A change to the app's memory use shows up here after a rebuild.
 
-## Run locally
+![The demo after both runs](screenshot.png)
 
-From the SmallTalkAI checkout, run one command:
+## Start it
 
-- Windows: `py -3 showcase/memory-demo/run.py`
-- Linux: `python3 showcase/memory-demo/run.py`
+```sh
+cargo build --release
+```
 
-Cargo fetches the locked dependencies as needed, builds the three native executables, and the script opens the window directly from Cargo's build directory. Inside SmallTalkAI it reuses the checkout's `target` directory. It also honors `CARGO_TARGET_DIR`.
+Then open `target/release/memory-demo`. The demo uses the app's model folder. If the model is missing,
+**Download** gets it with the app's own code, and **Delete** removes it for both.
 
-The machine needs Python 3, a recent stable Rust toolchain, and the usual Tauri system prerequisites. Windows uses MSVC build tools and WebView2. Linux uses the distribution's WebKitGTK 4.1 development libraries. [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/)
+1. Press **Start**, **Load model**, **Dictate** and **Unload**, then **End**.
+2. Choose the other kind under **Kept in** and do the same steps.
 
-## Reuse the app's runtimes
+Without a window, `memory-demo --print` does all steps and prints one line of JSON for each. Add `--gpu` for the
+graphics card and `--baseline` for the second kind.
 
-Inside the SmallTalkAI checkout, the demo looks for bundled runtimes, installed asset directories, and `external/parakeet-runtime`. It uses the existing files in place. The checkout's `fixtures/parakeet-smoke.wav` is a convenient default audio sample.
+## What is measured
 
-Open **Paths** to select these files.
-
-- The existing Parakeet ABI 6 runtime folder. CPU and Vulkan can share the Vulkan bundle. Select NVIDIA CUDA with the CUDA runtime folder.
-- An installed Parakeet GGUF, such as `tdt_ctc-110m-q8_0.gguf`.
-- A speech WAV. Mono 16 kHz PCM works for the comparison.
-
-When using the shared CUDA download, keep its dependency folders next to the runtime wherever SmallTalkAI installed them. The demo searches those folders in place. To point at a different checkout or asset root, set `MEMDEMO_CHECKOUT` or `MEMDEMO_ASSETS` before launch. Without SmallTalkAI, the fields also accept manually installed runtime files.
-
-## Walk through the comparison
-
-1. Pick a runtime and the **SmallTalk** architecture, then click **Start**.
-2. Click **Load**, then **Run** to transcribe the WAV. Expand **Transcript** to see the result.
-3. Click **Unload** and check the **After unload** row.
-4. End the session with **×**, select **Baseline**, and repeat with the same inputs.
-
-CPU, Vulkan, and CUDA each retain their latest Baseline and SmallTalk runs.
-Once both tables are filled, the equation below them uses the displayed
-RAM-plus-VRAM totals after unloading. Use the same runtime files, model, and
-WAV for both runs. **Clear** ends any active
-session and clears the results for every runtime, the live readings, and the transcript.
-
-In Task Manager or your system monitor, `memdemo-ui` runs the window and `memdemo-host` controls the session. In **SmallTalk**, **Load** starts `memdemo-worker` and **Unload** closes it. In **Baseline**, the host loads and frees the model in its own process. The runtime stays loaded until the session ends.
-
-The readings cover the session processes. **Total** adds private RAM and dedicated VRAM. The top readout refreshes live, and the table captures each action as it completes. Wait for a few live samples to see delayed driver cleanup. Windows uses private working set and per-PID WDDM dedicated memory. Linux reads private resident memory from `smaps_rollup` and tries DRM per-process counters and NVIDIA telemetry for dedicated memory. A missing measurement appears as **N/A**. Linux VRAM availability varies by driver. [Linux DRM memory counters](https://docs.kernel.org/gpu/drm-usage-stats.html) · [NVIDIA system management interface](https://docs.nvidia.com/deploy/nvidia-smi/)
+Only the measured process and its worker count. The window does not. RAM is the private working set on
+Windows and private resident memory on Linux. Graphics memory is what the driver reports for these
+processes, and shows `?` when a Linux driver reports nothing.

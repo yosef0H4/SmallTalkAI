@@ -6,6 +6,9 @@ static CLASSIFIER: OnceLock<Option<Mutex<fasttext::FastText>>> = OnceLock::new()
 fn load_classifier() -> Option<Mutex<fasttext::FastText>> {
     let installed = match std::env::var_os("SMALLTALKAI_LANGUAGE_MODEL") {
         Some(path) => path.into(),
+        #[cfg(target_os = "android")]
+        None => crate::phone::home()?.join("lid.176.ftz"),
+        #[cfg(not(target_os = "android"))]
         None => std::env::current_exe().ok()?.parent()?.join("lid.176.ftz"),
     };
     #[cfg(debug_assertions)]

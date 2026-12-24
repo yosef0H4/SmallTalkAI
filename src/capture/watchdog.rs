@@ -32,7 +32,6 @@ impl Hardware {
         match device {
             InferenceDevice::Gpu => Self::Gpu,
             InferenceDevice::Cpu => Self::Cpu,
-            InferenceDevice::Auto => Self::Auto,
         }
     }
 }
@@ -91,7 +90,6 @@ pub struct Watchdog {
     state: Mutex<State>,
     settings: Mutex<WatchdogConfig>,
     next_id: AtomicU64,
-    gpu_retry_notice: AtomicBool,
     /// Bits of an `f64` multiplier applied to every deadline; only tests change it.
     deadline_scale: AtomicU64,
 }
@@ -102,7 +100,6 @@ impl Watchdog {
             state: Mutex::default(),
             settings: Mutex::new(settings),
             next_id: AtomicU64::new(1),
-            gpu_retry_notice: AtomicBool::new(false),
             deadline_scale: AtomicU64::new(1.0_f64.to_bits()),
         })
     }
@@ -130,15 +127,6 @@ impl Watchdog {
             elapsed: job.started.elapsed(),
             deadline: job.deadline,
         })
-    }
-
-    /// True once after a stuck GPU job was handed to the CPU.
-    pub fn take_gpu_retry_notice(&self) -> bool {
-        self.gpu_retry_notice.swap(false, Ordering::SeqCst)
-    }
-
-    pub fn announce_gpu_retry(&self) {
-        self.gpu_retry_notice.store(true, Ordering::SeqCst);
     }
 
     pub fn observed_speed(&self, hardware: Hardware) -> Option<f64> {
@@ -447,7 +435,7 @@ mod tests {
     fn stuck_reports_survive_a_round_trip_through_text() {
         let error = StuckError {
             phase: Phase::Transcribing,
-            hardware: Hardware::Auto,
+            hardware: Hardware::Cpu,
             seconds: 74,
         };
         let wrapped = format!("sending PCM: {error}: broken pipe");

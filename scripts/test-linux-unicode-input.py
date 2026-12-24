@@ -452,23 +452,12 @@ def read_child_line(proc, description, timeout=10):
     return line
 
 
-def instance_id(runtime_root):
-    path = str(runtime_root)
-    stem = Path(path).name
-    sanitized = "".join(ch if ch.isascii() and ch.isalnum() else "-" for ch in stem).strip("-").lower() or "smalltalkai"
-    hashed = 0xcbf29ce484222325
-    for byte in path.encode():
-        hashed = ((hashed ^ byte) * 0x100000001b3) & ((1 << 64) - 1)
-    return f"{sanitized}-{hashed:016x}"
-
-
 def run_retry_cli(env, root, output_file, initial_text, clipboard_snapshot, injector):
     if not SHELL.is_file():
         raise RuntimeError(f"Build the debug Linux shell before this integration test: missing {SHELL}")
     runtime_root = root / "runtime-root"
     runtime_root.mkdir()
-    instance = instance_id(runtime_root)
-    local_data = Path(env["XDG_DATA_HOME"]) / "smalltalkai" / "instances" / instance
+    local_data = runtime_root / "home"
     state = local_data / "state"
     state.mkdir(parents=True)
     state_file = state / "linux-capture-state.json"

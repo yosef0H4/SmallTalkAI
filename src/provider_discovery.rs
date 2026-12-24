@@ -48,7 +48,7 @@ pub fn discover(request: &DiscoveryRequest, saved_key: Option<String>) -> Result
         .filter(|v| !v.trim().is_empty())
         .map(str::to_owned)
         .or(saved_key);
-    let client = Client::builder()
+    let client = crate::download::blocking_client()
         .connect_timeout(Duration::from_secs(3))
         .timeout(Duration::from_secs(8))
         .redirect(reqwest::redirect::Policy::none())

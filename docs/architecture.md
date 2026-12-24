@@ -207,10 +207,19 @@ Audio service error — see log
 Routine unload stays in logs unless diagnostic overlay is enabled.
 
 Windows and Linux use the same overlay model for localized text, read-along
-progress, shortcut reminders, and notice priority and expiry. The Win32
-tooltip and Wayland layer surface handle placement, text shaping, and their
-own waveform update cadence. The Wayland overlay sets no timer while it is
-hidden or shows fixed text.
+progress, shortcut reminders, and notice priority and expiry.
+`overlay_panel.rs` holds the common layout, colours, icons and voice bars. The
+Win32 window (`overlay_win32.rs`) and the Wayland layer surface
+(`overlay_linux.rs`) handle placement and text shaping.
+
+While recording, the voice bars are always shown. Notices, the running
+transcript and shortcuts appear below them and never replace them. Both
+platforms follow `general.ui_theme`, including the system theme for Auto.
+
+The Windows tooltip follows the pointer, flips at the edges of the work area and
+uses the scale of the monitor under the pointer. It redraws at most about 30
+times a second, and only when the bars, text or position change. While hidden
+it waits without a timer, and it frees its bitmap after ten seconds.
 
 ## Waiting on Linux
 

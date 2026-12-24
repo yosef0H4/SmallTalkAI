@@ -89,29 +89,7 @@ class Opener(private val context: Context, private val prefs: Prefs, private val
         try {
             val samples = BufferedOutputStream(sound.outputStream(), 1 shl 16).use { decode(file, it) }
             check(samples > Recorder.RATE / 3) { strings.t("notice.recordingShort") }
-            val answer = SynchronousQueue<Pair<String?, String>>()
-            lateinit var client: InferClient
-            main.post {
-                client = InferClient(context, prefs, object : InferClient.Listener {
-                    private fun failed(error: String) = offer(null, strings.dictationError(error))
-                    private fun offer(text: String?, error: String) {
-                        background.execute { answer.put(text to error) }
-                    }
-                    override fun onModelLoading() {}
-                    override fun onModelReady(loadMs: Long) {}
-                    override fun onModelUnloaded() {}
-                    override fun onModelFailed(error: String) = failed(error)
-                    override fun onTranscript(session: Int, text: String) = offer(text, "")
-                    override fun onTranscriptFailed(session: Int, error: String) = failed(error)
-                    override fun onCountdown(phase: Int, secondsLeft: Int?) {}
-                    override fun onStuck(phase: Int, seconds: Int) = offer(null, strings.t(
-                        if (phase == 0) "notice.modelStuckStopped" else "notice.workerStuckStopped", "seconds" to seconds))
-                }, TestInferService::class.java)
-                client.transcribeFile(1, sound, samples, prefs.language)
-            }
-            val (text, error) = answer.take()
-            main.post { client.unload() }
-            return text ?: error(error)
+            return DictationTest(context).transcribe(sound).first
         } finally {
             sound.delete()
         }
@@ -235,7 +213,6 @@ class Opener(private val context: Context, private val prefs: Prefs, private val
 
         /** Loads the model while the user still chooses what to recognize. */
         fun warm(context: Context, prefs: Prefs) {
-            if (!prefs.canRecognize) return
             background.execute {
                 synchronized(Opener) {
                     if (reader?.alive == true) return@synchronized
@@ -243,7 +220,7 @@ class Opener(private val context: Context, private val prefs: Prefs, private val
                     var seconds = 0
                     // The recognition itself reports what is wrong.
                     runCatching {
-                        val plan = ReaderWorker.plan(context, prefs.reader, null)
+                        val plan = ReaderWorker.plan(context)
                         seconds = plan.getInt("keep_warm_seconds")
                         ReaderWorker.start(context, prefs, "smalltalkai-ocr", plan.getJSONArray("routes").getJSONObject(0), reader) { reader = it }.prepare()
                     }.onFailure {
@@ -257,7 +234,7 @@ class Opener(private val context: Context, private val prefs: Prefs, private val
 
         private fun ocr(context: Context, prefs: Prefs, picture: File): String = synchronized(Opener) {
             idle.cancel()
-            val plan = ReaderWorker.plan(context, prefs.reader, null)
+            val plan = ReaderWorker.plan(context)
             try {
                 return try {
                     recognize(context, prefs, plan, picture)

@@ -53,7 +53,7 @@ struct Args {
     library: Option<PathBuf>,
     #[arg(long, hide = true)]
     probe_webgpu: bool,
-    #[arg(long, default_value = "auto", value_parser = ["auto", "cpu", "gpu"])]
+    #[arg(long, default_value = "cpu", value_parser = ["cpu", "gpu"])]
     device: String,
     #[command(flatten)]
     webgpu: webgpu::Options,

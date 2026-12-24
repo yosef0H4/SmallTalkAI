@@ -73,9 +73,8 @@ object Log {
             .filter { it.name.orEmpty().startsWith("android.hardware.vulkan") }.joinToString { "${it.name!!.substringAfterLast('.')}=${it.version}" }
         val chip = if (Build.VERSION.SDK_INT >= 31) "${Build.SOC_MANUFACTURER} ${Build.SOC_MODEL}" else Build.HARDWARE
         val routes = (if (prefs.perLanguage) prefs.languages else listOf(prefs.language)).joinToString("\n") {
-            "  $it: ${prefs.modelFor(it).ifEmpty { "no model" }}, ${if (prefs.usesGpu(it)) "GPU" else "CPU"}" +
-                (if (prefs.gpuBlocked(prefs.modelFor(it))) " (failed, using CPU)" else "") +
-                if (prefs.remoteFor(it) != null) ", remote" else ""
+            "  $it: " + prefs.route(it).run { "${file.ifEmpty { "no model" }}, ${if (gpu) "GPU" else "CPU"}" +
+                (if (prefs.gpuBlocked(file)) " (failed, using CPU)" else "") + if (online != null) ", online" else "" }
         }
         val header = """
             SmallTalkAI ${info.versionName} (${info.longVersionCode})

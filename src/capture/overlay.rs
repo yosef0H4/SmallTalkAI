@@ -9,8 +9,12 @@ pub mod overlay_font;
 #[path = "overlay_render.rs"]
 pub mod overlay_render;
 
+#[cfg(any(windows, target_os = "linux"))]
+#[path = "overlay_panel.rs"]
+pub mod overlay_panel;
+
 #[cfg(windows)]
-#[path = "overlay_windows.rs"]
+#[path = "overlay_win32.rs"]
 mod platform;
 
 #[cfg(target_os = "linux")]
@@ -33,6 +37,10 @@ mod platform {
                 waveform: Arc::new(AtomicU32::new(0)),
             })
         }
+        pub fn spawn_reader() -> Result<Self> {
+            Self::spawn()
+        }
+        pub fn set_theme(&self, _: crate::config::UiTheme) {}
         pub fn start_recording(&self, _: isize, _: RecordingIndicators) {}
         pub fn set_recording_transcript(&self, _: usize, _: &str) {}
         pub fn set_primary(&self, _: OverlayPrimary) {}
@@ -49,10 +57,40 @@ mod platform {
     }
 }
 pub use overlay_model::{
-    ascii_visualizer, empty_visualizer_levels, render_overlay_text, set_visualizer_level,
-    waveform_for_level, waveform_text, NoticeLevel, OverlayPrimary, RecordingIndicators,
+    ascii_visualizer, empty_visualizer_levels, pack_waveform, render_overlay_text,
+    set_visualizer_level, waveform_for_level, waveform_text, NoticeLevel, OverlayPrimary,
+    OverlayView, RecordingIndicators,
 };
 pub use platform::OverlayHandle;
+#[cfg(windows)]
+pub(crate) use platform::{Bitmap, Event};
+
+/// Opaque `0xAARRGGBB` pixels of one tooltip.
+pub struct PreviewImage {
+    pub width: u32,
+    pub height: u32,
+    pub pixels: Vec<u32>,
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+impl PreviewImage {
+    /// Draws a state with the production layout and fonts, without a window.
+    pub fn render(view: &OverlayView, dpi: u32, waveform: u32) -> Option<Self> {
+        platform::render_preview(view, dpi, waveform)
+    }
+
+    pub fn save_png(&self, path: &std::path::Path) -> anyhow::Result<()> {
+        let rgb = self
+            .pixels
+            .iter()
+            .flat_map(|pixel| [(pixel >> 16) as u8, (pixel >> 8) as u8, *pixel as u8])
+            .collect();
+        image::RgbImage::from_raw(self.width, self.height, rgb)
+            .ok_or_else(|| anyhow::anyhow!("tooltip image has the wrong size"))?
+            .save(path)?;
+        Ok(())
+    }
+}
 
 impl OverlayHandle {
     pub fn set_level(&self, level: f32) {

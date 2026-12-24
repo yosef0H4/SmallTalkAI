@@ -13,6 +13,7 @@ import android.os.Message
 import android.os.Messenger
 import android.os.Process
 import android.os.SystemClock
+import org.json.JSONObject
 
 /**
  * Keyboard-side handle on the speech worker process. It owns the stuck-worker
@@ -27,6 +28,8 @@ class InferClient(
     private val serviceClass: Class<out InferService> = InferService::class.java,
     /** A model test must show that the GPU failed instead of quietly using the CPU. */
     private val cpuFallback: Boolean = true,
+    /** Runs this model file whatever the settings say, for a test. */
+    private val only: String? = null,
 ) {
     interface Listener {
         fun onModelLoading()
@@ -71,13 +74,13 @@ class InferClient(
         fun unloadAll() = clients.toList().forEach { it.stopNow() }
     }
 
-    private data class Route(val file: File, val gpu: Boolean, val language: String) {
+    private data class Local(val file: File, val installed: Boolean, val parakeet: Boolean, val gpu: Boolean, val language: String) {
         val key get() = "${file.path}|$gpu"
         val sizeMb get() = (file.length() / (1024 * 1024)).coerceAtLeast(1)
     }
 
     /** The recording itself, or a [sound] file of the same samples that its owner deletes. */
-    private class Job(val session: Int, val pcm: ShortArray, val route: Route, var remote: RemoteSpeech?,
+    private class Job(val session: Int, val language: String, val pcm: ShortArray, val route: Local, var remote: Online?,
         val sound: File? = null, val samples: Long = pcm.size.toLong(), val start: Long = 0)
 
     private val main = Handler(Looper.getMainLooper())
@@ -85,7 +88,7 @@ class InferClient(
     private var pid = 0
     private var bound = false
     private var loadedKey: String? = null
-    private var loadingRoute: Route? = null
+    private var loadingRoute: Local? = null
     private var pending: Job? = null
     private var running: Job? = null
     private var runningFile: File? = null
@@ -94,7 +97,7 @@ class InferClient(
     private var startedAt = 0L
     private var phase = -1
     private var lastCountdown: Int? = null
-    private var watched: Route? = null
+    private var watched: Local? = null
     private var logStart = 0L
 
     private val replies = Messenger(Handler(Looper.getMainLooper()) { message ->
@@ -142,14 +145,14 @@ class InferClient(
         override fun run() = watch()
     }
 
-    private fun route(language: String): Route {
-        val file = prefs.modelFor(language)
-        val gpu = prefs.usesGpu(language) && !(cpuFallback && prefs.gpuBlocked(file))
-        return Route(Catalog.modelFile(context, file), gpu, language)
+    private fun route(language: String): Local {
+        val route = if (only == null) prefs.route(language) else Route(Native.ask("route", JSONObject().put("language", language).put("file", only)).getJSONObject("ok"))
+        return Local(File(route.path), route.installed, route.parakeet, route.gpu && !(cpuFallback && prefs.gpuBlocked(route.file)), route.language)
     }
+    private fun online(language: String) = if (only == null) prefs.route(language).online else null
 
     /** The GPU driver crashed, hung or refused the model: transcribe the same recording on the CPU. */
-    private fun gpuFailed(route: Route, job: Job?, error: String) {
+    private fun gpuFailed(route: Local, job: Job?, error: String) {
         val reason = Log.reason(context, logStart).ifEmpty { error }
         prefs.gpuFailed(route.file.name, reason)
         Log.add(context, "GPU failed for ${route.file.name}: $reason")
@@ -161,13 +164,13 @@ class InferClient(
         Log.add(context, "Using the CPU instead")
         listener.onGpuFallback()
         val cpu = route.copy(gpu = false)
-        if (job != null && pending == null) pending = Job(job.session, job.pcm, cpu, null, job.sound, job.samples, job.start)
+        if (job != null && pending == null) pending = Job(job.session, job.language, job.pcm, cpu, null, job.sound, job.samples, job.start)
         prepareRoute(cpu)
         pump()
     }
 
     fun canTranscribe(allowRemote: Boolean = true, language: String = prefs.language) =
-        Catalog.installed(context, route(language).file.name) || (allowRemote && prefs.remoteFor(language) != null)
+        route(language).installed || (allowRemote && online(language) != null)
 
     /** The owner is gone: drop its work but keep the model until the idle timeout. */
     fun detach(owner: Listener) {
@@ -183,14 +186,14 @@ class InferClient(
 
     /** Starts the worker and loads the model in the background (prewarm). */
     fun prepare(allowRemote: Boolean, language: String = prefs.language) {
-        if (!allowRemote || prefs.remoteFor(language) == null) prepareRoute(route(language))
+        if (!allowRemote || online(language) == null) prepareRoute(route(language))
     }
 
-    private fun prepareRoute(route: Route) {
+    private fun prepareRoute(route: Local) {
         main.removeCallbacks(idle)
         if (loadedKey == route.key) scheduleIdle()
         if (running != null || loadingRoute != null || loadedKey == route.key) return
-        if (!Catalog.installed(context, route.file.name)) return
+        if (!route.installed) return
         loadingRoute = route
         listener.onModelLoading()
         if (!bound) connect() else requestLoad(force = false)
@@ -202,16 +205,16 @@ class InferClient(
 
     /** 16 kHz mono samples of any length. */
     fun transcribeFile(session: Int, sound: File, samples: Long, language: String) =
-        transcribe(session, language, true, ShortArray(0), sound, samples)
+        transcribe(session, language, only == null, ShortArray(0), sound, samples)
 
     private fun transcribe(session: Int, language: String, allowRemote: Boolean, pcm: ShortArray, sound: File?, samples: Long, start: Long = 0) {
-        val remote = if (allowRemote) prefs.remoteFor(language) else null
+        val remote = if (allowRemote) online(language) else null
         val route = route(language)
-        if (remote == null && !Catalog.installed(context, route.file.name)) {
+        if (remote == null && !route.installed) {
             listener.onTranscriptFailed(session, "no_model")
             return
         }
-        pending = Job(session, pcm, route, remote, sound, samples, start)
+        pending = Job(session, language, pcm, route, remote, sound, samples, start)
         if (remote == null) prepareRoute(route)
         else {
             listener.onRemoteStatus(false)
@@ -258,6 +261,7 @@ class InferClient(
             putString("model", route.file.path)
             putString("language", route.language)
             putBoolean("gpu", route.gpu)
+            putBoolean("parakeet", route.parakeet)
         }
         logStart = Log.size(context)
         send(InferService.MSG_LOAD, 0, data, target)
@@ -289,14 +293,12 @@ class InferClient(
         send(if (remote == null) InferService.MSG_TRANSCRIBE else InferService.MSG_REMOTE, job.session, Bundle().apply {
             putString("pcm", file.path)
             putBoolean("keep", job.sound != null)
-            putString("language", job.route.language)
+            putString("language", if (remote == null) job.route.language else job.language)
             putBoolean("oneShot", prefs.oneShot)
             putLong("start", job.start)
             if (remote != null) {
-                putString("url", remote.url)
-                putString("model", remote.model)
-                putString("token", remote.token)
-                putString("prompt", remote.prompt)
+                putString("connection", remote.connection.toString())
+                putString("key", remote.key)
             }
         }, target)
         startWatch(if (remote == null) 1 else 2, runningAudioMs, job.route)
@@ -307,7 +309,7 @@ class InferClient(
             listener.onTranscriptFailed(job.session, if (prefs.networkBlocked(job.remote!!.url)) "network_blocked" else "remote_failed")
             return
         }
-        if (!Catalog.installed(context, job.route.file.name)) {
+        if (!job.route.installed) {
             listener.onTranscriptFailed(job.session, if (job.remote?.let { prefs.networkBlocked(it.url) } == true) "network_blocked" else "remote_failed_no_fallback")
             return
         }
@@ -384,12 +386,12 @@ class InferClient(
         }
     }
 
-    private fun startWatch(newPhase: Int, audioMs: Long, route: Route) {
+    private fun startWatch(newPhase: Int, audioMs: Long, route: Local) {
         phase = newPhase
         watched = route
         startedAt = SystemClock.elapsedRealtime()
         val hardware = if (route.gpu) 0 else 1
-        deadlineAt = startedAt + if (newPhase == 2) 25_000L
+        deadlineAt = startedAt + if (newPhase == 2) (running?.remote?.timeoutMs ?: 60_000L) + 5_000L
             else Native.deadlineMs(newPhase, hardware, audioMs, route.sizeMb, prefs.observedSpeed.toDouble(), prefs.patience)
         lastCountdown = null
         main.removeCallbacks(tick)

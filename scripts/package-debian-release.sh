@@ -7,13 +7,12 @@ cd "$root"
 version="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -1)"
 stage="$(mktemp -d "${TMPDIR:-/tmp}/smalltalkai-debian.XXXXXXXX")"
 trap 'rm -rf "$stage"' EXIT
-python3 scripts/verify-settings-frontend.py
 python3 scripts/build-smalltalkai-paste.py
 test -x resources/bin/smalltalkai-paste
 cargo build --release --locked --jobs "${CARGO_BUILD_JOBS:-2}" --workspace --bins
 app="$stage/usr/lib/smalltalkai"
 mkdir -p "$app" "$stage/usr/bin" "$stage/DEBIAN"
-for binary in smalltalkai-linux smalltalkai-capture smalltalkai-infer smalltalkai-ctl smalltalkai-settings smalltalkai-settings-window smalltalkai-reader smalltalkai-readerctl smalltalkai-tts smalltalkai-ocr smalltalkai-reader-hud; do
+for binary in smalltalkai-linux smalltalkai-capture smalltalkai-infer smalltalkai-ctl smalltalkai-settings smalltalkai-reader smalltalkai-readerctl smalltalkai-tts smalltalkai-ocr smalltalkai-reader-hud; do
   install -m755 "${CARGO_TARGET_DIR:-target}/release/$binary" "$app/$binary"
 done
 "$app/smalltalkai-ctl" assets stage-bundled "$app/bundled-runtimes"
@@ -40,13 +39,12 @@ install -Dm644 packaging/linux/smalltalkai-linux.service "$stage/usr/lib/systemd
 install -Dm644 packaging/linux/smalltalkai-server.service "$stage/usr/lib/systemd/user/smalltalkai-server.service"
 install -Dm644 LICENSE "$stage/usr/share/doc/smalltalkai/copyright"
 install -m644 THIRD_PARTY_NOTICES.md assets/language/ATTRIBUTION.md assets/language/LICENSE-CC-BY-SA-3.0.txt assets/fonts/LICENSE-*.txt "$stage/usr/share/doc/smalltalkai/"
-install -m644 web/settings/public/settings-sans-license.txt "$stage/usr/share/doc/smalltalkai/"
 cat > "$stage/DEBIAN/control" <<EOF
 Package: smalltalkai
 Version: $version
 Architecture: amd64
 Maintainer: SmallTalkAI contributors
-Depends: libasound2t64, libcairo2, libpango-1.0-0, libpangocairo-1.0-0, libpipewire-0.3-0, libsecret-tools, libvulkan1, ffmpeg, xdg-utils, wl-clipboard, xclip, slurp, libatspi2.0-0t64, libxtst6, libwebkit2gtk-4.1-0
+Depends: libasound2t64, libcairo2, libpango-1.0-0, libpangocairo-1.0-0, libpipewire-0.3-0, libsecret-tools, libvulkan1, ffmpeg, xdg-utils, wl-clipboard, xclip, slurp, libatspi2.0-0t64, libxtst6, libxkbcommon0, libwayland-client0, libfontconfig1, libfreetype6
 Description: Local speech, reading and OCR with a headless API
 EOF
 mkdir -p artifacts/linux-release

@@ -1,12 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <style name="Retro" parent="android:Theme.Material.NoActionBar">
-        <item name="android:windowBackground">@color/paper</item>
-        <item name="android:statusBarColor">@color/title_bar</item>
-        <item name="android:navigationBarColor">@color/paper</item>
-        <item name="android:colorAccent">@color/accent</item>
+        <item name="android:windowBackground">@color/face</item>
+        <item name="android:statusBarColor">@color/blue</item>
+        <item name="android:navigationBarColor">@color/face</item>
+        <item name="android:colorAccent">@color/blue</item>
+        <item name="android:windowAnimationStyle">@null</item>
     </style>
-    <color name="paper">#303030</color>
-    <color name="title_bar">#194772</color>
-    <color name="accent">#A5CFFF</color>
+    <color name="face">#383746</color>
+    <color name="blue">#3B7AB8</color>
 </resources>

@@ -30,7 +30,6 @@ pub enum SelectionMode {
 #[serde(rename_all = "snake_case")]
 pub enum Device {
     #[default]
-    Auto,
     Cpu,
     Gpu,
 }
@@ -130,7 +129,7 @@ impl Default for Binding {
     fn default() -> Self {
         Self {
             remote: None,
-            device: Device::Auto,
+            device: Device::Cpu,
             webgpu_adapter: None,
             runtime: None,
             model: None,
@@ -304,11 +303,6 @@ pub struct Model {
     pub label: String,
     pub languages: Vec<String>,
     pub asset: String,
-    /// Upstream English TTS WER or PaddleOCR recognition accuracy, in percent.
-    /// TTS: https://huggingface.co/blog/open-tts-leaderboard (English table).
-    /// OCR: https://www.paddleocr.ai/latest/en/version3.x/algorithm/PP-OCRv6/PP-OCRv6.html#32-text-recognition
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub benchmark_score: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paddle: Option<crate::paddle::PaddleProfile>,
 }
@@ -334,6 +328,13 @@ fn read_registry() -> Registry {
     registry
         .runtimes
         .retain(|runtime| runtime.asset.is_some() || runtime.platform_assets.is_empty());
+    #[cfg(target_os = "android")]
+    registry.runtimes.retain(|runtime| {
+        runtime
+            .asset
+            .as_deref()
+            .is_some_and(|id| bundled_asset(id).is_some())
+    });
     registry
 }
 
@@ -362,6 +363,10 @@ pub fn asset_installed(id: &str, assets: &std::path::Path) -> bool {
 }
 
 pub(crate) fn runtime_asset_installed(id: &str, assets: &std::path::Path) -> bool {
+    // The app package holds complete runtimes, and only those.
+    if cfg!(target_os = "android") {
+        return bundled_asset(id).is_some();
+    }
     asset_installed(id, assets)
         && asset_receipt(id).is_some_and(|asset| {
             asset
@@ -383,17 +388,48 @@ fn receipt_matches(id: &str, directory: &std::path::Path) -> bool {
             .all(|file| directory.join(file).exists())
 }
 
+/// Android installs every native file of the app, workers included, in one folder. Its path
+/// changes with each update, so what the settings keep for a dictation runtime is a name.
+#[cfg(target_os = "android")]
 pub fn bundled_asset(id: &str) -> Option<std::path::PathBuf> {
-    let executable = std::env::current_exe().ok()?;
-    // Android installs every native file of the app, workers included, in one folder.
-    #[cfg(target_os = "android")]
-    if id == "sherpa-cpu" {
-        return Some(executable.parent()?.to_owned());
+    let native = crate::phone::native()?;
+    let named = |file: &str| {
+        native
+            .join(file)
+            .is_file()
+            .then(|| std::path::Path::new("/android").join(id))
+    };
+    match id {
+        "sherpa-cpu" => Some(native),
+        "crispasr-cpu" => named("libcrispasr.so"),
+        "crispasr-vulkan" => named("libggml-vulkan.so"),
+        "parakeet-cpu" => named("libparakeet.so"),
+        _ => None,
     }
-    let directory = executable.parent()?.join("bundled-runtimes").join(id);
-    (receipt_matches(id, &directory) || bundled_dawn_matches(id, &directory)).then_some(directory)
 }
 
+#[cfg(not(target_os = "android"))]
+pub fn bundled_asset(id: &str) -> Option<std::path::PathBuf> {
+    let executable = std::env::current_exe().ok()?;
+    let folder = executable.parent()?;
+    let mut places = vec![folder.join("bundled-runtimes")];
+    // A program started from `target/release` uses the runtimes the checkout has already made.
+    if let (Some("debug" | "release"), Some(checkout)) = (
+        folder.file_name().and_then(|name| name.to_str()),
+        folder.ancestors().nth(2),
+    ) {
+        places.push(checkout.join(format!(
+            "artifacts/bundled-runtimes-{}",
+            std::env::consts::OS
+        )));
+    }
+    places
+        .into_iter()
+        .map(|place| place.join(id))
+        .find(|directory| receipt_matches(id, directory) || bundled_dawn_matches(id, directory))
+}
+
+#[cfg(not(target_os = "android"))]
 fn bundled_dawn_matches(id: &str, directory: &std::path::Path) -> bool {
     matches!(id, "paddle-webgpu-linux" | "paddle-webgpu-windows")
         && std::fs::read_to_string(directory.join(".verified")).is_ok_and(|receipt| {
@@ -413,6 +449,7 @@ pub fn asset_directory(id: &str, assets: &std::path::Path) -> std::path::PathBuf
 
 pub fn bundled_default(feature: Feature) -> Option<Runtime> {
     let id = match feature {
+        Feature::Stt if cfg!(target_os = "android") => "crispasr-cpu",
         Feature::Stt => "parakeet-vulkan",
         Feature::Tts => "sherpa-cpu",
         Feature::Ocr => "paddle-cpu",
@@ -427,10 +464,6 @@ pub fn bundled_default(feature: Feature) -> Option<Runtime> {
 }
 
 pub fn runtime_installed(runtime: &Runtime, assets: &std::path::Path) -> bool {
-    #[cfg(target_os = "android")]
-    if runtime.asset.as_deref() == Some("sherpa-cpu") {
-        return true;
-    }
     match &runtime.asset {
         Some(id) => runtime_asset_installed(id, assets),
         None => false,
@@ -485,10 +518,12 @@ pub fn resolve(
     Ok((runtime, model))
 }
 
-fn ocr_device(device: Device) -> crate::DevicePreference {
-    match device {
-        Device::Gpu => crate::DevicePreference::Cuda,
-        Device::Auto | Device::Cpu => crate::DevicePreference::Cpu,
+impl From<Device> for crate::DevicePreference {
+    fn from(device: Device) -> Self {
+        match device {
+            Device::Cpu => Self::Cpu,
+            Device::Gpu => Self::Gpu,
+        }
     }
 }
 
@@ -627,18 +662,10 @@ impl crate::AppConfig {
                 let binding = self.speech.selection.binding(language);
                 config.speech.selection.single = binding.clone();
                 config.speech.speed = f32::from(binding.speed_percent.unwrap_or(100)) / 100.0;
-                config.speech.device = if binding.device == Device::Cpu {
+                config.speech.device = if runtime.backend == "cpu" {
                     crate::DevicePreference::Cpu
-                } else if runtime.backend == "webgpu" {
-                    crate::DevicePreference::Auto
-                } else if runtime.backend == "cuda" {
-                    if binding.device == Device::Gpu {
-                        crate::DevicePreference::Cuda
-                    } else {
-                        crate::DevicePreference::Auto
-                    }
                 } else {
-                    crate::DevicePreference::Cpu
+                    binding.device.into()
                 };
                 config.speech.language = language
                     .map(primary)
@@ -677,7 +704,7 @@ impl crate::AppConfig {
                     asset_directory(&runtime.asset.context("OCR runtime has no asset")?, &assets);
                 let binding = self.ocr.selection.binding(language);
                 config.ocr.selection.single = binding.clone();
-                config.ocr.device = ocr_device(binding.device);
+                config.ocr.device = binding.device.into();
             }
             _ => {}
         }
@@ -688,13 +715,6 @@ impl crate::AppConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn ocr_uses_cpu_unless_the_device_is_explicitly_gpu() {
-        assert_eq!(ocr_device(Device::Auto), crate::DevicePreference::Cpu);
-        assert_eq!(ocr_device(Device::Cpu), crate::DevicePreference::Cpu);
-        assert_eq!(ocr_device(Device::Gpu), crate::DevicePreference::Cuda);
-    }
 
     #[test]
     fn local_language_routing_selects_independent_remote_models_voices_and_keys() {
@@ -769,7 +789,7 @@ mod tests {
         selection.languages.insert(
             "en".into(),
             Binding {
-                device: Device::Auto,
+                device: Device::Cpu,
                 runtime: Some("sherpa-cpu".into()),
                 model: Some("kokoro".into()),
                 ..Default::default()
@@ -891,7 +911,7 @@ mod tests {
     fn incompatible_pair_is_rejected() {
         let s = Selection {
             single: Binding {
-                device: Device::Auto,
+                device: Device::Cpu,
                 runtime: Some("sherpa-cpu".into()),
                 model: Some("ocr-eng".into()),
                 ..Default::default()

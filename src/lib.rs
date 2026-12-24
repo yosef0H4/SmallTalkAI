@@ -1,3 +1,6 @@
+// The phone uses its own parts for recording, overlays and typing.
+#![cfg_attr(target_os = "android", allow(dead_code, unused))]
+
 pub mod admin;
 pub mod agent_skills;
 pub mod assets;
@@ -5,15 +8,18 @@ pub mod capture;
 pub mod cleanup;
 pub mod common;
 pub mod config;
+pub mod download;
 pub mod infer;
 pub mod localization;
 pub mod logging;
 pub mod models;
-mod open_asr;
+#[cfg(target_os = "android")]
+pub mod phone;
 pub mod provider_discovery;
 pub mod remote_stt;
-pub mod settings_server;
+pub mod settings;
 pub mod shortcuts;
+pub mod subtitles;
 
 pub mod reader;
 

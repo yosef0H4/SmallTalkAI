@@ -195,7 +195,7 @@ impl OneShotBackend {
         let mut child = Command::new(sibling)
             .arg("media")
             .arg("--config")
-            .arg(crate::reader::store().path())
+            .arg(crate::reader::config_file())
             .env("SMALLTALKAI_READER_DATA", &self.workspace)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

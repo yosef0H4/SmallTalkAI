@@ -1,19 +1,13 @@
 #!/usr/bin/env python3
-"""Exercise Settings -> cleanup client through a real local HTTP process boundary."""
-
+"""Text cleanup from Settings to a real local HTTP server."""
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
-import os
-from pathlib import Path
-import subprocess
-import sys
 import tempfile
 import threading
-from urllib.parse import parse_qs, urlparse
-from urllib.request import Request, urlopen
 
+from settings_api import Settings, private
 
-ROOT = Path(__file__).resolve().parents[1]
+ANSWER = 'Hello Jayson, this is an end-to-end test.'
 
 
 class Provider(BaseHTTPRequestHandler):
@@ -21,104 +15,30 @@ class Provider(BaseHTTPRequestHandler):
         pass
 
     def do_POST(self):
-        if self.path != "/chat/completions":
-            self.send_error(404)
-            return
-        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        assert self.headers.get("Authorization") == "Bearer settings-e2e-key"
-        assert body["model"] == "settings-e2e-model"
-        assert body["stream"] is False
-        payload = json.dumps(
-            {
-                "choices": [
-                    {
-                        "message": {"content": "Hello Jayson, this is an end-to-end test."},
-                        "finish_reason": "stop",
-                    }
-                ]
-            }
-        ).encode()
+        body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        assert self.path == '/chat/completions'
+        assert self.headers.get('Authorization') == 'Bearer settings-e2e-key'
+        assert body['model'] == 'settings-e2e-model' and body['stream'] is False
+        payload = json.dumps({'choices': [{'message': {'content': ANSWER}, 'finish_reason': 'stop'}]}).encode()
         self.send_response(200)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(payload)))
+        self.send_header('Content-Type', 'application/json')
+        self.send_header('Content-Length', str(len(payload)))
         self.end_headers()
         self.wfile.write(payload)
 
 
-def request_json(url, token, method="GET", body=None):
-    encoded = None if body is None else json.dumps(body).encode()
-    request = Request(url, data=encoded, method=method)
-    request.add_header("X-SmallTalkAI-Token", token)
-    request.add_header("Origin", urlparse(url).scheme + "://" + urlparse(url).netloc)
-    if encoded is not None:
-        request.add_header("Content-Type", "application/json")
-    with urlopen(request, timeout=20) as response:
-        return json.load(response)
-
-
 def main():
-    provider = ThreadingHTTPServer(("127.0.0.1", 0), Provider)
+    provider = ThreadingHTTPServer(('127.0.0.1', 0), Provider)
     threading.Thread(target=provider.serve_forever, daemon=True).start()
-    binary = ROOT / "target" / "debug" / (
-        "smalltalkai-settings.exe" if os.name == "nt" else "smalltalkai-settings"
-    )
-    if not binary.is_file():
-        raise SystemExit(f"settings binary missing: {binary}")
-
-    with tempfile.TemporaryDirectory(prefix="smalltalkai-cleanup-e2e-") as temp:
-        env = os.environ.copy()
-        env.update(
-            {
-                "SMALLTALKAI_CONFIG": str(Path(temp) / "config.json"),
-                "SMALLTALKAI_RUNTIME_ROOT": str(Path(temp) / "runtime"),
-                "XDG_DATA_HOME": str(Path(temp) / "data"),
-                "SMALLTALKAI_AI_API_KEY": "settings-e2e-key",
-                "SMALLTALKAI_AI_BASE_URL": f"http://127.0.0.1:{provider.server_port}",
-                "SMALLTALKAI_AI_MODEL": "settings-e2e-model",
-            }
-        )
-        process = subprocess.Popen(
-            [str(binary), "--headless"],
-            cwd=ROOT,
-            env=env,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-        )
-        try:
-            launch_url = process.stdout.readline().strip()
-            parsed = urlparse(launch_url)
-            token = parse_qs(parsed.fragment)["token"][0]
-            origin = f"{parsed.scheme}://{parsed.netloc}"
-            state = request_json(origin + "/api/state", token)
-            compatible = state["config"]["cleanup"]["openai_compatible"]
-            assert compatible["base_url"] == env["SMALLTALKAI_AI_BASE_URL"]
-            assert compatible["model"] == env["SMALLTALKAI_AI_MODEL"]
-            result = request_json(
-                origin + "/api/cleanup-action",
-                token,
-                "POST",
-                {
-                    "action": "test",
-                    "config": state["config"],
-                    "transcript": "uh hello jason no sorry Jayson",
-                },
-            )
-            assert result["message"] == "Cleanup test passed"
-            assert result["result"]["text"] == "Hello Jayson, this is an end-to-end test."
-            print("PASS: Settings cleanup end-to-end process and HTTP test")
-        finally:
-            process.terminate()
-            try:
-                process.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                process.kill()
-            provider.shutdown()
+    with tempfile.TemporaryDirectory(prefix='smalltalkai-cleanup-e2e-') as folder:
+        with Settings(private(folder, SMALLTALKAI_AI_API_KEY='settings-e2e-key')) as api:
+            api('set', changes={'cleanup.base_url': f'http://127.0.0.1:{provider.server_port}', 'cleanup.model': 'settings-e2e-model'})
+            result = api('cleanup-action', action='test', transcript='uh hello jason no sorry Jayson')
+            assert result['result']['text'] == ANSWER, result
+            assert 'settings-e2e-key' not in open(f'{folder}/config.json', encoding='utf-8').read()
+    provider.shutdown()
+    print('PASS: text cleanup through Settings and HTTP, with the key kept out of config.json')
 
 
-if __name__ == "__main__":
-    try:
-        main()
-    except Exception as error:
-        print(f"FAIL: Settings cleanup E2E: {error}", file=sys.stderr)
-        raise
+if __name__ == '__main__':
+    main()

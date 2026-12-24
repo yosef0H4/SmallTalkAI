@@ -1,0 +1,2324 @@
+//! The Models page: which model each feature uses, and the list of models to choose from.
+use crate::kit::*;
+use crate::pages::{fill, named, options, rule};
+use crate::platform::phone;
+use crate::state::{at, App, Dialog};
+use crate::words::{self, fold, language, matches, own_name, t, with};
+use rune::{col, row, El, Tx};
+use serde_json::{json, Map, Value};
+use std::sync::LazyLock;
+
+const NVIDIA: u64 = 0x10DE;
+
+fn text<'a>(value: &'a Value, key: &str) -> &'a str {
+    value[key].as_str().unwrap_or_default()
+}
+fn list(value: &Value) -> impl Iterator<Item = &Value> {
+    value.as_array().into_iter().flatten()
+}
+fn models<'a>(s: &'a App, feature: &'a str) -> impl Iterator<Item = &'a Value> {
+    list(&s.modules["models"]).filter(move |model| model["feature"] == feature)
+}
+fn runtimes<'a>(s: &'a App, feature: &'a str) -> impl Iterator<Item = &'a Value> {
+    list(&s.modules["runtimes"]).filter(move |runtime| runtime["feature"] == feature)
+}
+fn model<'a>(s: &'a App, id: &str) -> Option<&'a Value> {
+    list(&s.modules["models"]).find(|model| model["id"] == id)
+}
+fn speaks(model: &Value, language: &str) -> bool {
+    let languages = &model["languages"];
+    list(languages).next().is_none() || list(languages).any(|one| one == language)
+}
+fn size(megabytes: f64) -> String {
+    let words = if megabytes >= 1000.0 {
+        format!("{:.1} GB", megabytes / 1000.0)
+    } else {
+        format!("{megabytes:.0} MB")
+    };
+    // Kept in this order inside Arabic.
+    if words::arabic() {
+        format!("\u{2066}{words}\u{2069}")
+    } else {
+        words
+    }
+}
+
+/// "tdt-0.6b-v3 · q8_0" is "Parakeet TDT 0.6B v3" in the "q8_0" version.
+fn split_name(model: &Value) -> (String, String) {
+    let label = text(model, "label");
+    if model["feature"] != "stt" {
+        return (label.to_owned(), String::new());
+    }
+    let (family, version) = label.rsplit_once(" · ").unwrap_or((label, ""));
+    if family.contains(' ') || !family.starts_with(|c: char| c.is_ascii_lowercase()) {
+        return (family.to_owned(), version.to_owned());
+    }
+    let words = family
+        .replace("tdt_ctc", "tdt-ctc")
+        .replace("realtime_eou_", "realtime-eou-");
+    let words = words.split('-').map(|word| match word {
+        "realtime" => "Realtime".to_owned(),
+        word if word.starts_with('v') => word.to_owned(),
+        word => word.to_uppercase(),
+    });
+    (
+        format!("Parakeet {}", words.collect::<Vec<_>>().join(" ")),
+        version.to_owned(),
+    )
+}
+fn full_name(model: &Value) -> String {
+    let (name, version) = split_name(model);
+    if version.is_empty() {
+        name
+    } else {
+        format!("{name} ({version})")
+    }
+}
+
+/// Every version of one model.
+struct Family<'a> {
+    name: String,
+    models: Vec<&'a Value>,
+}
+impl<'a> Family<'a> {
+    fn recommended(&self) -> bool {
+        self.models.iter().any(|model| model["recommended"] == true)
+    }
+    fn installed(&self) -> bool {
+        self.models.iter().any(|model| model["installed"] == true)
+    }
+    /// The version the list shows: the one picked, one on this computer, or the best to start with.
+    fn shown(&self, s: &App) -> &'a Value {
+        let find =
+            |test: &dyn Fn(&Value) -> bool| self.models.iter().find(|model| test(model)).copied();
+        s.versions
+            .get(&self.name)
+            .and_then(|id| find(&|model| model["id"] == **id))
+            .or_else(|| find(&|model| model["installed"] == true))
+            .or_else(|| find(&|model| model["recommendation"] == "small"))
+            .or_else(|| find(&|model| model["recommended"] == true))
+            .or_else(|| find(&|model| text(model, "label").ends_with("q4_k")))
+            .unwrap_or(self.models[0])
+    }
+}
+fn families<'a>(s: &'a App, feature: &'a str) -> Vec<Family<'a>> {
+    let mut all: Vec<Family> = Vec::new();
+    for model in models(s, feature) {
+        let mut name = split_name(model).0;
+        // Two engines can run the same model from different files.
+        if all
+            .iter()
+            .any(|family| family.name == name && family.models[0]["engine"] != model["engine"])
+        {
+            name = format!("{name} · {}", engine_name(text(model, "engine")));
+        }
+        match all.iter_mut().find(|family| family.name == name) {
+            Some(family) => family.models.push(model),
+            None => all.push(Family {
+                name,
+                models: vec![model],
+            }),
+        }
+    }
+    // Image models carry their generation in the name, and the newest reads best.
+    let generation = |family: &Family| {
+        if feature == "ocr" {
+            family
+                .name
+                .split(" v")
+                .nth(1)
+                .and_then(|v| v.chars().next())
+                .unwrap_or('0')
+        } else {
+            '0'
+        }
+    };
+    all.sort_by_key(|family| {
+        (
+            !family.recommended(),
+            !family.installed(),
+            std::cmp::Reverse(generation(family)),
+            family.name.to_lowercase(),
+        )
+    });
+    all
+}
+fn engine_name(engine: &str) -> &'static str {
+    match engine {
+        "crispasr" => "CrispASR",
+        "parakeet" => "Parakeet",
+        "paddleocr" => "PaddleOCR",
+        _ => "Sherpa ONNX",
+    }
+}
+/// How a card or the processor works with an engine, after its name.
+fn way(backend: &str) -> &'static str {
+    match backend {
+        "vulkan" => "Vulkan",
+        "webgpu" => "WebGPU",
+        "cuda" => "CUDA",
+        _ => "CPU",
+    }
+}
+/// The devices one engine is made for, by the names they have on this computer.
+fn runs_on(s: &App, backend: &str) -> String {
+    let names: Vec<String> = match backend {
+        "cpu" => s.modules["cpu_name"]
+            .as_str()
+            .map(str::to_owned)
+            .into_iter()
+            .collect(),
+        "cuda" => nvidia(s).into_iter().collect(),
+        _ => list(&s.modules["vulkan_adapters"])
+            .map(|card| card_name(s, card))
+            .collect(),
+    };
+    let name = if names.is_empty() {
+        if backend == "cpu" {
+            String::new()
+        } else {
+            "GPU".into()
+        }
+    } else {
+        names.join(" / ")
+    };
+    [name.as_str(), way(backend)]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+fn nvidia(s: &App) -> Option<String> {
+    let cards: Vec<_> = list(&s.modules["vulkan_adapters"])
+        .filter(|card| card["vendor_id"] == NVIDIA)
+        .collect();
+    if let [card] = cards[..] {
+        Some(text(card, "name").to_owned())
+    } else {
+        None
+    }
+}
+fn languages_of(model: &Value) -> String {
+    let codes: Vec<&str> = list(&model["languages"])
+        .filter_map(Value::as_str)
+        .collect();
+    match codes.len() {
+        0 => "—".into(),
+        1..=3 => codes
+            .iter()
+            .map(|code| language(code))
+            .collect::<Vec<_>>()
+            .join(if words::arabic() { "، " } else { ", " }),
+        count => with("win.languages_count", &[("count", &count.to_string())]),
+    }
+}
+
+// Devices
+
+struct Device {
+    /// "cpu", "cuda", "webgpu:0" or a Vulkan card's id.
+    id: String,
+    name: String,
+    runtime: String,
+    webgpu: Option<u64>,
+}
+/// Graphics built into the processor go by the processor's name.
+fn card_name(s: &App, card: &Value) -> String {
+    let own = s.modules["cpu_name"].as_str().filter(|_| card["kind"] == 2);
+    own.unwrap_or_else(|| card["name"].as_str().unwrap_or("GPU"))
+        .to_owned()
+}
+fn cards<'a>(s: &'a App, feature: &str) -> Vec<&'a Value> {
+    if feature == "stt" {
+        list(&s.modules["vulkan_adapters"]).collect()
+    } else {
+        s.adapters
+            .as_ref()
+            .map(|all| {
+                list(&all["adapters"])
+                    .filter(|card| card["available"] == true)
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+}
+/// Where `engine` can run with the speech engines on this computer.
+fn devices(s: &App, feature: &str, engine: &str) -> Vec<Device> {
+    let find = |backends: &[&str]| {
+        backends.iter().find_map(|backend| {
+            runtimes(s, feature).find(|one| {
+                one["installed"] == true && one["engine"] == engine && one["backend"] == *backend
+            })
+        })
+    };
+    let device = |id: String, name: String, runtime: &Value, webgpu| Device {
+        id,
+        name: format!("{name} · {}", way(text(runtime, "backend"))),
+        runtime: text(runtime, "id").to_owned(),
+        webgpu,
+    };
+    let mut all = Vec::new();
+    if let Some(runtime) = find(&["cuda"]) {
+        all.push(device(
+            "cuda".into(),
+            nvidia(s).unwrap_or_else(|| "NVIDIA".into()),
+            runtime,
+            None,
+        ));
+    }
+    if let Some(runtime) = find(&["vulkan", "webgpu"]) {
+        for card in cards(s, feature) {
+            let index = card["index"].as_u64();
+            let id = index.map_or_else(
+                || text(card, "id").to_owned(),
+                |index| format!("webgpu:{index}"),
+            );
+            all.push(device(id, card_name(s, card), runtime, index));
+        }
+    }
+    // The Vulkan and CUDA dictation engines can also run on the processor.
+    if let Some(runtime) = find(&["cpu"]).or_else(|| {
+        if feature == "stt" {
+            find(&["vulkan", "cuda"])
+        } else {
+            None
+        }
+    }) {
+        let mut cpu = device(
+            "cpu".into(),
+            s.modules["cpu_name"].as_str().unwrap_or("CPU").to_owned(),
+            runtime,
+            None,
+        );
+        cpu.name = s.modules["cpu_name"]
+            .as_str()
+            .map_or_else(|| "CPU".into(), |name| format!("{name} · CPU"));
+        // Phones run these models faster on the processor.
+        all.insert(if phone() { 0 } else { all.len() }, cpu);
+    }
+    all
+}
+fn device_of(s: &App, feature: &str, binding: &Value) -> String {
+    let Some(runtime) = runtimes(s, feature).find(|one| one["id"] == binding["runtime"]) else {
+        return String::new();
+    };
+    let first = || {
+        cards(s, feature)
+            .first()
+            .map(|card| {
+                card["index"].as_u64().map_or_else(
+                    || text(card, "id").to_owned(),
+                    |index| format!("webgpu:{index}"),
+                )
+            })
+            .unwrap_or_default()
+    };
+    match text(runtime, "backend") {
+        _ if binding["device"] == "cpu" => "cpu".into(),
+        "cpu" => "cpu".into(),
+        "cuda" => "cuda".into(),
+        "webgpu" => binding["webgpu_adapter"]
+            .as_u64()
+            .map_or_else(first, |index| format!("webgpu:{index}")),
+        _ => s
+            .get("speech.vulkan_adapter")
+            .as_str()
+            .map_or_else(first, str::to_owned),
+    }
+}
+
+// What is chosen
+
+fn section_of(feature: &str) -> &'static str {
+    if feature == "ocr" {
+        "reading.ocr.selection"
+    } else {
+        "reading.speech.selection"
+    }
+}
+fn mode<'a>(s: &'a App, feature: &str) -> &'a str {
+    if feature == "stt" {
+        s.str("speech.selection_mode")
+    } else {
+        s.str(&format!("{}.mode", section_of(feature)))
+    }
+}
+fn same_folder(a: &str, b: &str) -> bool {
+    let clean = |path: &str| path.replace('\\', "/").trim_end_matches('/').to_lowercase();
+    clean(a) == clean(b)
+}
+/// The saved choice for one language, or for all of them.
+fn binding(s: &App, feature: &str, language: Option<&str>) -> Value {
+    if feature != "stt" {
+        let base = section_of(feature);
+        let saved = s.get(&language.map_or_else(
+            || format!("{base}.single"),
+            |language| format!("{base}.languages.{language}"),
+        ));
+        return if saved.is_object() {
+            saved.clone()
+        } else {
+            json!({"device":"cpu","lowercase":false,"currency_words":true,"clean_text":true})
+        };
+    }
+    let speech = s.get("speech");
+    let folder = text(speech, "runtime_dir");
+    let common = runtimes(s, "stt")
+        .find(|one| {
+            !folder.is_empty()
+                && one["directory"]
+                    .as_str()
+                    .is_some_and(|own| same_folder(own, folder))
+        })
+        .map_or(Value::Null, |one| one["id"].clone());
+    let or = |value: &Value, other: Value| {
+        if value.is_null() {
+            other
+        } else {
+            value.clone()
+        }
+    };
+    match language {
+        Some(language) => json!({
+            "model": speech["language_models"][language],
+            "runtime": or(&speech["language_runtimes"][language], common),
+            "device": or(&speech["language_devices"][language], speech["inference_device"].clone()),
+            "remote": speech["remote_languages"][language],
+        }),
+        None => json!({
+            "model": speech["single_model_filename"],
+            "runtime": common,
+            "device": speech["inference_device"],
+            "language": speech["transcription_language"],
+            "remote": {
+                "enabled": speech["provider"] == "remote_openai_compatible",
+                "primary": speech["remote_openai_compatible"],
+                "fallback_to_local": speech["remote_openai_compatible"]["fallback_to_local"],
+            },
+        }),
+    }
+}
+/// The languages with a choice of their own. None is the one choice for everything.
+fn rows(s: &App, feature: &str) -> Vec<Option<String>> {
+    if mode(s, feature) == "single_model" || (feature == "ocr" && online_images(s)) {
+        return vec![None];
+    }
+    if mode(s, feature) == "auto_detect" {
+        return s
+            .get(&format!("{}.languages", section_of(feature)))
+            .as_object()
+            .into_iter()
+            .flatten()
+            .map(|one| Some(one.0.clone()))
+            .collect();
+    }
+    list(&s.state["keyboard_languages"]["languages"])
+        .filter_map(|one| one["id"].as_str())
+        .map(|id| Some(id.to_owned()))
+        .collect()
+}
+fn online_images(s: &App) -> bool {
+    s.get("reading.ocr.provider")["kind"] == "open_ai_compatible"
+}
+fn in_use(s: &App, feature: &str, id: &str) -> bool {
+    if feature == "stt" && s.str("subtitles.model") == id {
+        return true;
+    }
+    rows(s, feature).iter().any(|language| {
+        let one = binding(s, feature, language.as_deref());
+        one["model"] == id && one["remote"]["enabled"] != true
+    })
+}
+
+// The page
+
+pub fn dictation(s: &App) -> El {
+    page(s, "stt")
+}
+pub fn voices(s: &App) -> El {
+    page(s, "tts")
+}
+pub fn images(s: &App) -> El {
+    page(s, "ocr")
+}
+fn page(s: &App, feature: &'static str) -> El {
+    fill([
+        chosen(s, feature),
+        strip(s),
+        library(s, feature),
+        actions(s, feature),
+    ])
+}
+/// The upper part: one model for everything, or one for each language.
+fn chosen(s: &App, feature: &'static str) -> El {
+    let now = mode(s, feature).to_owned();
+    let mut ways = vec![("single_model", "win.one_model")];
+    if feature == "tts" {
+        ways.push(("auto_detect", "win.by_text"));
+    }
+    ways.push(("follow_keyboard", "win.by_keyboard"));
+    let title = t(match feature {
+        "stt" => "win.dictation_model",
+        "tts" => "win.voices",
+        _ => "win.image_model",
+    });
+    let path = if feature == "stt" {
+        "speech.selection_mode".to_owned()
+    } else {
+        format!("{}.mode", section_of(feature))
+    };
+    let mut body = vec![labeled(
+        &t("win.use"),
+        true,
+        combo(
+            s,
+            &format!("mode:{feature}"),
+            &title,
+            &json!(now),
+            options(&ways),
+            true,
+            move |s, value, _| s.set(&path, value),
+        ),
+    )];
+    let languages = rows(s, feature);
+    if feature == "stt" && now == "follow_keyboard" {
+        let saved = s.get("speech.fallback_language").clone();
+        let mut codes: Vec<String> = languages.iter().flatten().cloned().collect();
+        for code in ["en", saved.as_str().unwrap_or("en")] {
+            if !codes.iter().any(|one| one == code) {
+                codes.push(code.to_owned());
+            }
+        }
+        let choices = codes
+            .iter()
+            .map(|code| choice(code.as_str(), language(code)))
+            .collect();
+        body.push(named(
+            "win.fallback_language",
+            true,
+            combo(
+                s,
+                "speech.fallback_language",
+                &t("win.fallback_language"),
+                &saved,
+                choices,
+                true,
+                |s, value, _| s.set("speech.fallback_language", value),
+            ),
+        ));
+    }
+    let table_id = match feature {
+        "stt" => "for:stt",
+        "tts" => "for:tts",
+        _ => "for:ocr",
+    };
+    let lines = languages.iter().map(|one| {
+        let (what, place) = summary(s, feature, one.as_deref());
+        entry(
+            one.as_deref().unwrap_or("*"),
+            vec![
+                one.as_deref()
+                    .map_or_else(|| t("win.all_languages"), language),
+                what,
+                place,
+            ],
+        )
+    });
+    let lines: Vec<_> = lines.collect();
+    let height = 26.0 + tall(22.0) * lines.len().clamp(1, 4) as f32;
+    let empty = t(if now == "auto_detect" {
+        "win.no_voices"
+    } else {
+        "win.no_keyboards"
+    });
+    let columns = vec![
+        column(t("win.language"), if narrow() { 104.0 } else { 120.0 }),
+        column(t("win.model"), 0.0),
+        column(t("win.runs_on"), if narrow() { 100.0 } else { 200.0 }),
+    ];
+    body.push(
+        table(s, table_id, columns, lines, &empty, move |s, tx| {
+            change(s, tx, feature, table_id)
+        })
+        .grow(0.0)
+        .flex_basis(height),
+    );
+    let only = languages.len() == 1;
+    let picked = only
+        || languages
+            .iter()
+            .any(|one| one.as_deref().unwrap_or("*") == s.selected(table_id));
+    let mut buttons = vec![button(
+        s,
+        "assign",
+        &t("win.change"),
+        "",
+        picked,
+        move |s, tx| change(s, tx, feature, table_id),
+    )];
+    if now == "auto_detect" {
+        buttons.push(button(
+            s,
+            "voice-add",
+            &t("win.add_language"),
+            "",
+            true,
+            move |s, tx| {
+                s.draft = Value::Null;
+                s.show(Dialog::AddLanguage { feature }, tx)
+            },
+        ));
+        buttons.push(button(
+            s,
+            "voice-remove",
+            &t("win.remove"),
+            "",
+            picked,
+            move |s, _| {
+                let base = format!("{}.languages", section_of(feature));
+                let mut all = s.get(&base).as_object().cloned().unwrap_or_default();
+                let id = if only {
+                    all.keys().next().cloned().unwrap_or_default()
+                } else {
+                    s.selected(table_id).to_owned()
+                };
+                all.shift_remove(&id);
+                s.set(&base, Value::Object(all));
+            },
+        ));
+    }
+    body.push(bar(buttons));
+    group(&title, "", body)
+}
+fn change(s: &mut App, tx: &mut Tx, feature: &'static str, table: &str) {
+    let all = rows(s, feature);
+    let language = if let [only] = &all[..] {
+        only.clone()
+    } else {
+        match all
+            .into_iter()
+            .find(|one| one.as_deref().unwrap_or("*") == s.selected(table))
+        {
+            Some(language) => language,
+            None => return,
+        }
+    };
+    assign(s, feature, language);
+    tx.focus_when_shown("dialog", false);
+}
+fn summary(s: &App, feature: &str, language: Option<&str>) -> (String, String) {
+    if feature == "ocr" && online_images(s) {
+        return (
+            text(s.get("reading.ocr.provider"), "model").to_owned(),
+            t("win.online"),
+        );
+    }
+    let one = binding(s, feature, language);
+    if one["remote"]["enabled"] == true {
+        return (
+            text(&one["remote"]["primary"], "model").to_owned(),
+            t("win.online"),
+        );
+    }
+    let Some(model) = one["model"].as_str().and_then(|id| model(s, id)) else {
+        return (t("win.not_chosen"), String::new());
+    };
+    let mut name = full_name(model);
+    if let Some(voice) = one["voice"].as_str() {
+        name = format!("{name} · {}", voice_name(voice));
+    }
+    let device = device_of(s, feature, &one);
+    let place = devices(s, feature, text(model, "engine"))
+        .into_iter()
+        .find(|one| one.id == device)
+        .map(|one| one.name);
+    (name, place.unwrap_or_default())
+}
+fn strip(s: &App) -> El {
+    let feature = ["stt", "tts", "ocr"][s.tabs[4].min(2)];
+    bar([
+        row().grow(1.0).min_w(150.0).child(live_field(
+            s,
+            "models:find",
+            &t("win.find_model"),
+            |_, _, _| {},
+        )),
+        check(
+            "models:installed",
+            &t("win.only_installed"),
+            s.only_installed,
+            true,
+            |s, value, _| s.only_installed = value,
+        ),
+        button(s, "engines", &t("win.engines"), "", true, move |s, tx| {
+            s.show(Dialog::Engines { feature }, tx)
+        }),
+    ])
+}
+fn found<'a>(s: &'a App, feature: &'a str) -> Vec<Family<'a>> {
+    let query = fold(&s.typed("models:find"));
+    let mut all = families(s, feature);
+    all.retain(|family| {
+        let tongues = list(&family.models[0]["languages"])
+            .filter_map(Value::as_str)
+            .map(|code| {
+                format!(
+                    "{} {} {}",
+                    language(code),
+                    own_name(code),
+                    words::english_language(code)
+                )
+            });
+        (!s.only_installed || family.installed())
+            && matches(
+                &query,
+                &format!("{} {}", family.name, tongues.collect::<Vec<_>>().join(" ")),
+            )
+    });
+    all
+}
+const LISTS: [(&str, &str); 3] = [
+    ("stt", "models:stt"),
+    ("tts", "models:tts"),
+    ("ocr", "models:ocr"),
+];
+fn list_of(feature: &str) -> &'static str {
+    LISTS
+        .iter()
+        .find(|list| list.0 == feature)
+        .expect("known feature")
+        .1
+}
+fn library(s: &App, feature: &'static str) -> El {
+    let rows = found(s, feature).into_iter().map(|family| {
+        let model = family.shown(s);
+        let id = text(model, "id");
+        let status = match downloading(s, model) {
+            Some((share, _)) => format!("{:.0}%", share * 100.0),
+            None if in_use(s, feature, id) => t("win.in_use"),
+            None if family.installed() => t("win.installed"),
+            None if family.recommended() && !narrow() => t("win.recommended"),
+            None => String::new(),
+        };
+        let cells = vec![
+            family.name.clone(),
+            languages_of(model),
+            size(model["size_mb"].as_f64().unwrap_or_default()),
+            status,
+        ];
+        Row {
+            art: if family.recommended() { "star16" } else { "" },
+            ..entry(family.name, cells)
+        }
+    });
+    let mut columns = vec![
+        column(t("win.name"), 0.0),
+        column(t("win.languages"), if narrow() { -1.0 } else { 190.0 }),
+        column(t("win.size"), 74.0),
+        column(t("win.status"), if narrow() { 78.0 } else { 104.0 }),
+    ];
+    columns[2].end = true;
+    let empty = t(if s.modules.is_null() {
+        "win.getting_models"
+    } else {
+        "module.no_results"
+    });
+    table(
+        s,
+        list_of(feature),
+        columns,
+        rows.collect(),
+        &empty,
+        move |s, _| {
+            if let Some(model) = picked(s, feature).cloned() {
+                if model["installed"] == true {
+                    choose(s, feature, &model)
+                } else {
+                    download(s, feature, &model)
+                }
+            }
+        },
+    )
+}
+/// The version of the family that is marked in the list.
+fn picked<'a>(s: &'a App, feature: &'a str) -> Option<&'a Value> {
+    families(s, feature)
+        .iter()
+        .find(|family| family.name == s.selected(list_of(feature)))
+        .map(|family| family.shown(s))
+}
+/// What can be done with the marked model.
+fn actions(s: &App, feature: &'static str) -> El {
+    let all = families(s, feature);
+    let Some(family) = all
+        .iter()
+        .find(|family| family.name == s.selected(list_of(feature)))
+    else {
+        return bar([faint(t("win.pick_model")).h(tall(26.0))]);
+    };
+    let model = family.shown(s).clone();
+    let id = text(&model, "id").to_owned();
+    let mut parts = Vec::new();
+    if family.models.len() > 1 {
+        let name = family.name.clone();
+        let versions = family.models.iter().map(|model| {
+            let mut words = format!(
+                "{} · {}",
+                split_name(model).1,
+                size(model["size_mb"].as_f64().unwrap_or_default())
+            );
+            if model["installed"] == true {
+                words = format!("{words} · {}", t("win.installed"));
+            } else if model["recommended"] == true {
+                words = format!("{words} ★");
+            }
+            choice(text(model, "id"), words)
+        });
+        parts.push(line(t("win.version"), theme().ink).shrink_by(0.0));
+        parts.push(row().w(210.0).shrink_by(0.0).child(combo(
+            s,
+            "version",
+            &t("win.version"),
+            &json!(id),
+            versions.collect(),
+            true,
+            move |s, value, _| {
+                s.versions
+                    .insert(name.clone(), value.as_str().unwrap_or_default().to_owned());
+            },
+        )));
+    }
+    if let Some((share, phase)) = downloading(s, &model) {
+        parts.push(progress(share));
+        parts.push(line(phase, theme().ink).shrink_by(0.0));
+        parts.push(button(
+            s,
+            "model-cancel",
+            &t("win.cancel"),
+            "",
+            true,
+            move |s, _| cancel(s, feature, &id),
+        ));
+        return bar(parts);
+    }
+    if let Some(speed) = s.speed.get(&id) {
+        parts.push(line(speed.clone(), theme().ink));
+    }
+    parts.push(rune::el().grow(1.0));
+    if model["installed"] == true {
+        let (chosen, test, gone) = (model.clone(), id.clone(), id.clone());
+        parts.push(button(
+            s,
+            "model-use",
+            &t("win.use_model"),
+            "",
+            !s.is("model-use"),
+            move |s, _| choose(s, feature, &chosen),
+        ));
+        if feature == "stt" {
+            parts.push(button(
+                s,
+                "model-test",
+                &t("win.test_speed"),
+                "",
+                s.testing.is_none(),
+                move |s, _| s.test_speech(test.clone()),
+            ));
+        }
+        parts.push(button(
+            s,
+            "model-remove",
+            &t("win.remove"),
+            "",
+            !in_use(s, feature, &id),
+            move |s, _| remove(s, feature, &gone),
+        ));
+    } else {
+        parts.push(button(
+            s,
+            "model-get",
+            &t("win.download"),
+            "down16",
+            true,
+            move |s, _| download(s, feature, &model),
+        ));
+    }
+    bar(parts)
+}
+
+// Downloads
+
+/// How far a download is, and what it is doing.
+fn downloading(s: &App, model: &Value) -> Option<(f32, String)> {
+    if let Some(job) = s.downloads.get(text(model, "id")) {
+        return Some((job.done as f32 / job.total.max(1) as f32, phase(&job.phase)));
+    }
+    job(s, model["asset"].as_str()?)
+}
+fn job(s: &App, asset: &str) -> Option<(f32, String)> {
+    let job = s.jobs().find(|job| {
+        job["id"] == asset && !matches!(text(job, "phase"), "" | "ready" | "failed" | "cancelled")
+    })?;
+    let part = |key: &str| job[key].as_f64().unwrap_or_default();
+    Some((
+        (part("downloaded") / part("total").max(1.0)) as f32,
+        phase(text(job, "phase")),
+    ))
+}
+fn phase(name: &str) -> String {
+    t(match name {
+        "queued" => "win.waiting",
+        "verifying" => "assets.verifying",
+        "extracting" | "installing" => "assets.extracting",
+        _ => "assets.downloading",
+    })
+}
+fn asset<'a>(s: &'a App, id: &str) -> Option<&'a Value> {
+    list(&s.assets["assets"]).find(|asset| asset["id"] == id)
+}
+/// The speech engine to download with a model when none that runs it is here yet. The large
+/// NVIDIA engines are never picked: they are a choice in "Speech engines".
+fn engine_for<'a>(s: &'a App, feature: &'a str, model: &Value) -> Option<&'a Value> {
+    let fits: Vec<_> = runtimes(s, feature)
+        .filter(|one| one["engine"] == model["engine"])
+        .collect();
+    if fits.iter().any(|one| one["installed"] == true) {
+        return None;
+    }
+    let graphics = !phone() && list(&s.modules["vulkan_adapters"]).any(|card| card["kind"] == 1);
+    let order = if graphics {
+        ["vulkan", "webgpu", "cpu"]
+    } else {
+        ["cpu", "vulkan", "webgpu"]
+    };
+    order.iter().find_map(|backend| {
+        fits.iter().copied().find(|one| {
+            one["backend"] == *backend
+                && one["action_asset"]
+                    .as_str()
+                    .and_then(|id| asset(s, id))
+                    .is_some_and(|asset| asset["available"] == true)
+        })
+    })
+}
+fn download(s: &mut App, feature: &'static str, model: &Value) {
+    let engine = engine_for(s, feature, model)
+        .and_then(|one| one["action_asset"].as_str())
+        .map(str::to_owned);
+    if feature == "stt" {
+        s.download_speech(text(model, "id").to_owned());
+    } else if let Some(asset) = model["asset"].as_str() {
+        s.install(asset.to_owned());
+    }
+    if let Some(engine) = engine {
+        s.install(engine);
+    }
+}
+fn cancel(s: &mut App, feature: &str, id: &str) {
+    if feature == "stt" {
+        s.act(
+            "model-cancel",
+            "action",
+            json!({"action":"cancel_model_download","filename":id}),
+            |_, _, _| {},
+        );
+    } else if let Some(asset) = model(s, id)
+        .and_then(|model| model["asset"].as_str())
+        .map(str::to_owned)
+    {
+        s.act(
+            "model-cancel",
+            "asset-action",
+            json!({"action":"cancel","id":asset}),
+            |s, _, _| s.check_assets(),
+        );
+    }
+}
+fn remove(s: &mut App, feature: &str, id: &str) {
+    if feature == "stt" {
+        s.act(
+            "model-remove",
+            "action",
+            json!({"action":"remove_model","filename":id}),
+            |s, _, _| s.refresh_models(),
+        );
+    } else if let Some(asset) = model(s, id)
+        .and_then(|model| model["asset"].as_str())
+        .map(str::to_owned)
+    {
+        s.act(
+            "model-remove",
+            "asset-action",
+            json!({"action":"remove","id":asset}),
+            |s, _, _| s.refresh_models(),
+        );
+    }
+}
+/// Uses a model for everything it can do.
+fn choose(s: &mut App, feature: &'static str, model: &Value) {
+    let (id, name) = (text(model, "id").to_owned(), full_name(model));
+    s.act(
+        "model-use",
+        "choose-model",
+        json!({"feature":feature,"model":id}),
+        move |s, _, _| {
+            s.load();
+            s.say(with("win.now_using", &[("name", &name)]));
+        },
+    );
+}
+
+// Models for the Subtitles page: any dictation model will do.
+
+pub fn is_installed(s: &App, file: &str) -> bool {
+    model(s, file).is_some_and(|model| model["installed"] == true)
+}
+pub fn languages_known(s: &App, file: &str) -> Vec<String> {
+    model(s, file)
+        .into_iter()
+        .flat_map(|model| list(&model["languages"]))
+        .filter_map(|code| Some(code.as_str()?.to_owned()))
+        .collect()
+}
+/// The recommended model first, then what is here already.
+pub fn for_subtitles(s: &App, now: &str) -> Vec<Choice> {
+    let best = smalltalkai::subtitles::RECOMMENDED;
+    let mut all: Vec<_> = models(s, "stt")
+        .filter(|model| model["installed"] == true || [best, now].contains(&text(model, "id")))
+        .collect();
+    all.sort_by_key(|model| text(model, "id") != best);
+    all.into_iter()
+        .map(|model| {
+            let id = text(model, "id");
+            let star = if id == best {
+                format!(" ★ {}", t("win.recommended"))
+            } else {
+                String::new()
+            };
+            choice(id, format!("{}{star}", full_name(model)))
+        })
+        .collect()
+}
+/// Where the subtitles model can run, by name, and which of them it uses now.
+pub fn places_for_subtitles(s: &App, file: &str) -> (Vec<Choice>, String) {
+    let engine = model(s, file)
+        .map(|model| text(model, "engine"))
+        .unwrap_or_default();
+    let places = devices(s, "stt", engine);
+    let on_cpu = s.str("subtitles.device") == "cpu";
+    let (runtime, card) = (s.get("subtitles.runtime"), s.get("subtitles.graphics_card"));
+    let now = places
+        .iter()
+        .filter(|one| (one.id == "cpu") == on_cpu)
+        .min_by_key(|one| (*runtime != *one.runtime, *card != *one.id))
+        .or(places.first())
+        .map(|one| one.id.clone())
+        .unwrap_or_default();
+    (
+        places
+            .into_iter()
+            .map(|one| choice(one.id, one.name))
+            .collect(),
+        now,
+    )
+}
+pub fn run_subtitles_on(s: &mut App, file: &str, id: &str) {
+    let engine = model(s, file)
+        .map(|model| text(model, "engine").to_owned())
+        .unwrap_or_default();
+    let Some(place) = devices(s, "stt", &engine)
+        .into_iter()
+        .find(|one| one.id == id)
+    else {
+        return;
+    };
+    let card = (!matches!(id, "cpu" | "cuda")).then_some(id);
+    s.set_all(vec![
+        (
+            "subtitles.device".into(),
+            json!(if id == "cpu" { "cpu" } else { "gpu" }),
+        ),
+        ("subtitles.runtime".into(), json!(place.runtime)),
+        ("subtitles.graphics_card".into(), json!(card)),
+    ]);
+}
+/// Download, or how far it is. Nothing once the model is here.
+pub fn get_row(s: &App, file: &str) -> Option<El> {
+    let model = model(s, file)?.clone();
+    if let Some((share, phase)) = downloading(s, &model) {
+        let id = file.to_owned();
+        return Some(bar([
+            progress(share),
+            line(phase, theme().ink).shrink_by(0.0),
+            button(
+                s,
+                "model-cancel",
+                &t("win.cancel"),
+                "",
+                true,
+                move |s, _| cancel(s, "stt", &id),
+            ),
+        ]));
+    }
+    if model["installed"] == true {
+        return None;
+    }
+    let words = format!(
+        "{} · {}",
+        languages_of(&model),
+        size(model["size_mb"].as_f64().unwrap_or_default())
+    );
+    Some(bar([
+        button(
+            s,
+            "model-get",
+            &t("win.download"),
+            "down16",
+            true,
+            move |s, _| download(s, "stt", &model),
+        ),
+        faint(words),
+    ]))
+}
+
+// Choosing a model for one language
+
+/// Opens the choice for one language, or for all of them.
+pub fn assign(s: &mut App, feature: &'static str, language: Option<String>) {
+    if feature != "stt" && s.adapters.is_none() {
+        s.adapters = Some(Value::Null);
+        s.run("webgpu-adapters", Value::Null, |s, answer, _| {
+            s.adapters = answer.ok()
+        });
+    }
+    let one = binding(s, feature, language.as_deref());
+    let mut draft = json!({
+        "online": one["remote"]["enabled"] == true,
+        "model": one["model"],
+        "device": device_of(s, feature, &one),
+        "voice": one["voice"],
+        "language": one["language"],
+        "steps": one["steps"],
+        "lowercase": one["lowercase"] == true,
+        "connection": one["remote"]["primary"],
+        "fallback": one["remote"]["fallback_to_local"] != false,
+        "key_saved": false,
+    });
+    if feature == "ocr" {
+        let provider = s.get("reading.ocr.provider").clone();
+        draft["online"] = json!(provider["kind"] == "open_ai_compatible");
+        draft["connection"] = if provider["base_url"].is_string() {
+            provider
+        } else {
+            s.get("reading.ocr.saved_remote").clone()
+        };
+        draft["fallback"] = s.get("reading.ocr.fallback_to_local").clone();
+        draft["key_saved"] = s.reader["ocr_key_saved"].clone();
+    } else {
+        let slot = slot(feature, language.as_deref());
+        s.run(
+            "connection-secret",
+            json!({ "slot": slot }),
+            |s, answer, _| {
+                if let (Ok(answer), true) = (answer, s.draft.is_object()) {
+                    s.draft["key_saved"] = answer["saved"].clone();
+                }
+            },
+        );
+    }
+    if !draft["connection"].is_object() {
+        draft["connection"] = json!({});
+    }
+    s.draft = draft;
+    s.take_secret("assign:key");
+    s.fetched.remove(feature);
+    s.open = None;
+    s.dialog = Some(Dialog::Assign { feature, language });
+}
+/// Where the key for one connection is kept.
+fn slot(feature: &str, language: Option<&str>) -> String {
+    format!("{feature}.{}.primary", language.unwrap_or("single"))
+}
+pub fn assign_dialog(s: &App, feature: &'static str, language: Option<&str>) -> El {
+    let online = s.draft["online"] == true;
+    let place = |id: &str, name: &str, value: bool| {
+        radio(s, id, &t(name), online == value, move |s, _| {
+            s.draft["online"] = json!(value)
+        })
+    };
+    let mut body = vec![
+        bar([
+            place(
+                "assign:local",
+                if phone() {
+                    "win.this_phone"
+                } else {
+                    "win.this_computer"
+                },
+                false,
+            ),
+            place("assign:online", "win.online_service", true).ml(18.0),
+        ]),
+        rule(),
+    ];
+    body.extend(if online {
+        online_fields(s, feature)
+    } else {
+        local_fields(s, feature, language)
+    });
+    let connection = &s.draft["connection"];
+    let ready = if online {
+        !text(connection, "base_url").trim().is_empty()
+            && !text(connection, "model").trim().is_empty()
+    } else {
+        s.draft["model"].is_string()
+    };
+    let own = language.map(str::to_owned);
+    let title = language.map_or_else(
+        || t("win.choose_model"),
+        |code| {
+            with(
+                "win.choose_model_for",
+                &[("language", &words::language(code))],
+            )
+        },
+    );
+    let mut buttons = Vec::new();
+    if feature == "tts" && !online {
+        let tongue = own.clone();
+        buttons.push(button(
+            s,
+            "voice-test",
+            &t("win.test_voice"),
+            "sound16",
+            ready && !s.is("voice-test"),
+            move |s, _| test_voice(s, tongue.as_deref()),
+        ));
+    }
+    buttons.push(button(
+        s,
+        "dialog:ok",
+        &t("win.ok"),
+        "",
+        ready,
+        move |s, tx| {
+            keep(s, feature, own.as_deref());
+            s.close_dialog(tx);
+        },
+    ));
+    buttons.push(button(
+        s,
+        "dialog:cancel",
+        &t("win.cancel"),
+        "",
+        true,
+        |s, tx| s.close_dialog(tx),
+    ));
+    dialog(s, &title, 520.0, body, buttons)
+}
+fn local_fields(s: &App, feature: &'static str, only: Option<&str>) -> Vec<El> {
+    let draft = &s.draft;
+    let here: Vec<_> = models(s, feature)
+        .filter(|model| model["installed"] == true || model["id"] == draft["model"])
+        .filter(|model| only.is_none_or(|language| speaks(model, language)))
+        .collect();
+    if here.is_empty() {
+        return vec![note(t("win.download_first"))];
+    }
+    let choices = here
+        .iter()
+        .map(|model| choice(text(model, "id"), full_name(model)))
+        .collect();
+    let mut body = vec![named(
+        "win.model",
+        true,
+        combo(
+            s,
+            "assign:model",
+            &t("win.model"),
+            &draft["model"],
+            choices,
+            true,
+            move |s, value, _| {
+                s.draft["model"] = value;
+                s.draft["voice"] = Value::Null;
+                s.draft["lowercase"] = json!(false);
+                s.draft["steps"] = Value::Null;
+                s.draft["device"] = json!(device_now(s, feature));
+            },
+        ),
+    )];
+    let Some(chosen) = draft["model"].as_str().and_then(|id| model(s, id)) else {
+        return body;
+    };
+    let places = devices(s, feature, text(chosen, "engine"));
+    if places.is_empty() {
+        body.push(bar([
+            note(t("win.engine_missing")).grow(1.0).w(0.0),
+            button(
+                s,
+                "assign:engine",
+                &t("win.download"),
+                "down16",
+                true,
+                move |s, _| {
+                    let engine = s.draft["model"]
+                        .as_str()
+                        .and_then(|id| model(s, id))
+                        .and_then(|model| engine_for(s, feature, model));
+                    if let Some(id) = engine
+                        .and_then(|one| one["action_asset"].as_str())
+                        .map(str::to_owned)
+                    {
+                        s.install(id);
+                    }
+                },
+            ),
+        ]));
+    } else {
+        let now = json!(device_now(s, feature));
+        let choices = places
+            .into_iter()
+            .map(|one| choice(one.id, one.name))
+            .collect();
+        body.push(named(
+            "win.runs_on",
+            true,
+            combo(
+                s,
+                "assign:device",
+                &t("win.runs_on"),
+                &now,
+                choices,
+                true,
+                |s, value, _| s.draft["device"] = value,
+            ),
+        ));
+    }
+    if feature == "ocr" {
+        return body;
+    }
+    if only.is_none() {
+        let mut choices = vec![choice("auto", t("win.detect_language"))];
+        choices.extend(tongues(chosen));
+        let now = draft["language"].as_str().unwrap_or("auto");
+        body.push(named(
+            "win.language",
+            true,
+            combo(
+                s,
+                "assign:language",
+                &t("win.language"),
+                &json!(now),
+                choices,
+                true,
+                |s, value, _| {
+                    s.draft["language"] = value;
+                    s.draft["voice"] = Value::Null;
+                },
+            ),
+        ));
+    }
+    if feature == "tts" {
+        let id = text(chosen, "id");
+        let tongue = only
+            .or(draft["language"].as_str())
+            .filter(|code| *code != "auto")
+            .unwrap_or_default();
+        let choices = voices_for(id, tongue);
+        let now = json!(draft["voice"].as_str().map_or_else(
+            || choices
+                .first()
+                .and_then(|one| one.value.as_str())
+                .unwrap_or_default()
+                .to_owned(),
+            str::to_owned
+        ));
+        body.push(named(
+            "win.voice",
+            true,
+            combo(
+                s,
+                "assign:voice",
+                &t("win.voice"),
+                &now,
+                choices,
+                true,
+                |s, value, _| s.draft["voice"] = value,
+            ),
+        ));
+        if id == "supertonic3" {
+            let steps = draft["steps"].as_f64().unwrap_or(8.0);
+            body.push(named(
+                "win.steps",
+                true,
+                slider(
+                    s,
+                    "assign:steps",
+                    &t("win.steps"),
+                    steps,
+                    range(5.0, 12.0, 1.0),
+                    "",
+                    true,
+                    |s, value, _| s.draft["steps"] = number(value),
+                ),
+            ));
+        } else {
+            body.push(check(
+                "assign:lowercase",
+                &t("win.voice_lowercase"),
+                draft["lowercase"] == true,
+                true,
+                |s, value, _| s.draft["lowercase"] = json!(value),
+            ));
+        }
+    }
+    body
+}
+/// The device in the draft, or the first one when the engine cannot use that.
+fn device_now(s: &App, feature: &str) -> String {
+    let engine = s.draft["model"]
+        .as_str()
+        .and_then(|id| model(s, id))
+        .map(|model| text(model, "engine").to_owned())
+        .unwrap_or_default();
+    let places = devices(s, feature, &engine);
+    let same = places
+        .iter()
+        .find(|one| s.draft["device"] == *one.id)
+        .or(places.first());
+    same.map(|one| one.id.clone()).unwrap_or_default()
+}
+fn tongues(model: &Value) -> Vec<Choice> {
+    let mut all: Vec<_> = list(&model["languages"])
+        .filter_map(Value::as_str)
+        .map(|code| Choice {
+            also: own_name(code).to_owned(),
+            ..choice(code, language(code))
+        })
+        .collect();
+    all.sort_by(|a, b| a.name.cmp(&b.name));
+    all
+}
+
+/// Kokoro's voices speak one language each. Supertonic's ten speak all of them.
+static KOKORO: LazyLock<Vec<[String; 2]>> = LazyLock::new(|| {
+    let all: Vec<Value> =
+        serde_json::from_str(include_str!("../../assets/catalog/kokoro-voices.json"))
+            .expect("valid voices");
+    all.iter()
+        .map(|voice| {
+            [
+                text(voice, "id").to_owned(),
+                text(voice, "language").to_owned(),
+            ]
+        })
+        .collect()
+});
+fn voice_name(id: &str) -> String {
+    let Some(number) = id
+        .strip_prefix("sid:")
+        .and_then(|n| n.parse::<usize>().ok())
+    else {
+        return id.to_owned();
+    };
+    let (kind, letter) = if number < 5 {
+        ("voice.female", 'f')
+    } else {
+        ("voice.male", 'm')
+    };
+    let count = number % 5 + 1;
+    format!(
+        "{} · {}",
+        with(kind, &[("number", &count.to_string())]),
+        t(&format!("voice.{letter}{count}"))
+    )
+}
+fn voices_for(model: &str, tongue: &str) -> Vec<Choice> {
+    if model == "supertonic3" {
+        return (0..10)
+            .map(|n| format!("sid:{n}"))
+            .map(|id| choice(id.as_str(), voice_name(&id)))
+            .collect();
+    }
+    let speaks = KOKORO
+        .iter()
+        .filter(|voice| tongue.is_empty() || voice[1] == tongue);
+    speaks
+        .map(|[id, tongue]| choice(id.as_str(), format!("{id} · {}", language(tongue))))
+        .collect()
+}
+fn test_voice(s: &mut App, only: Option<&str>) {
+    let tongue = only
+        .or(s.draft["language"].as_str())
+        .filter(|code| *code != "auto");
+    let voice = s.draft["voice"]
+        .as_str()
+        .and_then(|id| KOKORO.iter().find(|voice| voice[0] == id))
+        .map(|voice| voice[1].clone());
+    let tongue = tongue
+        .map(str::to_owned)
+        .or(voice)
+        .unwrap_or_else(|| if words::arabic() { "ar" } else { "en" }.into());
+    // A voice says this in its own language, whatever language this window is in.
+    let sample = match tongue.as_str() {
+        "ar" => "هكذا يبدو هذا الصوت.",
+        "es" => "Así suena esta voz.",
+        "fr" => "Voici comment cette voix sonne.",
+        "it" => "Ecco come suona questa voce.",
+        "pt" => "É assim que esta voz soa.",
+        "hi" => "यह आवाज़ ऐसी सुनाई देती है।",
+        "zh" => "这就是这个声音的效果。",
+        _ => "This is how this voice sounds.",
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64;
+    let body = json!({"binding":local_binding(s, "tts", only),"language":tongue,"text":sample,"session_id":now});
+    s.act("voice-test", "preview-voice", body, |_, _, _| {});
+}
+
+fn online_fields(s: &App, feature: &'static str) -> Vec<El> {
+    let connection = &s.draft["connection"];
+    let saved = s.draft["key_saved"] == true;
+    let mut body = vec![
+        named(
+            "win.address",
+            true,
+            field(
+                s,
+                "assign:url",
+                &t("win.address"),
+                text(connection, "base_url"),
+                true,
+                |s, value, _| s.draft["connection"]["base_url"] = json!(value.trim()),
+            ),
+        ),
+        named(
+            "win.api_key",
+            true,
+            secret(s, "assign:key", &t("win.api_key"), saved),
+        ),
+        named(
+            "win.model",
+            true,
+            online_model(
+                s,
+                feature,
+                "assign:remote",
+                text(connection, "model"),
+                |s, value, _| s.draft["connection"]["model"] = json!(value.trim()),
+            ),
+        ),
+    ];
+    if feature == "tts" {
+        body.push(named(
+            "win.voice",
+            true,
+            remote_list(
+                s,
+                feature,
+                "voices",
+                "assign:remote-voice",
+                "win.voice",
+                text(connection, "voice"),
+                |s, value, _| s.draft["connection"]["voice"] = json!(value.trim()),
+            ),
+        ));
+    }
+    let hint: Value = serde_json::from_str(include_str!("../../assets/provider-prompts.json"))
+        .expect("valid prompts");
+    body.push(note(t("win.instructions")));
+    let prompt = connection["prompt"]
+        .as_str()
+        .filter(|text| !text.is_empty())
+        .unwrap_or(if feature == "stt" {
+            ""
+        } else {
+            text(&hint, feature)
+        })
+        .to_owned();
+    body.push(
+        area(
+            s,
+            "assign:prompt",
+            &t("win.instructions"),
+            &prompt,
+            false,
+            |s, value, _| s.draft["connection"]["prompt"] = json!(value),
+        )
+        .h(64.0),
+    );
+    if feature == "ocr" {
+        let kinds = options(&[
+            ("chat_completions", "win.api_chat"),
+            ("responses", "win.api_responses"),
+        ]);
+        let now = json!(connection["api"].as_str().unwrap_or("chat_completions"));
+        body.push(named(
+            "win.api_kind",
+            true,
+            combo(
+                s,
+                "assign:api",
+                &t("win.api_kind"),
+                &now,
+                kinds,
+                true,
+                |s, value, _| s.draft["connection"]["api"] = value,
+            ),
+        ));
+        body.push(faint(t("win.online_images")));
+    }
+    body.push(check(
+        "assign:fallback",
+        &t(if phone() {
+            "win.fallback_phone"
+        } else {
+            "win.fallback"
+        }),
+        s.draft["fallback"] == true,
+        true,
+        |s, value, _| s.draft["fallback"] = json!(value),
+    ));
+    body
+}
+/// A model name to type, or to pick once the service has sent its list.
+pub fn online_model(
+    s: &App,
+    feature: &'static str,
+    id: &'static str,
+    value: &str,
+    f: impl Fn(&mut App, String, &mut Tx) + 'static,
+) -> El {
+    row().grow(1.0).min_w(0.0).gap(6.0).child(remote_list(s, feature, "models", id, "win.model", value, f)).child(button(s, "fetch", &t("win.fetch"), "", !s.is("fetch"), move |s, _| {
+        let connection = &s.draft["connection"];
+        let mut body = if feature == "cleanup" {
+            json!({"base_url":s.str("cleanup.base_url"),"api_key":s.typed_secret("cleanup-key")})
+        } else {
+            json!({"base_url":connection["base_url"],"api_key":s.typed_secret("assign:key"),"model":connection["model"]})
+        };
+        if let (Some(Dialog::Assign { language, .. }), true) = (&s.dialog, matches!(feature, "stt" | "tts")) {
+            body["key_slot"] = json!(slot(feature, language.as_deref()));
+        }
+        body["feature"] = json!(feature);
+        s.act("fetch", "provider-discovery", body, move |s, answer, _| {
+            s.say(with("win.fetched", &[("count", &list(&answer["models"]).count().to_string())]));
+            s.fetched.insert(feature.into(), answer);
+        });
+    }))
+}
+fn remote_list(
+    s: &App,
+    feature: &str,
+    kind: &str,
+    id: &'static str,
+    name: &str,
+    value: &str,
+    f: impl Fn(&mut App, String, &mut Tx) + 'static,
+) -> El {
+    let mut choices: Vec<_> = s
+        .fetched
+        .get(feature)
+        .into_iter()
+        .flat_map(|all| list(&all[kind]))
+        .map(|one| {
+            choice(
+                text(one, "id"),
+                one["label"].as_str().unwrap_or(text(one, "id")),
+            )
+        })
+        .collect();
+    if choices.is_empty() {
+        return field(s, id, &t(name), value, true, f);
+    }
+    if !value.is_empty() && !choices.iter().any(|one| one.value == value) {
+        choices.insert(0, choice(value, value));
+    }
+    combo(
+        s,
+        id,
+        &t(name),
+        &json!(value),
+        choices,
+        true,
+        move |s, value, tx| f(s, value.as_str().unwrap_or_default().to_owned(), tx),
+    )
+}
+
+/// The draft as a choice of model on this device, on top of what was saved before.
+fn local_binding(s: &App, feature: &str, only: Option<&str>) -> Value {
+    let mut one = binding(s, feature, only);
+    let draft = &s.draft;
+    let device = device_now(s, feature);
+    let engine = draft["model"]
+        .as_str()
+        .and_then(|id| model(s, id))
+        .map(|model| text(model, "engine"))
+        .unwrap_or_default();
+    let place = devices(s, feature, engine)
+        .into_iter()
+        .find(|one| one.id == device);
+    one["model"] = draft["model"].clone();
+    one["runtime"] = place
+        .as_ref()
+        .map_or(Value::Null, |place| json!(place.runtime));
+    one["device"] = json!(if place.is_none() || device == "cpu" {
+        "cpu"
+    } else {
+        "gpu"
+    });
+    if feature != "stt" {
+        let fields = one.as_object_mut().expect("binding");
+        fields.shift_remove("remote");
+        fields.shift_remove("webgpu_adapter");
+        fields.insert("voice".into(), draft["voice"].clone());
+        fields.insert("steps".into(), draft["steps"].clone());
+        fields.insert("lowercase".into(), draft["lowercase"].clone());
+        if only.is_none() && draft["language"].is_string() {
+            fields.insert("language".into(), draft["language"].clone());
+        }
+        if let Some(index) = place.and_then(|place| place.webgpu) {
+            fields.insert("webgpu_adapter".into(), json!(index));
+        }
+    }
+    one
+}
+fn keep(s: &mut App, feature: &'static str, only: Option<&str>) {
+    let online = s.draft["online"] == true;
+    let key = s.take_secret("assign:key");
+    if !key.trim().is_empty() {
+        let body = if feature == "ocr" {
+            json!({"ocr":key})
+        } else {
+            json!({"slot":slot(feature, only),"value":key})
+        };
+        s.act(
+            "key",
+            if feature == "ocr" {
+                "reader-secrets"
+            } else {
+                "connection-secret"
+            },
+            body,
+            |s, _, _| {
+                s.run("reader", Value::Null, |s, answer, _| {
+                    if let Ok(value) = answer {
+                        s.reader = value;
+                    }
+                });
+            },
+        );
+    }
+    let draft = &s.draft;
+    let connection = &draft["connection"];
+    let part = |key: &str| text(connection, key).to_owned();
+    if online && feature == "ocr" {
+        let provider = json!({"kind":"open_ai_compatible","base_url":part("base_url"),"model":part("model"),"api":connection["api"].as_str().unwrap_or("chat_completions"),"prompt":part("prompt")});
+        let changes = vec![
+            ("reading.ocr.provider".to_owned(), provider),
+            (
+                "reading.ocr.fallback_to_local".to_owned(),
+                draft["fallback"].clone(),
+            ),
+        ];
+        return s.set_all(changes);
+    }
+    // What is left empty is left out, so the settings file stays short.
+    let mut primary = Map::new();
+    for name in ["prompt", "base_url", "model", "voice"] {
+        if !part(name).is_empty() && (name != "voice" || feature == "tts") {
+            primary.insert(name.into(), json!(part(name)));
+        }
+    }
+    primary.insert("key_slot".into(), json!(slot(feature, only)));
+    let remote = json!({"enabled":online,"primary":primary,"fallback_to_local":draft["fallback"]});
+    let known = !part("base_url").is_empty();
+    let mut changes: Vec<(String, Value)> = Vec::new();
+    if feature != "stt" {
+        let base = section_of(feature);
+        let mut one = if online {
+            binding(s, feature, only)
+        } else {
+            local_binding(s, feature, only)
+        };
+        if feature == "tts" && known {
+            one["remote"] = remote;
+        }
+        if feature == "ocr" {
+            changes.push((
+                "reading.ocr.provider".into(),
+                json!({"kind":"local_paddle"}),
+            ));
+            let before = s.get("reading.ocr.provider");
+            if before["kind"] == "open_ai_compatible" {
+                changes.push(("reading.ocr.saved_remote".into(), before.clone()));
+            }
+        }
+        changes.push((
+            only.map_or_else(
+                || format!("{base}.single"),
+                |language| format!("{base}.languages.{language}"),
+            ),
+            one,
+        ));
+        return s.set_all(changes);
+    }
+    if known {
+        match only {
+            Some(language) => {
+                let mut all = s
+                    .get("speech.remote_languages")
+                    .as_object()
+                    .cloned()
+                    .unwrap_or_default();
+                all.insert(language.into(), remote);
+                changes.push(("speech.remote_languages".into(), Value::Object(all)));
+            }
+            None => {
+                primary.shift_remove("voice");
+                primary.insert("fallback_to_local".into(), draft["fallback"].clone());
+                changes.push((
+                    "speech.remote_openai_compatible".into(),
+                    Value::Object(primary),
+                ));
+            }
+        }
+    }
+    if only.is_none() {
+        changes.push((
+            "speech.provider".into(),
+            json!(if online {
+                "remote_openai_compatible"
+            } else {
+                "local"
+            }),
+        ));
+    }
+    if !online {
+        let one = local_binding(s, feature, only);
+        let device = device_now(s, feature);
+        if !matches!(&*device, "" | "cpu" | "cuda") {
+            changes.push(("speech.vulkan_adapter".into(), json!(device)));
+        }
+        match only {
+            Some(language) => {
+                for (map, key) in [
+                    ("language_models", "model"),
+                    ("language_runtimes", "runtime"),
+                    ("language_devices", "device"),
+                ] {
+                    let mut all = s
+                        .get(&format!("speech.{map}"))
+                        .as_object()
+                        .cloned()
+                        .unwrap_or_default();
+                    all.insert(language.into(), one[key].clone());
+                    changes.push((format!("speech.{map}"), Value::Object(all)));
+                }
+            }
+            None => {
+                let folder = runtimes(s, "stt")
+                    .find(|runtime| runtime["id"] == one["runtime"])
+                    .and_then(|runtime| runtime["directory"].as_str())
+                    .unwrap_or_default();
+                changes.push(("speech.single_model_filename".into(), one["model"].clone()));
+                changes.push(("speech.runtime_dir".into(), json!(folder)));
+                changes.push(("speech.inference_device".into(), one["device"].clone()));
+                changes.push((
+                    "speech.transcription_language".into(),
+                    json!(draft["language"].as_str().unwrap_or("auto")),
+                ));
+            }
+        }
+    }
+    s.set_all(changes);
+}
+
+/// The languages that the phone's keyboard switches between. Without a choice, they are those of the phone.
+pub fn keyboard_languages(s: &App) -> El {
+    const ID: &str = "android.languages";
+    let all: Vec<String> = rows_of_keyboard(s);
+    let picked = all.iter().any(|code| code == s.selected(ID)) && all.len() > 1;
+    let lines: Vec<_> = all
+        .iter()
+        .map(|code| entry(code, vec![language(code)]))
+        .collect();
+    let height = 26.0 + tall(22.0) * lines.len().clamp(1, 5) as f32;
+    let kept = all.clone();
+    col()
+        .w_full()
+        .gap(6.0)
+        .child(note(t("win.keyboard_languages_help")))
+        .child(
+            table(
+                s,
+                ID,
+                vec![column(t("win.language"), 0.0)],
+                lines,
+                &t("win.no_keyboards"),
+                |_, _| {},
+            )
+            .grow(0.0)
+            .flex_basis(height),
+        )
+        .child(bar([
+            button(
+                s,
+                "keyboard-add",
+                &t("win.add_language"),
+                "",
+                true,
+                |s, tx| {
+                    s.draft = Value::Null;
+                    s.show(
+                        Dialog::AddLanguage {
+                            feature: "keyboard",
+                        },
+                        tx,
+                    )
+                },
+            ),
+            button(
+                s,
+                "keyboard-remove",
+                &t("win.remove"),
+                "",
+                picked,
+                move |s, _| {
+                    let left: Vec<_> = kept.iter().filter(|code| *code != s.selected(ID)).collect();
+                    s.set(ID, json!(left));
+                },
+            ),
+        ]))
+}
+fn rows_of_keyboard(s: &App) -> Vec<String> {
+    let chosen: Vec<String> = list(s.get("android.languages"))
+        .filter_map(|code| Some(code.as_str()?.to_owned()))
+        .collect();
+    if chosen.is_empty() {
+        list(&s.state["keyboard_languages"]["languages"])
+            .filter_map(|one| Some(one["id"].as_str()?.to_owned()))
+            .collect()
+    } else {
+        chosen
+    }
+}
+
+pub fn add_language(s: &App, feature: &'static str) -> El {
+    let keyboard = feature == "keyboard";
+    let spoken = rows_of_keyboard(s);
+    let base = format!("{}.languages", section_of(feature));
+    let have = at(&s.config, &base);
+    let mut choices: Vec<Choice> = Vec::new();
+    for one in models(s, if keyboard { "stt" } else { feature }).flat_map(tongues) {
+        let code = one.value.as_str().unwrap_or_default();
+        let new = if keyboard {
+            !spoken.iter().any(|have| have == code)
+        } else {
+            have[code].is_null()
+        };
+        if new && !choices.iter().any(|other| other.value == one.value) {
+            choices.push(one);
+        }
+    }
+    choices.sort_by(|a, b| a.name.cmp(&b.name));
+    let ready = s.draft.is_string();
+    dialog(
+        s,
+        &t("win.add_language"),
+        360.0,
+        [
+            note(t(if keyboard {
+                "win.keyboard_languages_help"
+            } else {
+                "win.add_language_help"
+            })),
+            named(
+                "win.language",
+                true,
+                combo(
+                    s,
+                    "add:language",
+                    &t("win.language"),
+                    &s.draft,
+                    choices,
+                    true,
+                    |s, value, _| s.draft = value,
+                ),
+            ),
+        ],
+        [
+            button(s, "dialog:ok", &t("win.ok"), "", ready, move |s, tx| {
+                let code = s.draft.as_str().unwrap_or_default().to_owned();
+                if keyboard {
+                    let mut all = rows_of_keyboard(s);
+                    all.push(code);
+                    s.set("android.languages", json!(all));
+                    s.close_dialog(tx);
+                    return;
+                }
+                let mut one = binding(s, feature, None);
+                for part in ["model", "voice", "steps", "language", "remote"] {
+                    one.as_object_mut().expect("binding").shift_remove(part);
+                }
+                one["lowercase"] = json!(false);
+                s.set(&format!("{}.languages.{code}", section_of(feature)), one);
+                assign(s, feature, Some(code));
+                tx.focus_when_shown("dialog", false);
+            }),
+            button(s, "dialog:cancel", &t("win.cancel"), "", true, |s, tx| {
+                s.close_dialog(tx)
+            }),
+        ],
+    )
+}
+
+pub fn engines(s: &App, feature: &'static str) -> El {
+    let lines: Vec<_> = runtimes(s, feature)
+        .filter(|one| {
+            one["installed"] == true
+                || one["action_asset"]
+                    .as_str()
+                    .and_then(|id| asset(s, id))
+                    .is_some_and(|asset| asset["available"] == true)
+        })
+        .map(|one| {
+            let action = text(one, "action_asset");
+            let bytes = asset(s, action)
+                .and_then(|asset| asset["bytes"].as_f64())
+                .unwrap_or_default();
+            let status = match job(s, action) {
+                Some((share, _)) => format!("{:.0}%", share * 100.0),
+                None if one["selected"] == true => t("win.in_use"),
+                None if one["installed"] == true => t("win.installed"),
+                None if one["recommended"] == true => t("win.recommended"),
+                None => String::new(),
+            };
+            let cells = vec![
+                engine_name(text(one, "engine")).to_owned(),
+                runs_on(s, text(one, "backend")),
+                if one["bundled"] == true {
+                    "—".into()
+                } else {
+                    size(bytes / 1e6)
+                },
+                status,
+            ];
+            Row {
+                art: if one["recommended"] == true {
+                    "star16"
+                } else {
+                    ""
+                },
+                ..entry(text(one, "id"), cells)
+            }
+        })
+        .collect();
+    let mut columns = vec![
+        column(t("win.engine"), if narrow() { 100.0 } else { 130.0 }),
+        column(t("win.runs_on"), 0.0),
+        column(t("win.size"), 74.0),
+        column(t("win.status"), 104.0),
+    ];
+    columns[2].end = true;
+    let chosen = runtimes(s, feature).find(|one| one["id"] == s.selected("engines"));
+    let action = chosen
+        .map(|one| text(one, "action_asset").to_owned())
+        .unwrap_or_default();
+    let runtime = chosen
+        .map(|one| text(one, "id").to_owned())
+        .unwrap_or_default();
+    let here = chosen.is_some_and(|one| one["installed"] == true);
+    let busy = job(s, &action).is_some();
+    let act = |name: &'static str, id: String| {
+        move |s: &mut App, _: &mut Tx| {
+            s.act(
+                "engine",
+                "asset-action",
+                json!({"action":name,"id":id}),
+                |s, _, _| {
+                    s.load();
+                    s.refresh_models();
+                    s.check_assets();
+                },
+            )
+        }
+    };
+    let list = table(s, "engines", columns, lines, "", |_, _| {})
+        .grow(0.0)
+        .flex_basis(220.0);
+    dialog(
+        s,
+        &t("win.engines"),
+        600.0,
+        [
+            note(t("win.engines_help")),
+            if crate::platform::shown("win.engines_nvidia") {
+                note(t("win.engines_nvidia"))
+            } else {
+                crate::pages::nothing()
+            },
+            list,
+            bar([
+                if busy {
+                    button(
+                        s,
+                        "engine-cancel",
+                        &t("win.cancel_download"),
+                        "",
+                        true,
+                        act("cancel", action.clone()),
+                    )
+                } else {
+                    button(
+                        s,
+                        "engine-get",
+                        &t("win.download"),
+                        "down16",
+                        chosen.is_some() && !here,
+                        act("install", action.clone()),
+                    )
+                },
+                button(
+                    s,
+                    "engine-use",
+                    &t("win.use_engine"),
+                    "",
+                    here,
+                    act("choose", runtime),
+                ),
+                button(
+                    s,
+                    "engine-remove",
+                    &t("win.remove"),
+                    "",
+                    here && !action.is_empty(),
+                    act("remove", action),
+                ),
+            ]),
+        ],
+        [button(
+            s,
+            "dialog:ok",
+            &t("win.close"),
+            "",
+            true,
+            |s, tx| s.close_dialog(tx),
+        )],
+    )
+}
+
+// The first start
+
+const FEATURES: [(&str, &str, &str); 3] = [
+    ("stt", "win.dictation", "win.welcome_dictation"),
+    ("tts", "win.read_aloud", "win.welcome_reading"),
+    ("ocr", "win.image_text", "win.welcome_images"),
+];
+/// The small recommended model of a feature.
+fn starter<'a>(s: &'a App, feature: &'a str) -> Option<&'a Value> {
+    models(s, feature).find(|model| model["recommendation"] == "small")
+}
+pub fn welcome(s: &App) -> El {
+    let wanted = |feature: &str| s.draft[feature] != false;
+    let mut total = 0.0;
+    let mut engines = std::collections::BTreeMap::new();
+    let mut parts = vec![row()
+        .w_full()
+        .gap(14.0)
+        .items_center()
+        .child(icon("small", 32.0))
+        .child(note(t("win.welcome")).grow(1.0).w(0.0))];
+    let mut boxes = Vec::new();
+    for (feature, name, help) in FEATURES {
+        let Some(model) = starter(s, feature) else {
+            continue;
+        };
+        let engine =
+            engine_for(s, feature, model).and_then(|one| asset(s, text(one, "action_asset")));
+        let own = if model["installed"] == true {
+            0.0
+        } else {
+            model["size_mb"].as_f64().unwrap_or_default()
+        };
+        if wanted(feature) {
+            total += own;
+            if let Some(engine) = engine {
+                engines.insert(
+                    text(engine, "id"),
+                    engine["bytes"].as_f64().unwrap_or_default() / 1e6,
+                );
+            }
+        }
+        boxes.push(
+            col()
+                .w_full()
+                .gap(2.0)
+                .child(check(
+                    &format!("welcome:{feature}"),
+                    &t(name),
+                    wanted(feature),
+                    true,
+                    move |s, value, _| {
+                        if !s.draft.is_object() {
+                            s.draft = json!({});
+                        }
+                        s.draft[feature] = json!(value);
+                    },
+                ))
+                .child(row().w_full().pl(22.0).child(faint(format!(
+                    "{} {} · {}",
+                    t(help),
+                    full_name(model),
+                    size(own)
+                )))),
+        );
+    }
+    total += engines.values().sum::<f64>();
+    let waiting = boxes.is_empty();
+    parts.push(if waiting {
+        note(t("win.getting_models"))
+    } else {
+        group(&t("win.what_you_want"), "", boxes)
+    });
+    let themes = options(&[
+        ("auto", "win.same_as_system"),
+        ("light", "win.light"),
+        ("dark", "win.dark"),
+    ]);
+    let languages = vec![
+        choice("auto", t("win.same_as_system")),
+        choice("en", "English"),
+        choice("ar", "العربية"),
+    ];
+    parts.push(named(
+        "win.language",
+        true,
+        combo(
+            s,
+            "welcome:language",
+            &t("win.language"),
+            s.get("general.ui_language"),
+            languages,
+            true,
+            |s, value, _| s.set("general.ui_language", value),
+        ),
+    ));
+    parts.push(named(
+        "win.theme",
+        true,
+        combo(
+            s,
+            "welcome:theme",
+            &t("win.theme"),
+            s.get("general.ui_theme"),
+            themes,
+            true,
+            |s, value, _| s.set("general.ui_theme", value),
+        ),
+    ));
+    let name = if total > 0.0 {
+        with("win.welcome_go", &[("size", &size(total))])
+    } else {
+        t("win.welcome_done")
+    };
+    dialog(
+        s,
+        &t("win.welcome_title"),
+        500.0,
+        parts,
+        [
+            button(
+                s,
+                "dialog:ok",
+                &name,
+                if total > 0.0 { "down16" } else { "" },
+                !waiting,
+                |s, tx| {
+                    for (feature, ..) in FEATURES {
+                        if let Some(model) = starter(s, feature)
+                            .filter(|model| model["installed"] != true && s.draft[feature] != false)
+                            .cloned()
+                        {
+                            download(s, feature, &model);
+                        }
+                    }
+                    start(s, tx);
+                },
+            ),
+            button(s, "dialog:cancel", &t("win.skip"), "", true, start),
+        ],
+    )
+}
+/// Leaves the welcome for the first page someone needs.
+fn start(s: &mut App, tx: &mut Tx) {
+    s.close_dialog(tx);
+    s.run("first-run", Value::Null, |s, _, _| s.load());
+    // Android has to allow the keyboard and the microphone first.
+    s.go(0, phone().then_some(2));
+}
+
+/// Snapshots only: the lists as they look with something installed, whatever this computer has.
+pub fn sample(s: &mut App) {
+    if !rune::is_headless() {
+        return;
+    }
+    s.sampled = true;
+    let mark = |list: &mut Value, ids: &[&str]| {
+        for one in list.as_array_mut().into_iter().flatten() {
+            one["installed"] = json!(ids.contains(&text(one, "id")));
+        }
+    };
+    let speech = "cohere-transcribe-2-nano-q4_k.gguf";
+    mark(
+        &mut s.modules["models"],
+        &[speech, "supertonic3", "paddle-pp-ocrv6-tiny-rec"],
+    );
+    mark(
+        &mut s.modules["runtimes"],
+        &["crispasr-vulkan", "sherpa-cpu", "paddle-cpu"],
+    );
+    s.state["keyboard_languages"]["languages"] = json!([{"id":"en"},{"id":"ar"}]);
+    s.config["speech"]["language_models"] = json!({"en":speech,"ar":speech});
+    s.config["speech"]["language_runtimes"] =
+        json!({"en":"crispasr-vulkan","ar":"crispasr-vulkan"});
+    s.config["speech"]["language_devices"] = json!({"en":"gpu","ar":"cpu"});
+    s.config["reading"]["speech"]["selection"]["single"]["model"] = json!("supertonic3");
+    s.downloads.insert(
+        "ggml-tiny-q5_1.bin".into(),
+        crate::state::Download {
+            done: 21,
+            total: 32,
+            phase: "downloading".into(),
+        },
+    );
+    s.select("models:stt", "Cohere Transcribe 2.0 Nano");
+    s.speed
+        .insert(speech.into(), with("win.speed", &[("times", "48")]));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn file_names_become_names() {
+        let name = |label: &str| full_name(&json!({"feature":"stt","label":label}));
+        assert_eq!(name("tdt-0.6b-v3 · q8_0"), "Parakeet TDT 0.6B v3 (q8_0)");
+        assert_eq!(name("tdt_ctc-110m · f16"), "Parakeet TDT CTC 110M (f16)");
+        assert_eq!(
+            name("realtime_eou_120m-v1 · q4_k"),
+            "Parakeet Realtime EOU 120M v1 (q4_k)"
+        );
+        assert_eq!(name("Whisper Tiny · q5_1"), "Whisper Tiny (q5_1)");
+    }
+    #[test]
+    fn a_voice_is_offered_only_for_its_language() {
+        assert!(voices_for("kokoro", "es")
+            .iter()
+            .all(|voice| voice.name.contains("Spanish")));
+        assert_eq!(voices_for("supertonic3", "ar").len(), 10);
+        assert_eq!(voice_name("sid:7"), "Man 3 · Confident, polished");
+    }
+}

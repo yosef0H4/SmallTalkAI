@@ -110,7 +110,7 @@ class AudioService : Service() {
         fun activity(id: Int, intent: Intent) = PendingIntent.getActivity(this, id, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         return builder().setContentTitle(strings.t("android.reader.audioReady")).setContentText(name).setAutoCancel(true)
             .setContentIntent(activity(2, open))
-            .addAction(Notification.Action.Builder(Icon.createWithResource(this, android.R.drawable.ic_menu_share), strings.t("reader.share_audio"),
+            .addAction(Notification.Action.Builder(Icon.createWithResource(this, R.drawable.key_share), strings.t("reader.share_audio"),
                 activity(3, share(file))).build())
             .build()
     }

@@ -9,6 +9,9 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <!-- Subtitles listen to what plays, or to the microphone. Android asks each time before they hear other apps. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- The floating reader, and the screenshots it opens. Both are asked for on first use. -->
@@ -25,12 +28,20 @@
         android:usesCleartextTraffic="true"
         android:theme="@style/Retro">
 
+        <!-- Settings is a Rust program; Rune gives it this window. -->
+        <uses-library android:name="androidx.window.extensions" android:required="false" />
+        <provider
+            android:name="dev.rune.RuneClipboardProvider"
+            android:authorities="ai.smalltalk.android.rune.clipboard"
+            android:exported="false"
+            android:grantUriPermissions="true" />
         <activity
             android:name=".SetupActivity"
             android:exported="true"
             android:launchMode="singleTask"
-            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden"
-            android:windowSoftInputMode="adjustResize">
+            android:hardwareAccelerated="false"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|uiMode|keyboard|keyboardHidden|navigation|density|fontScale|locale|layoutDirection"
+            android:windowSoftInputMode="adjustNothing">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -115,6 +126,29 @@
             </intent-filter>
         </service>
 
+        <activity
+            android:name=".SubtitlesActivity"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:excludeFromRecents="true"
+            android:taskAffinity=""
+            android:exported="false" />
+        <!-- A process of its own: turning subtitles off gives back all of their memory at once. -->
+        <service
+            android:name=".SubtitlesService"
+            android:exported="false"
+            android:foregroundServiceType="mediaProjection|microphone"
+            android:process=":subtitles" />
+        <service
+            android:name=".SubtitlesTile"
+            android:label="@string/subtitles"
+            android:icon="@drawable/key_subtitles"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+
         <service
             android:name=".ReaderService"
             android:exported="false"
@@ -132,6 +166,7 @@
 
         <activity
             android:name=".RecognizeActivity"
+            android:theme="@style/Popup"
             android:label="@string/voice_dictation"
             android:exported="true">
             <intent-filter>

@@ -11,12 +11,15 @@ Vulkan and Sherpa-ONNX CPU shared-library releases.
 
 ## Optional packaged runtime components
 
-- AutoHotkey v2 runtime, used for the compiled desktop shell executable, when included in a packaged build.
+- AutoHotkey v2 runtime (GPL-2.0), an unmodified separate program that runs the tray and shortcut scripts, when included in a packaged build.
+- eSpeak NG (GPL-3.0-or-later), built into the Sherpa-ONNX library that the separate read-aloud program loads.
+- [Rune](https://github.com/anomalyco/rune) (MIT), the window toolkit of Settings.
+- [Symphonia](https://github.com/pdeljanov/Symphonia) (MPL-2.0), which opens audio files.
 - Parakeet runtime files under `runtime/external/parakeet-runtime/`, when included in a packaged build.
 - Parakeet/GGUF speech model files under `runtime/external/parakeet-runtime/.../models/`, when included in a packaged build.
 - Rust crate dependencies compiled into the SmallTalkAI binaries, as recorded in `Cargo.lock`.
 
-SmallTalkAI includes [CrispASR v0.8.57](https://github.com/CrispStrobe/CrispASR/releases/tag/v0.8.57)
+SmallTalkAI includes [CrispASR v0.8.61](https://github.com/CrispStrobe/CrispASR/releases/tag/v0.8.61)
 CPU and Vulkan runtimes, and can download its CUDA runtime, under the MIT license. The Linux
 runtimes carry OpenBLAS and reference BLAS (BSD 3-Clause) and the GCC runtime libraries libgomp and
 libgfortran (GPL-3.0 with the GCC Runtime Library Exception) and libquadmath (LGPL-2.1-or-later).
@@ -27,6 +30,9 @@ from the CrispASR maintainer, derived from the Cohere Labs models.
 - [Transcribe 2.0 GGUF](https://huggingface.co/cstr/cohere-transcribe-2.0-GGUF)
 - [Transcribe 03-2026 GGUF](https://huggingface.co/cstr/cohere-transcribe-03-2026-GGUF)
 - [Transcribe Arabic GGUF](https://huggingface.co/cstr/cohere-transcribe-arabic-07-2026-GGUF)
+
+The optional subtitles model X-ASR is an Apache 2.0 GGUF conversion by the CrispASR maintainer:
+[x-asr-zh-en-GGUF](https://huggingface.co/cstr/x-asr-zh-en-GGUF).
 
 Other optional CrispASR model downloads retain their upstream model licenses.
 The pinned GGUF model cards are linked from the download URLs in
@@ -95,10 +101,3 @@ The Rust EIS client uses [reis](https://github.com/ids1024/reis) 0.7.1,
 licensed under the MIT license. It carries compositor-authorized RemoteDesktop
 input over the EI protocol; no libei binaries are bundled.
 
-## Windows tray menu artwork
-
-The color menu icons in `ahk/icons/` are resized PNG images from
-[Google Noto Emoji](https://github.com/googlefonts/noto-emoji/tree/99701e07d3d1fe1bdbcdb14964547f0fd592966f),
-converted to ICO format. The upstream copyright notice and Apache License 2.0
-are included in `ahk/icons/LICENSE-NOTO-EMOJI.txt`.
-`scripts/build-windows-icons.cjs` records the source revision and image names.

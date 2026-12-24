@@ -30,7 +30,7 @@ source_date_epoch="${SOURCE_DATE_EPOCH:-$(git -C "$root" log -1 --format=%ct 2>/
 # downloads, or other files from the working directory.
 git -C "$root" ls-files --cached --deduplicate -z -- . \
   ':!target' ':!external' ':!.codex' ':!.agents' ':!.claude' ':!.vscode' ':!.idea' \
-  ':!lcov.info' ':!.env' ':!artifacts' ':!web/settings/node_modules' \
+  ':!lcov.info' ':!.env' ':!artifacts' \
   ':!desktop/settings/gen' ':!resources/bin' | tar -C "$root" \
   --mtime="@$source_date_epoch" --no-recursion \
   --owner=0 --group=0 --numeric-owner \

@@ -278,7 +278,6 @@ pub fn runtime_ready(path: Option<&std::path::Path>) -> bool {
     }
     path.is_some_and(|path| {
         crate::infer::crispasr::library_path(path).is_file()
-            || crate::infer::sherpa::library_path(path).is_file()
             || crate::config::parakeet_native_library_candidates(path)
                 .iter()
                 .any(|p| p.is_file())
@@ -302,8 +301,6 @@ pub fn stt_runtime_for_model(config: &AppConfig, language: &str, model: &Path) -
             || {
                 if crate::infer::crispasr::library_path(path).is_file() {
                     "crispasr"
-                } else if crate::infer::sherpa::library_path(path).is_file() {
-                    "sherpa"
                 } else {
                     "parakeet"
                 }

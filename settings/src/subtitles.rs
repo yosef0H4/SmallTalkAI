@@ -1,7 +1,7 @@
 //! The Subtitles page: turning them on, what they listen to, and how they look.
 use crate::kit::*;
 use crate::models;
-use crate::pages::{dial, flow, pick, section, toggle};
+use crate::pages::{dial, flow, pick, section};
 use crate::platform::{phone, shown};
 use crate::state::App;
 use crate::still::{col, el, row};
@@ -74,6 +74,7 @@ pub fn page(s: &App) -> El {
                 (ready || on) && !s.is("subtitles"),
                 move |s, _| change(s, "subtitles", json!({"on":!on})),
             )]),
+            section(s, "win.subs_lock", "", lock(s)),
             section(s, "win.subs_listen", "speaker", listen(s, &source)),
             section(s, "win.subs_model", "chip", model(s, &file)),
         ],
@@ -129,6 +130,31 @@ fn listen(s: &App, source: &str) -> Vec<El> {
         ]));
     }
     parts
+}
+/// The subtitles have a lock of their own, but once locked, nothing on the screen unlocks them.
+fn lock(s: &App) -> Vec<El> {
+    let locked = s.flag("subtitles.locked");
+    vec![
+        note(t(if locked {
+            "win.subs_locked"
+        } else if phone() {
+            "win.subs_free_phone"
+        } else {
+            "win.subs_free"
+        })),
+        bar([button(
+            s,
+            "subs-lock",
+            &t(if locked {
+                "win.subs_unlock"
+            } else {
+                "win.subs_lock_now"
+            }),
+            "",
+            true,
+            move |s, _| s.set("subtitles.locked", json!(!locked)),
+        )]),
+    ]
 }
 /// Which model writes them. Choosing one is on the Models page, like for everything else.
 fn model(s: &App, file: &str) -> Vec<El> {
@@ -190,12 +216,6 @@ pub fn look(s: &App) -> El {
                 "win.subs_place",
                 "",
                 [
-                    toggle(s, "subtitles.locked", "win.subs_lock", true),
-                    faint(t(if phone() {
-                        "win.subs_lock_phone"
-                    } else {
-                        "win.subs_lock_help"
-                    })),
                     dial(
                         s,
                         "subtitles.x",

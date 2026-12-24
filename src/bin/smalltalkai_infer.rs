@@ -2,10 +2,9 @@ use anyhow::{Context, Result};
 use clap::Parser;
 use smalltalkai::config::{InferenceDevice, LogLevel};
 use smalltalkai::infer::chunks::{transcribe_pcm_chunks, warm_up, SAMPLE_RATE};
-use smalltalkai::infer::crispasr::{read_wav, CrispAsr};
+use smalltalkai::infer::crispasr::CrispAsr;
 use smalltalkai::infer::parakeet_native::ParakeetNative;
 use smalltalkai::infer::protocol::{read_frame, write_frame, Frame, MessageType};
-use smalltalkai::infer::sherpa::Sherpa;
 use std::io::{stdin, stdout, BufReader};
 use std::path::PathBuf;
 
@@ -132,7 +131,6 @@ fn main() -> Result<()> {
                         Some(Engine::Parakeet(engine)) => {
                             engine.stream_pcm16_16k(&samples, ends, &args.language)?
                         }
-                        Some(Engine::Sherpa(engine)) => engine.stream_pcm16_16k(&samples, ends)?,
                         _ => anyhow::bail!("this model cannot stream"),
                     };
                     tracing::debug!(
@@ -207,7 +205,6 @@ fn apply_inference_device(device: &InferenceDevice) {
 enum Engine {
     Parakeet(ParakeetNative),
     CrispAsr(CrispAsr),
-    Sherpa(Sherpa),
 }
 
 impl Engine {
@@ -215,7 +212,6 @@ impl Engine {
         match self {
             Self::Parakeet(engine) => engine.transcribe_pcm16_16k(samples),
             Self::CrispAsr(engine) => engine.transcribe_pcm16_16k(samples),
-            Self::Sherpa(engine) => engine.transcribe_pcm16_16k(samples),
         }
     }
 
@@ -223,7 +219,6 @@ impl Engine {
         match self {
             Self::Parakeet(engine) => engine.transcribe_wav(path),
             Self::CrispAsr(engine) => engine.transcribe_wav(path),
-            Self::Sherpa(engine) => engine.transcribe(read_wav(path)?),
         }
     }
 }
@@ -246,14 +241,6 @@ fn ensure_engine(engine: &mut Option<Engine>, args: &Args) -> Result<()> {
                     args.threads,
                 )
                 .context("loading CrispASR model")?,
-            ),
-            "sherpa" => Engine::Sherpa(
-                Sherpa::load(
-                    &args.runtime_dir,
-                    &args.model_path,
-                    args.threads.unwrap_or(1),
-                )
-                .context("loading Sherpa model")?,
             ),
             _ => {
                 // Parakeet always starts a thread for every core. Live subtitles run all the

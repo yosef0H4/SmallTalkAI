@@ -2,7 +2,6 @@ pub mod chunks;
 pub mod crispasr;
 pub mod parakeet_native;
 pub mod protocol;
-pub mod sherpa;
 pub(crate) use reader_core::processor;
 
 /// The builds of an engine's library `lib<name>-….so` that suit this phone's cores, best first.

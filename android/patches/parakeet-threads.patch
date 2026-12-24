@@ -1,0 +1,26 @@
+diff --git a/src/ggml_graph.cpp b/src/ggml_graph.cpp
+index cbcfcb8..a138d60 100644
+--- a/src/ggml_graph.cpp
++++ b/src/ggml_graph.cpp
+@@ -4,6 +4,7 @@
+ #include "common.hpp"
+ #include "ggml.h"
+ #include <atomic>
++#include <cstdlib>
+ #include <memory>
+ #include <mutex>
+ 
+@@ -12,7 +13,12 @@ namespace pk {
+ // Process-global compute-thread override. 0 == unset (use the default thread
+ // count). Atomic so it is safe to set from one thread and read from the compute
+ // path; the benchmark CLI sets it once before any inference.
+-static std::atomic<int> g_num_threads{0};
++// The C API has no call for this.
++static int threads_from_environment() {
++    const char* text = std::getenv("PARAKEET_THREADS");
++    return text ? std::atoi(text) : 0;
++}
++static std::atomic<int> g_num_threads{threads_from_environment()};
+ 
+ void set_num_threads(int n) { g_num_threads.store(n < 0 ? 0 : n, std::memory_order_relaxed); }
+ int  num_threads()          { return g_num_threads.load(std::memory_order_relaxed); }

@@ -1,5 +1,5 @@
 ; Generated from assets/locales and assets/tray-menu.json. Run python scripts/locales.py.
-; catalog-sha256: a7433025092b33f83d2b43ccc510a287eb60055734d485a8d4a16e16a112c03f
+; catalog-sha256: 06f9676eca3f79bfc6627f6999ba3e0698b16997de56a092a25d98e3f078b4f9
 UiSetLanguage(language := "auto") {
     global SmallTalkAIUiLocale
     if language = "auto"
@@ -234,12 +234,11 @@ UiText(id, args := unset) {
         "subtitles.missing", "Subtitles need a model. Download it in Settings, under Subtitles.",
         "subtitles.model_failed", "The subtitles model did not work.",
         "subtitles.off", "Subtitles off",
-        "subtitles.locked", "Subtitles locked. Clicks go through them.",
+        "subtitles.locked", "Subtitles locked. Unlock them in Settings or with a shortcut.",
         "subtitles.unlocked", "Subtitles unlocked. Point at them to move or resize.",
         "shortcut.subtitles_action", "Turn subtitles on or off",
         "shortcut.subtitles_lock_action", "Lock or unlock the subtitles",
-        "menu.subtitles", "Turn subtitles on or off",
-        "menu.subtitlesLock", "Lock or unlock the subtitles"
+        "menu.subtitles", "Turn subtitles on or off"
     )
     static arabic := Map(
         "notice.dictationLanguageFallback", "لا يوجد نموذج للغة {requested}. نستخدم {fallback}.",
@@ -467,12 +466,11 @@ UiText(id, args := unset) {
         "subtitles.missing", "تحتاج الترجمة إلى نموذج. نزّله من الإعدادات، من صفحة «الترجمة».",
         "subtitles.model_failed", "لم يعمل نموذج الترجمة.",
         "subtitles.off", "توقفت الترجمة",
-        "subtitles.locked", "تم قفل الترجمة. النقر يمر من خلالها.",
+        "subtitles.locked", "تم قفل الترجمة. افتح القفل من الإعدادات أو باختصار.",
         "subtitles.unlocked", "تم فتح القفل. أشر إلى الترجمة لنقلها أو تغيير حجمها.",
         "shortcut.subtitles_action", "تشغيل الترجمة أو إيقافها",
         "shortcut.subtitles_lock_action", "قفل الترجمة أو فتحها",
-        "menu.subtitles", "تشغيل الترجمة أو إيقافها",
-        "menu.subtitlesLock", "قفل الترجمة أو فتحها"
+        "menu.subtitles", "تشغيل الترجمة أو إيقافها"
     )
     if !IsSet(SmallTalkAIUiLocale)
         UiSetLanguage()
@@ -496,8 +494,7 @@ UiTrayMenu() {
             ["abort", "menu.abort", "stop", ""]
         ],
         [
-            ["subtitles", "menu.subtitles", "subtitles", ""],
-            ["subtitles_lock", "menu.subtitlesLock", "move", ""]
+            ["subtitles", "menu.subtitles", "subtitles", ""]
         ],
         [
             ["settings", "menu.settings", "settings", ""],

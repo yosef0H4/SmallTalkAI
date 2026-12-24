@@ -278,7 +278,7 @@ impl CrispAsr {
 
 /// A recording as 16 kHz mono sound.
 #[cfg(not(target_os = "android"))]
-pub fn read_wav(path: &Path) -> Result<Vec<f32>> {
+fn read_wav(path: &Path) -> Result<Vec<f32>> {
     let mut wav = hound::WavReader::open(path).context("opening the WAV file")?;
     let spec = wav.spec();
     anyhow::ensure!(

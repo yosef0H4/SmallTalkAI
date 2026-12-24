@@ -31,10 +31,6 @@ from the CrispASR maintainer, derived from the Cohere Labs models.
 - [Transcribe 03-2026 GGUF](https://huggingface.co/cstr/cohere-transcribe-03-2026-GGUF)
 - [Transcribe Arabic GGUF](https://huggingface.co/cstr/cohere-transcribe-arabic-07-2026-GGUF)
 
-The optional subtitles model [X-ASR](https://github.com/Gilgamesh-J/X-ASR) is licensed under
-Apache 2.0. It is downloaded as converted by the
-[Sherpa-ONNX project](https://github.com/k2-fsa/sherpa-onnx/releases/tag/asr-models).
-
 Other optional CrispASR model downloads retain their upstream model licenses.
 The pinned GGUF model cards are linked from the download URLs in
 `assets/catalog/crispasr-models.json`. Whisper weights use the

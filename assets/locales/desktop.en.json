@@ -224,10 +224,9 @@
   "subtitles.missing": "Subtitles need a model. Download it in Settings, under Subtitles.",
   "subtitles.model_failed": "The subtitles model did not work.",
   "subtitles.off": "Subtitles off",
-  "subtitles.locked": "Subtitles locked. Clicks go through them.",
+  "subtitles.locked": "Subtitles locked. Unlock them in Settings or with a shortcut.",
   "subtitles.unlocked": "Subtitles unlocked. Point at them to move or resize.",
   "shortcut.subtitles_action": "Turn subtitles on or off",
   "shortcut.subtitles_lock_action": "Lock or unlock the subtitles",
-  "menu.subtitles": "Turn subtitles on or off",
-  "menu.subtitlesLock": "Lock or unlock the subtitles"
+  "menu.subtitles": "Turn subtitles on or off"
 }

@@ -40,10 +40,9 @@ pub fn choice(config: &AppConfig) -> Result<(PathBuf, InferenceDevice, Option<us
         .with_context(|| crate::localization::tr("subtitles.missing"))?
         .len();
     let device = config.subtitles.device;
-    let threads = if crate::models::model_engine(model(config)) == "sherpa" {
-        // One core of a computer is plenty. A phone's are slower, and live text cannot wait.
-        let most = if cfg!(target_os = "android") { 4 } else { 1 };
-        Some(crate::infer::processor::fast_cores().min(most))
+    let threads = if cfg!(target_os = "android") {
+        // Its cores are slower, and live text cannot wait.
+        Some(crate::infer::processor::fast_cores().min(4))
     } else {
         (size <= SMALL_MODEL && device == InferenceDevice::Cpu).then_some(2)
     };

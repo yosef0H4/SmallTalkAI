@@ -845,7 +845,6 @@ fn activate_tray_action(action: &str) -> Result<()> {
         "settings" => settings(),
         "unload" => unload_all_models(),
         "subtitles" => subtitles(Switch::Toggle),
-        "subtitles_lock" => lock_subtitles(Switch::Toggle),
         "exit" => shutdown(),
         _ => bail!("unknown Linux tray action: {action}"),
     }

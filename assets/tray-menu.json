@@ -9,8 +9,7 @@
     { "action": "abort", "label": "menu.abort", "linux_icon": "media-playback-stop", "windows_icon": "stop" }
   ],
   [
-    { "action": "subtitles", "label": "menu.subtitles", "linux_icon": "media-view-subtitles", "windows_icon": "subtitles" },
-    { "action": "subtitles_lock", "label": "menu.subtitlesLock", "linux_icon": "object-locked", "windows_icon": "move" }
+    { "action": "subtitles", "label": "menu.subtitles", "linux_icon": "media-view-subtitles", "windows_icon": "subtitles" }
   ],
   [
     { "action": "settings", "label": "menu.settings", "linux_icon": "configure", "windows_icon": "settings" },

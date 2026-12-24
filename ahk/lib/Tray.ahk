@@ -42,7 +42,6 @@ class TrayController {
             case "read_region", "read_along", "copy_region":
                 return ObjBindMethod(this.app, "ReaderAction", action)
             case "subtitles": return ObjBindMethod(this.app, "Subtitles", "subtitles")
-            case "subtitles_lock": return ObjBindMethod(this.app, "Subtitles", "subtitles-lock")
             case "abort": return ObjBindMethod(this.app, "CancelAll")
             case "settings": return ObjBindMethod(this.app, "OpenSettings")
             case "unload": return ObjBindMethod(this.app, "UnloadAllModels")

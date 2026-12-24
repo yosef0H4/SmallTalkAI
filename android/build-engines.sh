@@ -48,6 +48,10 @@ if [ ! -d "$cache/parakeet" ]; then
     git -C "$cache/parakeet" checkout 5c9b0fbbd8e611d88e47d7e1ebae9bca9b447e8f
     git -C "$cache/parakeet" submodule update --init --recursive
 fi
+patch="$here/patches/parakeet-threads.patch"
+if ! git -C "$cache/parakeet" apply --reverse --check --ignore-whitespace "$patch" 2>/dev/null; then
+    git -C "$cache/parakeet" apply --ignore-whitespace "$patch"
+fi
 # One build for every phone, and two for newer cores, as above.
 for build in parakeet: parakeet-dotprod:armv8.2-a+dotprod parakeet-i8mm:armv8.2-a+dotprod+i8mm; do
     folder="$cache/${build%%:*}-arm64"

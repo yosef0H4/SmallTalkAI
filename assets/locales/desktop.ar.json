@@ -224,10 +224,9 @@
   "subtitles.missing": "تحتاج الترجمة إلى نموذج. نزّله من الإعدادات، من صفحة «الترجمة».",
   "subtitles.model_failed": "لم يعمل نموذج الترجمة.",
   "subtitles.off": "توقفت الترجمة",
-  "subtitles.locked": "تم قفل الترجمة. النقر يمر من خلالها.",
+  "subtitles.locked": "تم قفل الترجمة. افتح القفل من الإعدادات أو باختصار.",
   "subtitles.unlocked": "تم فتح القفل. أشر إلى الترجمة لنقلها أو تغيير حجمها.",
   "shortcut.subtitles_action": "تشغيل الترجمة أو إيقافها",
   "shortcut.subtitles_lock_action": "قفل الترجمة أو فتحها",
-  "menu.subtitles": "تشغيل الترجمة أو إيقافها",
-  "menu.subtitlesLock": "قفل الترجمة أو فتحها"
+  "menu.subtitles": "تشغيل الترجمة أو إيقافها"
 }

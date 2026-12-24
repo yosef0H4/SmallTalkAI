@@ -16,7 +16,6 @@ use smalltalkai::infer::chunks::{
 };
 use smalltalkai::infer::crispasr::CrispAsr;
 use smalltalkai::infer::parakeet_native::ParakeetNative;
-use smalltalkai::infer::sherpa::Sherpa;
 use std::path::Path;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -27,14 +26,12 @@ rune::android_main!(smalltalkai_settings::start);
 enum Engine {
     CrispAsr(CrispAsr),
     Parakeet(ParakeetNative),
-    Sherpa(Sherpa),
 }
 impl Engine {
     fn transcribe(&self, samples: &[i16]) -> anyhow::Result<String> {
         match self {
             Self::CrispAsr(engine) => engine.transcribe_pcm16_16k(samples),
             Self::Parakeet(engine) => engine.transcribe_pcm16_16k(samples),
-            Self::Sherpa(engine) => engine.transcribe_pcm16_16k(samples),
         }
     }
 }
@@ -210,9 +207,12 @@ pub extern "system" fn Java_ai_smalltalk_android_Native_load(
             .map(Engine::CrispAsr)
     };
     let loaded = if parakeet != 0 {
+        // Without this, Parakeet starts eight threads. They wait for the slowest core and for
+        // each other, and live text then falls far behind. The library reads it when it loads.
+        let threads = threads.unwrap_or_else(|| reader_core::processor::fast_cores().min(4));
+        std::env::set_var("PARAKEET_THREADS", threads.to_string());
+        reader_core::processor::stay_on_fast_cores();
         ParakeetNative::load(runtime_path, model_path).map(Engine::Parakeet)
-    } else if smalltalkai::models::model_engine(filename) == "sherpa" {
-        Sherpa::load(runtime_path, model_path, threads.unwrap_or(1)).map(Engine::Sherpa)
     } else {
         load_crispasr()
     };

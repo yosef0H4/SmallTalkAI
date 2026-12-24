@@ -34,4 +34,5 @@ The app is arm64, so an x86_64 emulator needs a Google APIs image that translate
 - Do not use the assistant role or screen recording for screenshots.
 - Never log dictated text, and send an API key only to the server it was saved for. A key never goes into `config.json`, an export, the log or a notification.
 - Inference runs in the `:infer` process. A watchdog ends it when it hangs, and idle workers exit.
+- `patches/parakeet-threads.patch` lets the app say how many threads Parakeet gets, with `PARAKEET_THREADS`. The library itself always starts eight.
 - `patches/adreno-vulkan.patch` works around Adreno driver bugs in CrispASR's ggml. `adb shell setprop debug.smalltalkai.vulkan adreno` takes that path on any GPU, and `broken` tests the fallback to the processor.

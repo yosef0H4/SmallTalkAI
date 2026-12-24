@@ -192,8 +192,6 @@ class SubtitlesService : Service() {
         when (intent?.action) {
             "start" -> if (!running) begin(intent.getParcelableExtra("consent"))
             "stop" -> stop()
-            "lock" -> lock(true)
-            "unlock" -> lock(false)
             "configure" -> if (running) runCatching { read() }.onFailure { fail(it.message.orEmpty()) }
         }
         // Stopped before it began, for example from an old notification.
@@ -208,10 +206,8 @@ class SubtitlesService : Service() {
             stop()
             return startActivity(SubtitlesActivity.intent(this))
         }
-        val changed = running && next.getBoolean("locked") != plan.getBoolean("locked")
         plan = next
         window?.look(next)
-        if (changed) (getSystemService(NOTIFICATION_SERVICE) as NotificationManager).notify(NOTICE, notification())
     }
 
     private fun begin(consent: Intent?) {
@@ -220,7 +216,7 @@ class SubtitlesService : Service() {
         try {
             read()
             val record = record(consent)
-            window = SubtitlesWindow(this, strings, ::moved) { lock(true) }.also {
+            window = SubtitlesWindow(this, strings, ::moved, ::lock).also {
                 it.look(plan)
                 it.status(strings.t("subtitles.loading"))
             }
@@ -325,10 +321,10 @@ class SubtitlesService : Service() {
         }
     }
 
-    private fun lock(value: Boolean) {
+    private fun lock() {
         if (!running) return
-        if (value) say(strings.t("android.subtitles.locked"))
-        save(JSONObject().put("locked", value)) { read() }
+        say(strings.t("android.subtitles.locked"))
+        save(JSONObject().put("locked", true)) { read() }
     }
     private fun moved(place: JSONObject) = save(place) {}
 
@@ -384,8 +380,6 @@ class SubtitlesService : Service() {
         return Notification.Builder(this, CHANNEL).setSmallIcon(R.drawable.key_subtitles).setOngoing(true)
             .setContentTitle(getString(R.string.subtitles)).setContentText("SmallTalkAI")
             .setContentIntent(PendingIntent.getActivity(this, 0, Intent(this, SetupActivity::class.java), PendingIntent.FLAG_IMMUTABLE))
-            .addAction(if (plan.optBoolean("locked")) action("unlock", R.drawable.key_full, strings.t("android.subtitles.unlock"))
-                else action("lock", R.drawable.key_lock, strings.t("android.subtitles.lock")))
             .addAction(action("stop", R.drawable.key_stop, strings.t("android.reader.stop")))
             .build()
     }
@@ -393,7 +387,8 @@ class SubtitlesService : Service() {
     private companion object {
         const val CHANNEL = "subtitles"
         const val NOTICE = 3
-        const val PACKET = Recorder.RATE / 10
+        /** The smallest piece the engine takes. */
+        const val PACKET = Recorder.RATE / 25
         const val BUFFER_SECONDS = 10
     }
 }

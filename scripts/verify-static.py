@@ -157,7 +157,7 @@ loader_paths = [
     for path, body in all_active_rs.items()
     if "use libloading::Library" in body or "libloading::Library" in body
 ]
-allowed_loader_paths = {"src/infer/parakeet_native.rs", "src/infer/crispasr.rs", "src/infer/sherpa.rs", "src/capture/overlay_font.rs"}
+allowed_loader_paths = {"src/infer/parakeet_native.rs", "src/infer/crispasr.rs", "src/capture/overlay_font.rs"}
 if set(loader_paths) != allowed_loader_paths:
     errors.append(
         "libloading imports must be limited to the inference worker loaders and Linux font helper, "
@@ -375,6 +375,12 @@ need("scripts/test-media-oneshot.py", "desktop_reader", "desktop_capture", "sign
 need("reader/crates/reader-core/src/secrets.rs", "capture-auth-{instance}-{pid}", "capture_credentials_are_scoped_to_profile_and_process")
 # Subtitles: one engine, thin windows, plain choices.
 need("src/subtitles/service.rs", "News::Locked")
+# Locked subtitles are unlocked in the app or with the shortcut, and nowhere else.
+need("settings/src/subtitles.rs", "win.subs_unlock")
+need("ahk/smalltalkai.ahk", '"subtitles-lock"')
+forbid("assets/tray-menu.json", "subtitles_lock")
+forbid("android/app/src/main/java/ai/smalltalk/android/Subtitles.kt", '"unlock"')
+need("android/rust/src/lib.rs", "PARAKEET_THREADS")
 need("src/subtitles/panel.rs", "struct Handles", "struct Grab", "enum Touched")
 need("src/subtitles/window_win32.rs", "WS_EX_TRANSPARENT", "WS_EX_NOACTIVATE", "is_held")
 # Waiting for the next piece of sound must not keep cores busy.
@@ -383,10 +389,8 @@ need("src/capture/inference_supervisor.rs", '"OMP_WAIT_POLICY", "PASSIVE"')
 need("src/capture/computer_sound.rs", "app_process", "AUDCLNT_STREAMFLAGS_EVENTCALLBACK")
 need("src/subtitles/live.rs", "fn take_piece(", "PIECES_TOO_FAR_BEHIND")
 need("src/subtitles/service.rs", "stream_pcm(")
-need("src/infer/sherpa.rs", 'version.contains("1.13.8")', "ManuallyDrop<[Library; 2]>", 'c"zipformer2"')
 for path in ("src/subtitles/live.rs", "src/subtitles/service.rs", "src/subtitles/panel.rs"):
     forbid(path, "parakeet::", "crispasr")
-need("ahk/lib/Tray.ahk", '"subtitles-lock"')
 # A person picks the CPU or the GPU; nothing picks for them later.
 forbid("src/config.rs", "InferenceDevice::Auto", "auto_inference_device")
 # The usual model for subtitles cannot start on a phone without Parakeet.

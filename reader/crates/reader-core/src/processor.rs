@@ -6,18 +6,41 @@
 pub fn fast_cores() -> usize {
     let all = std::thread::available_parallelism().map_or(4, |count| count.get());
     #[cfg(any(target_os = "linux", target_os = "android"))]
-    {
-        let ratings: Option<Vec<u32>> = (0..all)
-            .map(|core| {
-                let path = format!("/sys/devices/system/cpu/cpu{core}/cpu_capacity");
-                std::fs::read_to_string(path).ok()?.trim().parse().ok()
-            })
-            .collect();
-        if let Some(ratings) = ratings {
-            return count_fast(&ratings);
-        }
+    if let Some(ratings) = ratings(all) {
+        return count_fast(&ratings);
     }
     all
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn ratings(cores: usize) -> Option<Vec<u32>> {
+    (0..cores)
+        .map(|core| {
+            let path = format!("/sys/devices/system/cpu/cpu{core}/cpu_capacity");
+            std::fs::read_to_string(path).ok()?.trim().parse().ok()
+        })
+        .collect()
+}
+
+/// Keeps this thread, and those it starts from now on, on the fast cores. Without ratings, or
+/// when Android refuses, it stays as it is.
+#[cfg(target_os = "android")]
+pub fn stay_on_fast_cores() {
+    extern "C" {
+        fn sched_setaffinity(thread: i32, size: usize, mask: *const u64) -> i32;
+    }
+    let all = std::thread::available_parallelism().map_or(4, |count| count.get());
+    let Some(ratings) = ratings(all.min(64)) else {
+        return;
+    };
+    let strongest = ratings.iter().copied().max().unwrap_or(0);
+    let mask = ratings
+        .iter()
+        .enumerate()
+        .filter(|(_, &rating)| rating * 2 >= strongest)
+        .fold(0_u64, |mask, (core, _)| mask | 1 << core);
+    // SAFETY: the mask is as long as it says, and 0 means the calling thread.
+    unsafe { sched_setaffinity(0, 8, &mask) };
 }
 
 /// Cores that do not share their hardware with another one. `None` when the kernel does not say.

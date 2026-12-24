@@ -123,7 +123,7 @@ pub const PAGES: [Page; 6] = [
             (
                 "win.subtitles",
                 subtitles::page,
-                &["subtitles.source", "subtitles.app"],
+                &["subtitles.locked", "subtitles.source", "subtitles.app"],
             ),
             (
                 "win.look",
@@ -135,7 +135,6 @@ pub const PAGES: [Page; 6] = [
                     "subtitles.x",
                     "subtitles.y",
                     "subtitles.width",
-                    "subtitles.locked",
                 ],
             ),
         ],
@@ -536,6 +535,7 @@ const AREAS: &[(&str, &[&str])] = &[
     ),
     ("win.api", &["reading.server"]),
     ("win.log", &["diagnostics"]),
+    ("win.subs_lock", &["subtitles.locked"]),
     ("win.subs_listen", &["subtitles.source", "subtitles.app"]),
     (
         "win.look",
@@ -547,12 +547,7 @@ const AREAS: &[(&str, &[&str])] = &[
     ),
     (
         "win.subs_place",
-        &[
-            "subtitles.locked",
-            "subtitles.x",
-            "subtitles.y",
-            "subtitles.width",
-        ],
+        &["subtitles.x", "subtitles.y", "subtitles.width"],
     ),
 ];
 /// A group with its own "Reset", unless this platform does without it.

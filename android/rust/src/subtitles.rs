@@ -56,7 +56,6 @@ pub extern "system" fn Java_ai_smalltalk_android_Native_subtitlesText(
                 let mut engine = ENGINE.lock().unwrap_or_else(PoisonError::into_inner);
                 let text = match engine.as_mut() {
                     Some(Engine::Parakeet(engine)) => engine.stream_pcm16_16k(&pcm, ends, "auto"),
-                    Some(Engine::Sherpa(engine)) => engine.stream_pcm16_16k(&pcm, ends),
                     _ => Err(anyhow::anyhow!("the model is not loaded")),
                 };
                 match text {

@@ -194,6 +194,7 @@ class CapsLockTapController {
         this.hintWake := ""
         this.hintOnCaps := false
         this.hintKey := ""
+        this.partners := Map()
     }
 
     Register(capslockBehavior) {
@@ -299,6 +300,8 @@ class CapsLockTapController {
             return
         this.capsPending := true
         this.capsConsumed := false
+        for _, manager in this.partners
+            manager.CapsArrived()
         if this.hintOnCaps
             SetTimer(this.hintTimer, -150)
     }
@@ -335,6 +338,8 @@ class HotkeyManager {
         this.downCallback := ObjBindMethod(this, "WaitForKeyRelease")
         this.upCallback := ObjBindMethod(this, "HandleUp")
         this.capsContextCallback := ObjBindMethod(this, "CapsContext")
+        this.lateCapsTimer := ObjBindMethod(this, "StartLate")
+        this.pressedAt := 0
     }
 
     Configure(label, enabled, capslockBehavior, releaseStops := true) {
@@ -355,6 +360,8 @@ class HotkeyManager {
         if this.spec["uses_capslock"] {
             this.capsController.Register(this.capslockBehavior)
             this.capsRegistered := true
+            this.pressedAt := 0
+            this.capsController.partners[ObjPtr(this)] := this
             HotIf(this.capsContextCallback)
         }
         try {
@@ -380,7 +387,9 @@ class HotkeyManager {
         } finally {
             HotIf()
         }
+        SetTimer(this.lateCapsTimer, 0)
         if this.capsRegistered {
+            this.capsController.partners.Delete(ObjPtr(this))
             this.capsController.Unregister()
             this.capsRegistered := false
         }
@@ -396,18 +405,53 @@ class HotkeyManager {
             this.EnableBindings()
     }
 
-    CapsContext(*) {
+    ; Asked about each press and release of the shortcut's key, so it also knows when the key went down.
+    CapsContext(hotkeyName := "", *) {
+        if SubStr(hotkeyName, -3) = " up" {
+            ; AutoHotkey also asks about the release while the key goes down.
+            if !this.KeyIsDown()
+                this.pressedAt := 0
+        } else if hotkeyName != "" && !this.pressedAt
+            this.pressedAt := A_TickCount
         return this.recording || this.capsController.IsDown()
+    }
+
+    ; Keys pressed together can arrive with CapsLock last. Windows then repeats only CapsLock, so the
+    ; other key never calls its hotkey. Fast typing overlaps keys too, but not for this long.
+    CapsArrived() {
+        if this.enabled && !this.recording && this.pressedAt && A_TickCount - this.pressedAt <= 100
+            SetTimer(this.lateCapsTimer, -100)
+    }
+
+    StartLate() {
+        if !this.pressedAt || !this.capsController.IsDown() || !this.KeyIsDown()
+            return
+        this.WaitForKeyRelease()
+    }
+
+    KeyIsDown() => GetKeyState(this.spec["key"], "P")
+
+    ; The key was typed before CapsLock came. Elsewhere than in text, Backspace could do harm.
+    RemoveTypedKey() {
+        if StrLen(this.spec["key"]) = 1 && CaretGetPos()
+            SendEvent("{Backspace}")
     }
 
     WaitForKeyRelease(*) {
         spec := this.spec
         if !IsObject(spec)
             return
+        typed := this.pressedAt && GetKeyState(spec["key"])
         this.HandleDown()
+        if typed && this.recording
+            this.RemoveTypedKey()
         KeyWait(spec["key"])
-        if this.spec = spec
-            this.HandleUp()
+        if this.spec != spec
+            return
+        this.HandleUp()
+        ; Windows saw this key go down, so it has to see it come up.
+        if typed && GetKeyState(spec["key"]) && !GetKeyState(spec["key"], "P")
+            SendEvent("{Blind}{" . spec["key"] . " up}")
     }
 
     HandleDown(*) {

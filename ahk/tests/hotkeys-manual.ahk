@@ -167,6 +167,41 @@ earlyManager.HandleUp()
 earlyCaps.HandleCapsUp()
 earlyManager.DisableBindings()
 
+; The other order: the key first, and CapsLock a moment later.
+Critical("Off") ; The hook guard above ran in this thread.
+class LateCapsManager extends HotkeyManager {
+    held := true
+    KeyIsDown() => this.held
+    RemoveTypedKey() {
+    }
+}
+for index, wanted in [1, 0, 0] {
+    lateCaps := QuickCapsController(logger)
+    lateManager := LateCapsManager(Down, Up, logger, lateCaps)
+    lateManager.Configure("CapsLock+F23", true, "preserve_tap")
+    beforeDown := DownCount
+    beforeUp := UpCount
+    lateManager.CapsContext("$*F23")
+    lateManager.CapsContext("$*F23 up") ; AutoHotkey asks both while the key goes down.
+    if index = 3
+        Sleep(150) ; Held for a while already, as in a game: not a chord.
+    lateCaps.HandleCapsDown()
+    if index = 2
+        lateManager.held := false ; Fast typing lets go of the first key.
+    Sleep(200)
+    if DownCount != beforeDown + wanted || UpCount != beforeUp + wanted
+        Fail("late CapsLock case " . index . " started " . (DownCount - beforeDown) . " times")
+    if lateCaps.capsConsumed != !!wanted
+        Fail("late CapsLock case " . index . " left CapsLock wrong")
+    lateManager.held := false
+    lateManager.CapsContext("$*F23 up")
+    if lateManager.pressedAt
+        Fail("the key's release was not noticed")
+    lateCaps.capsConsumed := true
+    lateCaps.HandleCapsUp()
+    lateManager.DisableBindings()
+}
+
 screenshotNotice := Map(
     "kind", "notice",
     "session_id", 42,

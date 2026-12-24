@@ -212,7 +212,7 @@ pub extern "system" fn Java_ai_smalltalk_android_Native_load(
     let loaded = if parakeet != 0 {
         ParakeetNative::load(runtime_path, model_path).map(Engine::Parakeet)
     } else if smalltalkai::models::model_engine(filename) == "sherpa" {
-        Sherpa::load(runtime_path, model_path).map(Engine::Sherpa)
+        Sherpa::load(runtime_path, model_path, threads.unwrap_or(1)).map(Engine::Sherpa)
     } else {
         load_crispasr()
     };

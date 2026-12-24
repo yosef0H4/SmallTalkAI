@@ -21,23 +21,25 @@ import android.view.WindowManager
 import android.view.WindowManager.LayoutParams
 import org.json.JSONObject
 
-/** The words over other apps. Touches go through to the app below until it is unlocked to be moved. */
+/** The words over other apps. One finger moves them and two resize them. Once locked, touches go to the app below. */
 @SuppressLint("ViewConstructor", "ClickableViewAccessibility")
-class SubtitlesWindow(context: Context, private val strings: Strings, private val moved: (Double, Double) -> Unit,
+class SubtitlesWindow(context: Context, private val strings: Strings, private val moved: (JSONObject) -> Unit,
         private val lock: () -> Unit) : View(context) {
     private val windows = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
-    private val palette = Palette.light
-    private val edges = Edges(palette, context.line)
-    private val frame = android.graphics.Paint().apply { style = android.graphics.Paint.Style.STROKE; color = 0xFF3B7AB8.toInt(); strokeWidth = dp(3).toFloat() }
-    private val padlock = Glyph(context, R.drawable.key_lock, palette.ink, 24)
+    private val frame = android.graphics.Paint().apply { style = android.graphics.Paint.Style.STROKE; color = 0x60FFFFFF; strokeWidth = dp(1).toFloat() }
+    private val padlock = Glyph(context, R.drawable.key_lock, 0xFFB4B2AE.toInt(), 20)
     private val ink = TextPaint(TextPaint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
+    private val shade = android.graphics.Paint().apply { color = BACK }
     private val button = dp(48)
     private var look = JSONObject()
     private var settled = ""
     private var unsure = ""
     private var status = ""
     private var statusEnds = false
-    private var unlocked = false
+    /** While it is touched, and a moment longer: shows the lock. */
+    private var held = false
+    /** While two fingers are on it: shows its full size. */
+    private var resizing = false
     private var text: StaticLayout? = null
     private var first = 0
     private var added = false
@@ -45,18 +47,22 @@ class SubtitlesWindow(context: Context, private val strings: Strings, private va
     private val place = LayoutParams(0, 0, LayoutParams.TYPE_APPLICATION_OVERLAY, THROUGH, PixelFormat.TRANSLUCENT).apply {
         title = "SmallTalkAI subtitles"
         gravity = Gravity.TOP or Gravity.LEFT
-        // Android only lets touches through a window that is a little transparent.
-        if (Build.VERSION.SDK_INT >= 31) alpha = (context.getSystemService(Context.INPUT_SERVICE) as InputManager).maximumObscuringOpacityForTouch
         if (Build.VERSION.SDK_INT >= 30) fitInsetsTypes = 0
         if (Build.VERSION.SDK_INT >= 28) layoutInDisplayCutoutMode = LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
     }
     private val hideStatus = Runnable { status = ""; place() }
+    private val letGo = Runnable { held = false; place() }
 
     fun look(next: JSONObject) {
         look = next
         ink.textSize = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, next.getInt("text_size").toFloat(), resources.displayMetrics)
         // Keeps words readable on a light picture.
         if (next.getInt("background") < 90) ink.setShadowLayer(dp(2).toFloat(), 0f, 0f, BACK) else ink.clearShadowLayer()
+        val locked = next.getBoolean("locked")
+        if (locked) held = false
+        place.flags = if (locked) THROUGH else TOUCHABLE
+        // Android only lets touches through a window that is a little transparent.
+        place.alpha = if (locked && Build.VERSION.SDK_INT >= 31) (context.getSystemService(Context.INPUT_SERVICE) as InputManager).maximumObscuringOpacityForTouch else 1f
         place()
     }
 
@@ -67,21 +73,15 @@ class SubtitlesWindow(context: Context, private val strings: Strings, private va
         place()
     }
 
-    /** Shown until there are words, or for two seconds. */
-    fun status(text: String, clears: Boolean = false) {
+    /** Shown until there are words, or for some seconds. */
+    fun status(text: String, seconds: Int = 0) {
         if (settled.isNotEmpty() || unsure.isNotEmpty()) return
         status = text
         removeCallbacks(hideStatus)
-        if (clears) handlerPost()
+        if (seconds > 0) later.postDelayed(hideStatus, seconds * 1_000L)
         place()
     }
-    private fun handlerPost() = android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(hideStatus, 2_000)
-
-    fun unlock(value: Boolean) {
-        unlocked = value
-        place.flags = if (value) TOUCHABLE else THROUGH
-        place()
-    }
+    private val later = android.os.Handler(android.os.Looper.getMainLooper())
 
     private fun screen(): Pair<Int, Int> = if (Build.VERSION.SDK_INT >= 30) windows.maximumWindowMetrics.bounds.let { it.width() to it.height() }
         else android.util.DisplayMetrics().let {
@@ -93,16 +93,17 @@ class SubtitlesWindow(context: Context, private val strings: Strings, private va
     fun place() {
         if (look.length() == 0) return
         val words = SpannableStringBuilder(if (unsure.isEmpty()) settled.trimEnd() else settled).append(unsure)
-        if (words.isEmpty()) words.append(status.ifEmpty { if (unlocked) strings.t("android.subtitles.move") else "" })
+        if (words.isEmpty()) words.append(status.ifEmpty { if (held) strings.t("android.subtitles.move") else "" })
         else if (unsure.isNotEmpty()) words.setSpan(ForegroundColorSpan(UNSURE), words.length - unsure.length, words.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         if (words.isEmpty()) return hide()
         val (wide, high) = screen()
         val width = (wide * look.getDouble("width") / 100).toInt().coerceIn(dp(120), maxOf(wide, dp(120)))
-        val room = width - 2 * SIDE - if (unlocked) button + dp(4) else 0
+        val room = width - 2 * SIDE
         val laid = StaticLayout.Builder.obtain(words, 0, words.length, ink, room).setAlignment(Layout.Alignment.ALIGN_NORMAL).build()
         text = laid
         first = maxOf(0, laid.lineCount - look.getInt("lines"))
-        val height = maxOf(laid.height - laid.getLineTop(first) + 2 * TOP, if (unlocked) button + 2 * TOP else 0)
+        val full = if (resizing) (look.getInt("lines") * ink.fontSpacing).toInt() else 0
+        val height = maxOf(laid.height - laid.getLineTop(first), full) + 2 * TOP
         place.width = width
         place.height = height
         place.x = (wide * look.getDouble("x") / 100 - width / 2).toInt().coerceIn(0, maxOf(0, wide - width))
@@ -120,54 +121,89 @@ class SubtitlesWindow(context: Context, private val strings: Strings, private va
     }
 
     fun close() {
+        later.removeCallbacksAndMessages(null)
+        held = false
         settled = ""; unsure = ""; status = ""
         hide()
     }
 
     override fun onDraw(canvas: Canvas) {
-        val background = look.getInt("background").let { if (unlocked) maxOf(it, 50) else it }
+        val background = look.getInt("background").let { if (resizing) maxOf(it, 50) else it }
         canvas.drawColor(BACK and 0xFFFFFF or (background * 255 / 100 shl 24))
         val laid = text ?: return
         canvas.save()
         canvas.clipRect(0, 0, width, height)
-        canvas.translate(SIDE.toFloat(), (TOP - laid.getLineTop(first)).toFloat())
+        canvas.translate(SIDE.toFloat(), (height - TOP - laid.height).toFloat())
         canvas.clipRect(-SIDE, laid.getLineTop(first), width, laid.height + TOP)
         laid.draw(canvas)
         canvas.restore()
-        if (!unlocked) return
-        canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), frame)
-        val left = width - button - TOP
-        edges.raised(canvas, left, TOP, left + button, TOP + button)
-        val inset = (button - padlock.intrinsicWidth) / 2
-        padlock.setBounds(left + inset, TOP + inset, left + button - inset, TOP + button - inset)
+        if (resizing) canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), frame)
+        if (!held) return
+        // Small, in the corner. The finger has more room than the picture.
+        val size = padlock.intrinsicWidth
+        canvas.drawRect((width - size - 2 * TOP).toFloat(), 0f, width.toFloat(), (size + 2 * TOP).toFloat(), shade)
+        padlock.setBounds(width - size - TOP, TOP, width - TOP, TOP + size)
         padlock.draw(canvas)
     }
 
-    private var grabbed = 0f to 0f
-    private var start = 0 to 0
+    /** Where the fingers and the window were when the number of fingers last changed. */
+    private class Grab(val x: Float, val y: Float, val wide: Float, val high: Float, val width: Int, val lines: Int, val middle: Float, val bottom: Float)
+    private var grab: Grab? = null
     private var pressed = false
 
+    /** The middle of the fingers and how far they are apart. `gone` has just been lifted. */
+    private fun fingers(event: MotionEvent, gone: Int = -1): FloatArray {
+        val on = (0 until event.pointerCount).filter { it != gone }.take(2)
+        val (one, two) = on.first() to on.last()
+        return floatArrayOf((event.getRawX(one) + event.getRawX(two)) / 2, (event.getRawY(one) + event.getRawY(two)) / 2,
+            Math.abs(event.getRawX(one) - event.getRawX(two)), Math.abs(event.getRawY(one) - event.getRawY(two)))
+    }
+    private fun take(at: FloatArray) {
+        grab = Grab(at[0], at[1], at[2], at[3], place.width, look.getInt("lines"), place.x + place.width / 2f, (place.y + place.height).toFloat())
+    }
+
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        val onLock = event.x >= width - button - 2 * TOP
+        val onLock = event.x >= width - button - 2 * TOP && event.y <= button + 2 * TOP
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                grabbed = event.rawX to event.rawY
-                start = place.x to place.y
-                pressed = onLock
+                pressed = held && onLock
+                later.removeCallbacks(letGo)
+                held = true
+                place()
+                take(fingers(event))
             }
-            MotionEvent.ACTION_MOVE -> if (!pressed) {
-                val (wide, high) = screen()
-                place.x = (start.first + event.rawX - grabbed.first).toInt().coerceIn(0, maxOf(0, wide - width))
-                place.y = (start.second + event.rawY - grabbed.second).toInt().coerceIn(0, maxOf(0, high - height))
-                windows.updateViewLayout(this, place)
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                pressed = false
+                resizing = true
+                place()
+                take(fingers(event))
             }
-            MotionEvent.ACTION_UP -> if (pressed) { if (onLock) lock() } else {
+            MotionEvent.ACTION_POINTER_UP -> {
+                if (event.pointerCount == 2) { resizing = false; place() }
+                take(fingers(event, event.actionIndex))
+            }
+            MotionEvent.ACTION_MOVE -> if (!pressed) grab?.let { from ->
+                val (x, y, apart, above) = fingers(event)
                 val (wide, high) = screen()
-                fun percent(part: Int, of: Int) = Math.round(part * 1000.0 / of) / 10.0
-                val x = percent(place.x + width / 2, wide)
-                val y = percent(place.y + height, high)
-                look.put("x", x).put("y", y)
-                moved(x, y)
+                val lines = Math.round(from.lines + (above - from.high) / ink.fontSpacing).coerceIn(1, 8)
+                val width = (from.width + apart - from.wide).coerceIn(minOf(dp(120), wide).toFloat(), wide.toFloat())
+                val middle = (from.middle + x - from.x).coerceIn(width / 2, wide - width / 2)
+                // Taller and lower by the same amount, so that it grows around the fingers.
+                val bottom = (from.bottom + y - from.y + (lines - from.lines) * ink.fontSpacing / 2).coerceIn(0f, high.toFloat())
+                look.put("lines", lines).put("width", width * 100.0 / wide).put("x", middle * 100.0 / wide).put("y", bottom * 100.0 / high)
+                place()
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                grab = null
+                resizing = false
+                place()
+                later.postDelayed(letGo, 3_000)
+                if (pressed) { if (onLock && event.actionMasked == MotionEvent.ACTION_UP) lock() } else {
+                    val (wide, high) = screen()
+                    fun percent(part: Double, of: Int) = Math.round(part * 1000.0 / of) / 10.0
+                    moved(JSONObject().put("x", percent(place.x + place.width / 2.0, wide)).put("y", percent((place.y + place.height).toDouble(), high))
+                        .put("width", percent(place.width.toDouble(), wide).coerceIn(10.0, 100.0)).put("lines", look.getInt("lines")))
+                }
             }
         }
         return true

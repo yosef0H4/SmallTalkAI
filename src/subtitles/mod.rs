@@ -21,8 +21,8 @@ use crate::config::{AppConfig, InferenceDevice};
 use anyhow::{Context, Result};
 use std::path::PathBuf;
 
-/// A small English and Chinese model that writes each word as it is spoken, with punctuation.
-pub const RECOMMENDED: &str = "x-asr-160ms-int8.onnx";
+/// A small English model that writes each word as it is spoken, sooner than any other here.
+pub const RECOMMENDED: &str = "realtime_eou_120m-v1-q4_k.gguf";
 /// Also word by word, with many languages, and four times larger.
 pub const LARGER: &str = "nemotron-3.5-asr-streaming-0.6b-q4_k.gguf";
 /// Models up to this size keep up on two threads.
@@ -40,7 +40,13 @@ pub fn choice(config: &AppConfig) -> Result<(PathBuf, InferenceDevice, Option<us
         .with_context(|| crate::localization::tr("subtitles.missing"))?
         .len();
     let device = config.subtitles.device;
-    let threads = (size <= SMALL_MODEL && device == InferenceDevice::Cpu).then_some(2);
+    let threads = if crate::models::model_engine(model(config)) == "sherpa" {
+        // One core of a computer is plenty. A phone's are slower, and live text cannot wait.
+        let most = if cfg!(target_os = "android") { 4 } else { 1 };
+        Some(crate::infer::processor::fast_cores().min(most))
+    } else {
+        (size <= SMALL_MODEL && device == InferenceDevice::Cpu).then_some(2)
+    };
     Ok((path, device, threads))
 }
 

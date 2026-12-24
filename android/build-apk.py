@@ -164,8 +164,13 @@ def rune_sources() -> Path:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--vulkan-build", type=Path, help="Path to a CrispASR Android Vulkan CMake build")
-    parser.add_argument("--parakeet-build", type=Path, help="Path to a Parakeet Android CMake build")
+    engines = ANDROID / ".cache"
+    parser.add_argument("--vulkan-build", type=Path, default=engines / "vulkan-arm64",
+                        help="Path to a CrispASR Android Vulkan CMake build")
+    parser.add_argument("--parakeet-build", type=Path, default=engines / "parakeet-arm64",
+                        help="Path to a Parakeet Android CMake build")
+    parser.add_argument("--processor-only", action="store_true",
+                        help="Download a CrispASR release without GPU support instead of using --vulkan-build")
     parser.add_argument("--dawn", type=Path, help="libonnxruntime.so from scripts/build-dawn-runtime.py --android: "
                         "read aloud and image text can then use the GPU")
     parser.add_argument("--worker-abi", default="arm64-v8a", choices=("arm64-v8a", "x86_64"),
@@ -184,12 +189,12 @@ def main() -> None:
         "libggml-base.so": "ggml/src",
         "libggml-cpu.so": "ggml/src",
     }
-    if args.vulkan_build:
+    if not args.processor_only:
         libraries["libggml-vulkan.so"] = "ggml/src/ggml-vulkan"
         sources = {name: args.vulkan_build / folder / name for name, folder in libraries.items()}
         for source in sources.values():
             if not source.is_file():
-                parser.error(f"Missing Vulkan runtime library: {source}")
+                parser.error(f"Missing Vulkan runtime library: {source}. Run android/build-engines.sh first.")
         for name, source in sources.items():
             run(strip, "--strip-unneeded", "-o", jni / name, source)
     else:
@@ -212,17 +217,23 @@ def main() -> None:
         name = f"libggml-cpu-{feature}.so"
         source = cache / f"cpu-{feature}-arm64/ggml/src/libggml-cpu.so"
         (jni / name).unlink(missing_ok=True)
-        if args.vulkan_build and source.is_file():
+        if not args.processor_only and source.is_file():
             run(strip, "--strip-unneeded", "-o", jni / name, source)
         else:
             print(f"without {name}: speech on the processor is slower on newer phones")
-    if args.parakeet_build:
-        native = args.parakeet_build / "libparakeet.so"
-        if not native.is_file():
-            parser.error(f"Missing Android Parakeet library: {native}")
-        run(strip, "--strip-unneeded", "-o", jni / native.name, native)
-    else:
-        (jni / "libparakeet.so").unlink(missing_ok=True)
+    # The usual model for subtitles needs Parakeet, so there is no app without it.
+    native = args.parakeet_build / "libparakeet.so"
+    if not native.is_file():
+        parser.error(f"Missing Android Parakeet library: {native}. Run android/build-engines.sh first.")
+    run(strip, "--strip-unneeded", "-o", jni / native.name, native)
+    for feature in ("dotprod", "i8mm"):
+        name = f"libparakeet-{feature}.so"
+        source = cache / f"parakeet-{feature}-arm64/libparakeet.so"
+        (jni / name).unlink(missing_ok=True)
+        if source.is_file():
+            run(strip, "--strip-unneeded", "-o", jni / name, source)
+        else:
+            print(f"without {name}: subtitles are slower on newer phones")
     omp = next((tools / "lib").rglob("linux/aarch64/libomp.so"))
     run(strip, "--strip-unneeded", "-o", jni / "libomp.so", omp)
 

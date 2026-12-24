@@ -1332,7 +1332,7 @@ fn print_shortcut_commands() -> Result<()> {
     println!("Switch delivery:  {} cycle-delivery", exe.display());
     println!("Toggle AI cleanup: {} toggle-cleanup", exe.display());
     println!("Subtitles:        {} subtitles", exe.display());
-    println!("Move subtitles:   {} subtitles-lock", exe.display());
+    println!("Lock subtitles:   {} subtitles-lock", exe.display());
     println!("Unload model:     {} unload-model", exe.display());
     println!("Start program:    systemctl --user start smalltalkai-linux.service");
     println!("Close program:    {} shutdown", exe.display());

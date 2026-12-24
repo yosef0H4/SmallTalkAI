@@ -219,16 +219,15 @@
   "notice.modelStuckStopped": "The model did not load after {seconds} s and was stopped",
   "subtitles.loading": "Loading…",
   "subtitles.listening": "Waiting for someone to talk…",
-  "subtitles.move": "Drag to move. Pull a side to make it wider. Then press the lock.",
+  "subtitles.move": "Drag the bar to move. Pull the corner to resize.",
   "subtitles.slow": "This model is too slow for subtitles on this computer. Choose the one with ★ in Settings.",
   "subtitles.missing": "Subtitles need a model. Download it in Settings, under Subtitles.",
   "subtitles.model_failed": "The subtitles model did not work.",
   "subtitles.off": "Subtitles off",
-  "subtitles.locked": "Subtitles locked. Unlock them in Settings.",
-  "subtitles.unlocked": "Drag the subtitles, then press the lock on them.",
-  "subtitles.not_on": "Turn subtitles on first.",
+  "subtitles.locked": "Subtitles locked. Clicks go through them.",
+  "subtitles.unlocked": "Subtitles unlocked. Point at them to move or resize.",
   "shortcut.subtitles_action": "Turn subtitles on or off",
-  "shortcut.subtitles_lock_action": "Move or lock the subtitles",
+  "shortcut.subtitles_lock_action": "Lock or unlock the subtitles",
   "menu.subtitles": "Turn subtitles on or off",
-  "menu.subtitlesLock": "Move or lock the subtitles"
+  "menu.subtitlesLock": "Lock or unlock the subtitles"
 }

@@ -2115,12 +2115,18 @@ fn handle_control(command: ShellCommand, context: ControlContext<'_>) -> ShellRe
             subtitles_state(subtitles.as_ref(), events)
         }
         ShellCommand::SubtitlesLock { locked } => {
-            let Some(running) = subtitles.as_mut() else {
-                overlay.notify_warning(tr("subtitles.not_on"), Duration::from_secs(3));
-                return ShellResponse::error(tr("subtitles.not_on"));
-            };
-            let locked = locked.unwrap_or(running.unlocked());
-            running.unlock(!locked);
+            let locked = locked.unwrap_or(!config.subtitles.locked);
+            let saved = AppConfig::update(|saved| {
+                saved.subtitles.locked = locked;
+                Ok(())
+            });
+            if let Err(error) = saved {
+                return ShellResponse::error(error.to_string());
+            }
+            config.subtitles.locked = locked;
+            if let Some(running) = subtitles.as_ref() {
+                running.configure(config);
+            }
             let notice = if locked {
                 "subtitles.locked"
             } else {
@@ -2167,13 +2173,9 @@ fn handle_background(result: BackgroundResult, context: &mut BackgroundContext<'
             context.overlay.notify_warning(text, Duration::from_secs(8));
         }
         BackgroundResult::Subtitles(subtitles::News::Locked) => {
-            if let Some(running) = context.subtitles.as_mut() {
-                running.unlock(false);
-                context
-                    .overlay
-                    .notify_info(tr("subtitles.locked"), Some(Duration::from_secs(4)));
-                subtitles_state(context.subtitles.as_ref(), context.events);
-            }
+            context
+                .overlay
+                .notify_info(tr("subtitles.locked"), Some(Duration::from_secs(4)));
         }
         BackgroundResult::Subtitles(subtitles::News::Failed(text)) => {
             context.overlay.notify_error(text, Duration::from_secs(8));

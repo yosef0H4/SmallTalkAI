@@ -1,5 +1,7 @@
 //! Runs real sound through a real model at the speed it would be heard, without a window.
 //!
+//! With SUBTITLES_REAL_TIME set it takes as long as the sound, to see what waiting costs.
+//!
 //! SUBTITLES_MODEL=model.gguf SUBTITLES_RUNTIME=folder SUBTITLES_WAV=16khz-mono.wav \
 //!     cargo test --release --test subtitles_live -- --ignored --nocapture
 use smalltalkai::capture::inference_supervisor::{WorkerConfig, WorkerSupervisor};
@@ -48,14 +50,20 @@ fn a_model_keeps_up() {
     }
     let (mut at, mut busy, mut passes) = (0, Duration::ZERO, 0);
     let mut shown = Default::default();
+    let real_time = std::env::var_os("SUBTITLES_REAL_TIME").is_some();
+    let began = Instant::now();
     // Time stands still while nothing runs, and moves on by as long as each pass took.
     while at < sound.len() + 16_000 * 6 {
-        let step = 1_600;
+        let step = if real_time { 160 } else { 1_600 };
         let packet: Vec<i16> = (at..at + step)
             .map(|index| sound.get(index).copied().unwrap_or(0))
             .collect();
         live.push(&packet);
         at += step;
+        if real_time {
+            let due = Duration::from_millis(at as u64 / 16);
+            std::thread::sleep(due.saturating_sub(began.elapsed()));
+        }
         let piece = live.streams().then(|| live.take_piece()).flatten();
         let line = if live.streams() {
             None
@@ -75,8 +83,10 @@ fn a_model_keeps_up() {
             let packet: Vec<i16> = (at..at + during)
                 .map(|index| sound.get(index).copied().unwrap_or(0))
                 .collect();
-            live.push(&packet);
-            at += during;
+            if !real_time {
+                live.push(&packet);
+                at += during;
+            }
             if piece.is_some() {
                 live.wrote(&text);
             } else {
@@ -86,8 +96,12 @@ fn a_model_keeps_up() {
         let caption = live.caption();
         if caption != shown {
             println!(
-                "{:6.1}s  {}\x1b[2m{}\x1b[0m",
-                at as f32 / 16_000.0,
+                "{:6.2}s  {}\x1b[2m{}\x1b[0m",
+                if real_time {
+                    began.elapsed().as_secs_f32()
+                } else {
+                    at as f32 / 16_000.0
+                },
                 caption.settled.replace('\n', " / "),
                 caption.unsure
             );

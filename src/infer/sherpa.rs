@@ -102,7 +102,7 @@ fn open_library(path: &Path) -> Result<Library> {
 
 impl Sherpa {
     /// `model` is the encoder; its other files are beside it, see [`crate::models::parts`].
-    pub fn load(runtime: &Path, model: &Path) -> Result<Self> {
+    pub fn load(runtime: &Path, model: &Path, threads: usize) -> Result<Self> {
         let library = library_path(&runtime.components().collect::<PathBuf>());
         let onnx = open_library(&library.with_file_name(if cfg!(windows) {
             "onnxruntime.dll"
@@ -149,8 +149,7 @@ impl Sherpa {
                 paraformer: [null(); 2],
                 zipformer2_ctc: null(),
                 tokens: tokens.as_ptr(),
-                // The pieces are so small that more threads mostly wait for each other.
-                threads: 1,
+                threads: threads as c_int,
                 provider: c"cpu".as_ptr(),
                 debug: 0,
                 // Without it, the library opens the encoder one time more to find out.

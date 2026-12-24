@@ -98,29 +98,17 @@ pub struct CrispAsr {
 /// as the one every phone can run, so the engine then uses it instead of loading that one.
 #[cfg(target_os = "android")]
 fn preload_processor_library(engine: &Path) {
-    use std::arch::is_aarch64_feature_detected;
-    if !is_aarch64_feature_detected!("dotprod") {
-        return;
-    }
-    let builds: &[&str] = if is_aarch64_feature_detected!("i8mm") {
-        &["libggml-cpu-i8mm.so", "libggml-cpu-dotprod.so"]
-    } else {
-        &["libggml-cpu-dotprod.so"]
-    };
-    for name in builds {
-        let path = engine.with_file_name(name);
-        if !path.is_file() {
-            continue;
-        }
+    let folder = engine.parent().unwrap_or(engine);
+    for path in super::faster_builds(folder, "ggml-cpu") {
         // SAFETY: the app ships this library, and it only uses instructions checked above.
         match unsafe { Library::new(&path) } {
             Ok(library) => {
-                tracing::info!(name, "processor code for newer cores");
+                tracing::info!(path = %path.display(), "processor code for newer cores");
                 // The engine uses it until the process ends.
                 std::mem::forget(library);
                 return;
             }
-            Err(error) => tracing::warn!(name, %error, "loading processor code"),
+            Err(error) => tracing::warn!(path = %path.display(), %error, "loading processor code"),
         }
     }
 }

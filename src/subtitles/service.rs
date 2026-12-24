@@ -36,7 +36,6 @@ pub struct Subtitles {
     window: Arc<Window>,
     worker_pid: Arc<AtomicU32>,
     finished: Receiver<()>,
-    unlocked: bool,
 }
 impl Subtitles {
     pub fn start(config: &AppConfig, news: impl Fn(News) + Clone + Send + 'static) -> Result<Self> {
@@ -44,18 +43,24 @@ impl Subtitles {
         let worker_pid = worker.pid_tracker();
         let window_news = news.clone();
         let window = Arc::new(Window::spawn(look(config), move |touched| {
-            let place = match touched {
-                Touched::Moved(place) => place,
-                Touched::Locked => return window_news(News::Locked),
-            };
             // The file is the only place this is kept. The service hears about the change.
             let saved = AppConfig::update(|config| {
                 let subtitles = &mut config.subtitles;
-                (subtitles.x, subtitles.y, subtitles.width) = (place.x, place.y, place.width);
+                match touched {
+                    Touched::Moved(place, lines) => {
+                        (subtitles.x, subtitles.y, subtitles.width) =
+                            (place.x, place.y, place.width);
+                        subtitles.lines = lines as u32;
+                    }
+                    Touched::Locked => subtitles.locked = true,
+                }
                 Ok(())
             });
             if let Err(error) = saved {
                 tracing::warn!(%error, "saving where the subtitles are");
+            }
+            if touched == Touched::Locked {
+                window_news(News::Locked);
             }
         })?);
         let (commands, receiver) = unbounded();
@@ -82,7 +87,6 @@ impl Subtitles {
             window,
             worker_pid,
             finished,
-            unlocked: false,
         })
     }
 
@@ -94,20 +98,13 @@ impl Subtitles {
     pub fn sound_changed(&self) {
         self.send(Command::SoundChanged);
     }
-    pub fn unlocked(&self) -> bool {
-        self.unlocked
-    }
-    /// "off", "on" or "unlocked", as the shells and Settings know it.
+    /// "off" or "on", as the shells and Settings know it.
     pub fn state(running: Option<&Self>) -> &'static str {
-        match running {
-            None => "off",
-            Some(running) if running.unlocked => "unlocked",
-            Some(_) => "on",
+        if running.is_some() {
+            "on"
+        } else {
+            "off"
         }
-    }
-    pub fn unlock(&mut self, unlocked: bool) {
-        self.unlocked = unlocked;
-        self.window.unlock(unlocked);
     }
     fn send(&self, command: Command) {
         if let Some(commands) = &self.commands {
@@ -117,7 +114,11 @@ impl Subtitles {
 }
 impl Drop for Subtitles {
     fn drop(&mut self) {
-        self.window.unlock(false);
+        // Goes away even if the pointer is on it.
+        self.window.set_look(Look {
+            locked: true,
+            ..Default::default()
+        });
         self.window.show(Caption::default());
         self.commands = None;
         // The thread may be waiting for a model that is loading or stuck.
@@ -323,8 +324,13 @@ impl Running {
             anyhow::Ok(())
         };
         load().with_context(|| tr("subtitles.model_failed"))?;
-        self.status(&tr("subtitles.listening"));
-        Ok(Instant::now() + Duration::from_secs(2))
+        let (hint, seconds) = if self.config.subtitles.locked {
+            ("subtitles.listening", 2)
+        } else {
+            ("subtitles.move", 5)
+        };
+        self.status(&tr(hint));
+        Ok(Instant::now() + Duration::from_secs(seconds))
     }
 
     fn status(&mut self, text: &str) {

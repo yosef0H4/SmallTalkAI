@@ -129,6 +129,9 @@ fn prepare(s: &App, cx: &mut Cx<App>) {
     if let Some([width, _]) = s.open.as_deref().and_then(|id| cx.layout_size(id)) {
         s.popup_width.set(width);
     }
+    let open = s.open.as_deref();
+    s.popup_at
+        .set(open.and_then(|id| cx.window_layout_with(id, |at| at)));
 }
 fn view(s: &App, cx: &mut Cx<App>) -> El {
     if !phone() {

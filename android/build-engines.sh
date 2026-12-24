@@ -48,7 +48,12 @@ if [ ! -d "$cache/parakeet" ]; then
     git -C "$cache/parakeet" checkout 5c9b0fbbd8e611d88e47d7e1ebae9bca9b447e8f
     git -C "$cache/parakeet" submodule update --init --recursive
 fi
-cmake -S "$cache/parakeet" -B "$cache/parakeet-arm64" "${android[@]}" -DBUILD_SHARED_LIBS=OFF \
-    -DPARAKEET_SHARED=ON -DPARAKEET_BUILD_CLI=OFF -DPARAKEET_BUILD_SERVER=OFF -DPARAKEET_BUILD_TESTS=OFF \
-    -DGGML_OPENMP=OFF "-DCMAKE_SHARED_LINKER_FLAGS=-Wl,--exclude-libs,ALL -Wl,-Bsymbolic"
-cmake --build "$cache/parakeet-arm64" --target parakeet --parallel "$jobs"
+# One build for every phone, and two for newer cores, as above.
+for build in parakeet: parakeet-dotprod:armv8.2-a+dotprod parakeet-i8mm:armv8.2-a+dotprod+i8mm; do
+    folder="$cache/${build%%:*}-arm64"
+    cmake -S "$cache/parakeet" -B "$folder" "${android[@]}" -DBUILD_SHARED_LIBS=OFF \
+        -DPARAKEET_SHARED=ON -DPARAKEET_BUILD_CLI=OFF -DPARAKEET_BUILD_SERVER=OFF -DPARAKEET_BUILD_TESTS=OFF \
+        -DGGML_OPENMP=OFF "-DGGML_CPU_ARM_ARCH=${build#*:}" \
+        "-DCMAKE_SHARED_LINKER_FLAGS=-Wl,--exclude-libs,ALL -Wl,-Bsymbolic"
+    cmake --build "$folder" --target parakeet --parallel "$jobs"
+done

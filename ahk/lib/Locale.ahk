@@ -1,5 +1,5 @@
 ; Generated from assets/locales and assets/tray-menu.json. Run python scripts/locales.py.
-; catalog-sha256: 4694dfec1e292938368de5a0923f237b1307743bde569c5c6c464cbfcdfe8718
+; catalog-sha256: a7433025092b33f83d2b43ccc510a287eb60055734d485a8d4a16e16a112c03f
 UiSetLanguage(language := "auto") {
     global SmallTalkAIUiLocale
     if language = "auto"
@@ -229,18 +229,17 @@ UiText(id, args := unset) {
         "notice.modelStuckStopped", "The model did not load after {seconds} s and was stopped",
         "subtitles.loading", "Loading…",
         "subtitles.listening", "Waiting for someone to talk…",
-        "subtitles.move", "Drag to move. Pull a side to make it wider. Then press the lock.",
+        "subtitles.move", "Drag the bar to move. Pull the corner to resize.",
         "subtitles.slow", "This model is too slow for subtitles on this computer. Choose the one with ★ in Settings.",
         "subtitles.missing", "Subtitles need a model. Download it in Settings, under Subtitles.",
         "subtitles.model_failed", "The subtitles model did not work.",
         "subtitles.off", "Subtitles off",
-        "subtitles.locked", "Subtitles locked. Unlock them in Settings.",
-        "subtitles.unlocked", "Drag the subtitles, then press the lock on them.",
-        "subtitles.not_on", "Turn subtitles on first.",
+        "subtitles.locked", "Subtitles locked. Clicks go through them.",
+        "subtitles.unlocked", "Subtitles unlocked. Point at them to move or resize.",
         "shortcut.subtitles_action", "Turn subtitles on or off",
-        "shortcut.subtitles_lock_action", "Move or lock the subtitles",
+        "shortcut.subtitles_lock_action", "Lock or unlock the subtitles",
         "menu.subtitles", "Turn subtitles on or off",
-        "menu.subtitlesLock", "Move or lock the subtitles"
+        "menu.subtitlesLock", "Lock or unlock the subtitles"
     )
     static arabic := Map(
         "notice.dictationLanguageFallback", "لا يوجد نموذج للغة {requested}. نستخدم {fallback}.",
@@ -463,18 +462,17 @@ UiText(id, args := unset) {
         "notice.modelStuckStopped", "لم يُحمَّل النموذج بعد {seconds} ث فأوقفناه",
         "subtitles.loading", "جارٍ التحميل…",
         "subtitles.listening", "في انتظار أن يتكلم أحد…",
-        "subtitles.move", "اسحب للنقل. اسحب الجانب للتوسيع. ثم اضغط القفل.",
+        "subtitles.move", "اسحب الشريط للنقل. اسحب الزاوية لتغيير الحجم.",
         "subtitles.slow", "هذا النموذج بطيء للترجمة على هذا الكمبيوتر. اختر الذي عليه ★ من الإعدادات.",
         "subtitles.missing", "تحتاج الترجمة إلى نموذج. نزّله من الإعدادات، من صفحة «الترجمة».",
         "subtitles.model_failed", "لم يعمل نموذج الترجمة.",
         "subtitles.off", "توقفت الترجمة",
-        "subtitles.locked", "تم قفل الترجمة. افتح القفل من الإعدادات.",
-        "subtitles.unlocked", "اسحب الترجمة، ثم اضغط القفل الذي عليها.",
-        "subtitles.not_on", "شغّل الترجمة أولًا.",
+        "subtitles.locked", "تم قفل الترجمة. النقر يمر من خلالها.",
+        "subtitles.unlocked", "تم فتح القفل. أشر إلى الترجمة لنقلها أو تغيير حجمها.",
         "shortcut.subtitles_action", "تشغيل الترجمة أو إيقافها",
-        "shortcut.subtitles_lock_action", "نقل الترجمة أو قفلها",
+        "shortcut.subtitles_lock_action", "قفل الترجمة أو فتحها",
         "menu.subtitles", "تشغيل الترجمة أو إيقافها",
-        "menu.subtitlesLock", "نقل الترجمة أو قفلها"
+        "menu.subtitlesLock", "قفل الترجمة أو فتحها"
     )
     if !IsSet(SmallTalkAIUiLocale)
         UiSetLanguage()

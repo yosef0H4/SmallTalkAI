@@ -175,6 +175,7 @@ fn subtitles() -> Result<Value> {
         "x":subtitles.x,
         "y":subtitles.y,
         "width":subtitles.width,
+        "locked":subtitles.locked,
     }))
 }
 

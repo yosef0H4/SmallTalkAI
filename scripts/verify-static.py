@@ -375,8 +375,10 @@ need("scripts/test-media-oneshot.py", "desktop_reader", "desktop_capture", "sign
 need("reader/crates/reader-core/src/secrets.rs", "capture-auth-{instance}-{pid}", "capture_credentials_are_scoped_to_profile_and_process")
 # Subtitles: one engine, thin windows, plain choices.
 need("src/subtitles/service.rs", "News::Locked")
-need("src/subtitles/panel.rs", "struct Lock", "enum Touched")
-need("src/subtitles/window_win32.rs", "WS_EX_TRANSPARENT", "WS_EX_NOACTIVATE", "HTCLIENT")
+need("src/subtitles/panel.rs", "struct Handles", "struct Grab", "enum Touched")
+need("src/subtitles/window_win32.rs", "WS_EX_TRANSPARENT", "WS_EX_NOACTIVATE", "is_held")
+# Waiting for the next piece of sound must not keep cores busy.
+need("src/capture/inference_supervisor.rs", '"OMP_WAIT_POLICY", "PASSIVE"')
 # Windows drops this sound after 30 ms, so it is read at every signal.
 need("src/capture/computer_sound.rs", "app_process", "AUDCLNT_STREAMFLAGS_EVENTCALLBACK")
 need("src/subtitles/live.rs", "fn take_piece(", "PIECES_TOO_FAR_BEHIND")
@@ -387,6 +389,8 @@ for path in ("src/subtitles/live.rs", "src/subtitles/service.rs", "src/subtitles
 need("ahk/lib/Tray.ahk", '"subtitles-lock"')
 # A person picks the CPU or the GPU; nothing picks for them later.
 forbid("src/config.rs", "InferenceDevice::Auto", "auto_inference_device")
+# The usual model for subtitles cannot start on a phone without Parakeet.
+need("android/build-apk.py", "Missing Android Parakeet library", "libparakeet-{feature}.so")
 checks.append("subtitles share one engine; every model runs where the person chose")
 if errors:
     print("STATIC VERIFY FAILED")

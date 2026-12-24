@@ -680,9 +680,18 @@ pub struct SubtitlesConfig {
     /// Percent. 0 shows only the words, 100 hides what is behind them.
     pub background: u32,
     /// Percent of the screen: the middle of the subtitles, their lower edge, and their width.
+    #[serde(serialize_with = "tenths")]
     pub x: f32,
+    #[serde(serialize_with = "tenths")]
     pub y: f32,
+    #[serde(serialize_with = "tenths")]
     pub width: f32,
+    /// Keeps them where they are, and lets clicks through to what is behind them.
+    pub locked: bool,
+}
+/// Writes 42.6 instead of 42.599998474121094.
+fn tenths<S: serde::Serializer>(value: &f32, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.serialize_f64((f64::from(*value) * 10.0).round() / 10.0)
 }
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -712,6 +721,7 @@ impl Default for SubtitlesConfig {
             } else {
                 50.0
             },
+            locked: false,
         }
     }
 }

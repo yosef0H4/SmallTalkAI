@@ -6,7 +6,7 @@ const INK: [u32; 3] = [0xff, 0xff, 0xff];
 /// Words that may still change.
 const UNSURE: [u32; 3] = [0xa9, 0xc6, 0xe6];
 const BACKGROUND: [u32; 3] = [0x17, 0x16, 0x1f];
-const FRAME: u32 = 0xff3b_7ab8;
+/// Inside of the padlock.
 /// Text is drawn in these on black, so each pixel says how much of both covers it.
 pub const SETTLED_MASK: u32 = 0xff_0000;
 pub const UNSURE_MASK: u32 = 0x00_ff00;
@@ -14,8 +14,9 @@ pub const UNSURE_MASK: u32 = 0x00_ff00;
 /// What the user did to the window itself.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Touched {
-    Moved(Place),
-    /// Pressed the lock, so the window lets clicks through again.
+    /// Moved, or changed in width or number of lines.
+    Moved(Place, usize),
+    /// Pressed the lock, so the window lets clicks through from now on.
     Locked,
 }
 
@@ -26,7 +27,9 @@ pub struct Look {
     pub text_size: u32,
     pub lines: usize,
     pub background: u32,
-    /// Shown while the window can be moved and nobody speaks.
+    /// Clicks go through the window to what is behind it.
+    pub locked: bool,
+    /// Tells how the buttons work, when there are no words.
     pub hint: String,
 }
 /// Percent of the screen: middle, lower edge and width.
@@ -47,6 +50,7 @@ impl Look {
             text_size: config.text_size,
             lines: config.lines as usize,
             background: config.background,
+            locked: config.locked,
             hint: hint.to_owned(),
         }
     }
@@ -190,94 +194,195 @@ fn wrap_paragraph(
         .collect()
 }
 
-/// The button that locks the window, shown while it can be moved.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
-pub struct Lock {
-    x: i32,
-    y: i32,
-    side: i32,
+/// How many lines a window of this height has room for.
+pub fn lines_in(height: i32, line_height: i32) -> usize {
+    let lines = (height - 2 * padding(line_height).1 + line_height / 2) / line_height.max(1);
+    let range = crate::config::SubtitlesConfig::LINES;
+    (lines.max(0) as usize).clamp(*range.start() as usize, *range.end() as usize)
 }
-impl Lock {
-    /// In the upper right corner, as tall as a line of text.
-    pub fn new(width: i32, line_height: i32) -> Self {
-        let side = line_height.max(18);
+
+/// Left, top, right and lower edge, from the upper left corner of the box with the words.
+type Rect = (i32, i32, i32, i32);
+
+/// The height of a button, for 96 dots per inch.
+pub const BUTTON: i32 = 16;
+
+/// What can be pressed. The rest of the subtitles lets every click through.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Part {
+    Move,
+    Lock,
+    Resize,
+}
+/// The buttons of the subtitles: a bar to move them, a lock, and a corner to pull.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Handles {
+    size: (i32, i32),
+    mover: Rect,
+    lock: Rect,
+    corner: Rect,
+}
+impl Handles {
+    pub const NONE: Self = Self {
+        size: (0, 0),
+        mover: (0, 0, 0, 0),
+        lock: (0, 0, 0, 0),
+        corner: (0, 0, 0, 0),
+    };
+    /// For a box at `at` (left and upper edge) on a screen. `side` is the height of a button.
+    pub fn new(at: (i32, i32), size: (i32, i32), side: i32, screen: (i32, i32)) -> Self {
+        // Two small tabs above the box, and the mark of the corner inside of it.
+        let top = -side.min(at.1.max(0));
+        let across = (3 * side).min((size.0 - 2 * side).max(side));
+        let left = (size.0 - across) / 2;
+        let corner = (
+            (size.0 - side).min(screen.0 - at.0 - side),
+            (size.1 - side).min(screen.1 - at.1 - side),
+        );
+        let button = |x, y, width| (x, y, x + width, y + side);
         Self {
-            x: width - side - padding(line_height).0.max(10),
-            y: padding(line_height).1.max(4),
-            side,
+            size,
+            mover: button(left, top, across),
+            lock: button(size.0 - side, top, side),
+            corner: button(corner.0, corner.1, side),
         }
     }
-    pub fn contains(self, x: i32, y: i32) -> bool {
-        (self.x..self.x + self.side).contains(&x) && (self.y..self.y + self.side).contains(&y)
+    pub fn all(&self) -> [(Part, Rect); 3] {
+        [
+            (Part::Lock, self.lock),
+            (Part::Resize, self.corner),
+            (Part::Move, self.mover),
+        ]
     }
-    /// How much narrower the text is, so that it never runs under the button.
-    fn room(self) -> i32 {
-        self.side + 6
+    pub fn at(&self, x: i32, y: i32) -> Option<Part> {
+        let inside = |area: Rect| (area.0..area.2).contains(&x) && (area.1..area.3).contains(&y);
+        let part = self.all().into_iter().find(|(_, area)| inside(*area));
+        part.map(|(part, _)| part)
     }
-    /// A raised button with a padlock.
-    fn draw(self, pixels: &mut [u32], stride: usize, size: (i32, i32)) {
-        const LIGHT: u32 = 0xffff_ffff;
-        const DARK: u32 = 0xff17_161f;
-        const FACE: u32 = 0xffd8_d5cd;
-        const PADLOCK: [&[u8; 9]; 11] = [
-            b"..#####..",
-            b".##...##.",
-            b".#.....#.",
-            b".#.....#.",
-            b"#########",
-            b"#ooooooo#",
-            b"#ooo#ooo#",
-            b"#ooo#ooo#",
-            b"#ooo#ooo#",
-            b"#ooooooo#",
-            b"#########",
+    /// The box together with its buttons.
+    pub fn bounds(&self) -> Rect {
+        self.all()
+            .into_iter()
+            .fold((0, 0, self.size.0, self.size.1), |all, (_, area)| {
+                (
+                    all.0.min(area.0),
+                    all.1.min(area.1),
+                    all.2.max(area.2),
+                    all.3.max(area.3),
+                )
+            })
+    }
+    /// Draws the buttons into a picture of [`Self::bounds`]: small marks in one soft colour, on
+    /// what the box is made of.
+    pub fn draw(&self, pixels: &mut [u32], stride: usize) {
+        const MARK: u32 = 0xffb4_b2ae;
+        const PADLOCK: [&[u8; 7]; 8] = [
+            b"..###..", b".#...#.", b".#...#.", b"#######", b"#######", b"###.###", b"#######",
+            b"#######",
         ];
-        let mut put = |x: i32, y: i32, color: u32| {
-            if (0..size.0).contains(&x) && (0..size.1).contains(&y) {
-                pixels[y as usize * stride + x as usize] = color;
+        let bounds = self.bounds();
+        let height = bounds.3 - bounds.1;
+        for (part, area) in self.all() {
+            let (wide, high) = (area.2 - area.0, area.3 - area.1);
+            let line = (high / 16).max(1);
+            // Nearly nothing still catches the pointer, and leaves the words as they are.
+            let alpha = if part == Part::Resize { 1 } else { 170 };
+            let channel = |index: usize| BACKGROUND[index] * alpha / 255;
+            let behind = alpha << 24 | channel(0) << 16 | channel(1) << 8 | channel(2);
+            let mut fill = |left: i32, top: i32, right: i32, lower: i32, color: u32| {
+                for y in top.max(0)..lower.min(high) {
+                    for x in left.max(0)..right.min(wide) {
+                        let (x, y) = (area.0 - bounds.0 + x, area.1 - bounds.1 + y);
+                        if (0..stride as i32).contains(&x) && (0..height).contains(&y) {
+                            pixels[y as usize * stride + x as usize] = color;
+                        }
+                    }
+                }
+            };
+            // On Wayland the words are in this picture already.
+            if part != Part::Resize || cfg!(windows) {
+                fill(0, 0, wide, high, behind);
             }
-        };
-        let last = self.side - 1;
-        for y in 0..=last {
-            for x in 0..=last {
-                let color = if x == last || y == last {
-                    DARK
-                } else if x == 0 || y == 0 {
-                    LIGHT
-                } else {
-                    FACE
-                };
-                put(self.x + x, self.y + y, color);
-            }
-        }
-        let scale = ((self.side - 5) / 11).max(1);
-        let left = self.x + (self.side - 9 * scale) / 2;
-        let top = self.y + (self.side - 11 * scale) / 2;
-        for y in 0..11 * scale {
-            for x in 0..9 * scale {
-                match PADLOCK[(y / scale) as usize][(x / scale) as usize] {
-                    b'#' => put(left + x, top + y, DARK),
-                    b'o' => put(left + x, top + y, FRAME),
-                    _ => {}
+            match part {
+                Part::Move => {
+                    let (left, top) = (wide * 3 / 10, high / 2);
+                    fill(left, top - line, wide - left, top + line, MARK);
+                }
+                Part::Resize => {
+                    let end = high - 4 * line;
+                    for step in [0, 4 * line] {
+                        for at in 0..(end - 4 * line - step).max(0) {
+                            let (x, y) = (4 * line + step + at, end - 1 - at);
+                            fill(x, y, x + line, y + 1, MARK);
+                        }
+                    }
+                }
+                Part::Lock => {
+                    let scale = (high / 10).max(1);
+                    let (left, top) = ((wide - 7 * scale) / 2, (high - 8 * scale) / 2);
+                    for (y, row) in (0..).zip(PADLOCK) {
+                        for (x, _) in (0..).zip(row).filter(|(_, dot)| **dot == b'#') {
+                            let (x, y) = (left + x * scale, top + y * scale);
+                            fill(x, y, x + scale, y + scale, MARK);
+                        }
+                    }
                 }
             }
         }
     }
 }
 
+/// A button being held: which one, where the pointer took it, and the box at that time.
+#[derive(Debug, Clone, Copy)]
+pub struct Grab {
+    pub part: Part,
+    pub from: (i32, i32),
+    /// Left edge, lower edge and width.
+    pub at: (i32, i32, i32),
+    pub height: i32,
+}
+impl Grab {
+    /// Left edge, lower edge, width and lines with the pointer at `to`.
+    pub fn moved(
+        &self,
+        to: (i32, i32),
+        lines: usize,
+        line_height: i32,
+        screen: (i32, i32),
+    ) -> ((i32, i32, i32), usize) {
+        let step = (to.0 - self.from.0, to.1 - self.from.1);
+        let (left, bottom, width) = self.at;
+        if self.part != Part::Resize {
+            let left = (left + step.0).clamp(0, (screen.0 - width).max(0));
+            let lowest = screen.1.max(self.height);
+            let bottom = (bottom + step.1).clamp(self.height, lowest);
+            return ((left, bottom, width), lines);
+        }
+        let narrowest = screen.0 / 10;
+        let width = (width + step.0).clamp(narrowest, (screen.0 - left).max(narrowest));
+        // The upper left corner stays where it is.
+        let top = bottom - self.height;
+        let tall = |lines| height_of(lines, line_height);
+        let mut lines = lines_in(self.height + step.1, line_height);
+        while lines > 1 && top + tall(lines) > screen.1 {
+            lines -= 1;
+        }
+        ((left, top + tall(lines), width), lines)
+    }
+}
+
+/// How tall a box with this many lines is.
+pub fn height_of(lines: usize, line_height: i32) -> i32 {
+    lines as i32 * line_height + 2 * padding(line_height).1
+}
+
 /// How wide a line of text may be.
-pub fn text_width(width: i32, line_height: i32, lock: Option<Lock>) -> i32 {
-    (width - 2 * padding(line_height).0 - lock.map_or(0, Lock::room)).max(1)
+pub fn text_width(width: i32, line_height: i32) -> i32 {
+    (width - 2 * padding(line_height).0).max(1)
 }
 
 /// Turns drawn text into transparent, premultiplied pixels.
-pub fn finish(
-    pixels: &mut [u32],
-    stride: usize,
-    size: (i32, i32),
-    look: &Look,
-    lock: Option<Lock>,
-) {
+pub fn finish(pixels: &mut [u32], stride: usize, size: (i32, i32), look: &Look, held: bool) {
     let (width, height) = (size.0 as usize, size.1 as usize);
     let coverage = |pixel: u32| ((pixel >> 16) & 255).max((pixel >> 8) & 255);
     let mask: Vec<u32> = pixels
@@ -287,7 +392,7 @@ pub fn finish(
         .copied()
         .collect();
     let at = |x: usize, y: usize| mask[y * width + x];
-    let background = if lock.is_some() {
+    let background = if held {
         look.background.max(50)
     } else {
         look.background
@@ -325,24 +430,16 @@ pub fn finish(
             pixels[y * stride + x] = alpha << 24 | channel(0) << 16 | channel(1) << 8 | channel(2);
         }
     }
-    if let Some(lock) = lock {
-        let line = 2.min(width).min(height);
-        let grip = (height / 3).max(line);
+    if held {
+        // A thin line shows how large the box is.
+        const LINE: u32 = 0x6060_6060;
         for y in 0..height {
-            let row = &mut pixels[y * stride..y * stride + width];
-            if y < line || y >= height - line {
-                row.fill(FRAME);
+            for x in 0..width {
+                if y == 0 || y == height - 1 || x == 0 || x == width - 1 {
+                    pixels[y * stride + x] = LINE;
+                }
             }
-            // The sides are wider in the middle, where they can be pulled.
-            let side = if y >= (height - grip) / 2 && y < (height + grip) / 2 {
-                3 * line
-            } else {
-                line
-            };
-            row[..side.min(width)].fill(FRAME);
-            row[width - side.min(width)..].fill(FRAME);
         }
-        lock.draw(pixels, stride, size);
     }
 }
 
@@ -351,12 +448,17 @@ pub fn padding(line_height: i32) -> (i32, i32) {
     ((line_height / 2).max(6), (line_height / 5).max(3))
 }
 
+/// Whether the words tell how to use the buttons, so they have to be there.
+pub fn explains(caption: &Caption, look: &Look) -> bool {
+    !look.locked && !caption.is_empty() && caption.unsure == look.hint
+}
+
 /// What the window shows now, or nothing at all.
-pub fn shown(caption: &Caption, look: &Look, unlocked: bool) -> Option<Caption> {
+pub fn shown(caption: &Caption, look: &Look, held: bool) -> Option<Caption> {
     if !caption.is_empty() {
         return Some(caption.clone());
     }
-    unlocked.then(|| Caption {
+    held.then(|| Caption {
         settled: look.hint.clone(),
         unsure: String::new(),
     })
@@ -426,13 +528,53 @@ mod tests {
     }
 
     #[test]
-    fn the_lock_stays_clear_of_the_text_and_the_edge() {
-        for line_height in [12, 24, 90] {
-            let lock = Lock::new(600, line_height);
-            assert!(padding(line_height).0 + text_width(600, line_height, Some(lock)) <= lock.x);
-            assert!(lock.x + lock.side <= 590);
-            assert!(lock.contains(lock.x, lock.y) && !lock.contains(lock.x - 1, lock.y));
+    fn a_pulled_height_becomes_whole_lines() {
+        let pad = padding(24).1;
+        assert_eq!(lines_in(2 * 24 + 2 * pad, 24), 2);
+        assert_eq!(lines_in(2 * 24 + 2 * pad + 13, 24), 3);
+        assert_eq!((lines_in(0, 24), lines_in(9_000, 24)), (1, 8));
+    }
+
+    #[test]
+    fn the_buttons_can_be_reached_everywhere_on_the_screen() {
+        let screen = (1920, 1080);
+        for (at, size) in [
+            ((500, 900), (900, 80)),
+            ((0, 0), (192, 40)),
+            ((1000, 1000), (920, 80)),
+        ] {
+            let handles = Handles::new(at, size, BUTTON, screen);
+            for (part, area) in handles.all() {
+                assert!(at.0 + area.0 >= 0 && at.0 + area.2 <= screen.0, "{part:?}");
+                assert!(at.1 + area.1 >= 0 && at.1 + area.3 <= screen.1, "{part:?}");
+                assert_eq!(handles.at(area.0, area.1), Some(part));
+            }
+            // The words themselves are never in the way of a click.
+            assert_eq!(handles.at(size.0 / 4, size.1 / 2), None);
         }
+    }
+
+    #[test]
+    fn the_bar_moves_and_the_corner_resizes_from_the_upper_left() {
+        let line = 24;
+        let height = 2 * line + 2 * padding(line).1;
+        let grab = |part| Grab {
+            part,
+            from: (0, 0),
+            at: (100, 900, 800),
+            height,
+        };
+        let screen = (1920, 1080);
+        let moved = grab(Part::Move).moved((30, -50), 2, line, screen);
+        assert_eq!(moved, ((130, 850, 800), 2));
+        let moved = grab(Part::Move).moved((-900, 9_000), 2, line, screen);
+        assert_eq!(moved, ((0, 1080, 800), 2));
+        let pulled = grab(Part::Resize).moved((-200, line), 2, line, screen);
+        assert_eq!(pulled, ((100, 900 + line, 600), 3));
+        let ((left, bottom, width), lines) =
+            grab(Part::Resize).moved((9_000, 9_000), 2, line, screen);
+        assert_eq!((left, left + width), (100, 1920));
+        assert!(bottom <= 1080 && lines > 3);
     }
 
     #[test]
@@ -442,7 +584,7 @@ mod tests {
             ..Default::default()
         };
         let mut pixels = vec![0, SETTLED_MASK, UNSURE_MASK, 0, 0, 0, 0, 0];
-        finish(&mut pixels, 4, (4, 2), &look, None);
+        finish(&mut pixels, 4, (4, 2), &look, false);
         assert_eq!(pixels[1], 0xffff_ffff);
         assert_eq!(pixels[2], 0xffa9_c6e6);
         assert_eq!(pixels[7] >> 24, 127);

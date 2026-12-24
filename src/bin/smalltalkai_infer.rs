@@ -248,17 +248,76 @@ fn ensure_engine(engine: &mut Option<Engine>, args: &Args) -> Result<()> {
                 .context("loading CrispASR model")?,
             ),
             "sherpa" => Engine::Sherpa(
-                Sherpa::load(&args.runtime_dir, &args.model_path)
-                    .context("loading Sherpa model")?,
+                Sherpa::load(
+                    &args.runtime_dir,
+                    &args.model_path,
+                    args.threads.unwrap_or(1),
+                )
+                .context("loading Sherpa model")?,
             ),
-            _ => Engine::Parakeet(
-                ParakeetNative::load(&args.runtime_dir, &args.model_path)
-                    .context("loading Parakeet model")?,
-            ),
+            _ => {
+                // Parakeet always starts a thread for every core. Live subtitles run all the
+                // time, and are as quick on two cores for a tenth of the work.
+                #[cfg(windows)]
+                if let Some(cores) = args
+                    .threads
+                    .filter(|_| args.inference_device == InferenceDevice::Cpu)
+                {
+                    stay_on_cores(cores);
+                }
+                Engine::Parakeet(
+                    ParakeetNative::load(&args.runtime_dir, &args.model_path)
+                        .context("loading Parakeet model")?,
+                )
+            }
         });
         tracing::info!(model = %args.model_path.display(), "model load end");
     }
     Ok(())
+}
+/// Keeps this process on a few of the fastest cores. The last ones, as Windows itself likes the first.
+#[cfg(windows)]
+fn stay_on_cores(count: usize) {
+    use windows_sys::Win32::System::SystemInformation::{
+        GetSystemCpuSetInformation, SYSTEM_CPU_SET_INFORMATION,
+    };
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, SetProcessAffinityMask};
+    const SIZE: usize = std::mem::size_of::<SYSTEM_CPU_SET_INFORMATION>();
+    // SAFETY: the list holds as many bytes as Windows is told, and only whole entries are read.
+    unsafe {
+        let mut bytes = 0;
+        GetSystemCpuSetInformation(std::ptr::null_mut(), 0, &mut bytes, GetCurrentProcess(), 0);
+        let mut list =
+            vec![std::mem::zeroed::<SYSTEM_CPU_SET_INFORMATION>(); bytes as usize / SIZE];
+        let room = (list.len() * SIZE) as u32;
+        if GetSystemCpuSetInformation(list.as_mut_ptr(), room, &mut bytes, GetCurrentProcess(), 0)
+            == 0
+        {
+            return;
+        }
+        let mut cores: Vec<(u8, u8, u8)> = list
+            .iter()
+            .map(|entry| entry.Anonymous.CpuSet)
+            .filter(|cpu| cpu.Group == 0)
+            .map(|cpu| {
+                (
+                    cpu.EfficiencyClass,
+                    cpu.CoreIndex,
+                    cpu.LogicalProcessorIndex,
+                )
+            })
+            .collect();
+        cores.sort_unstable();
+        cores.dedup_by_key(|core| core.1);
+        let mask = cores
+            .iter()
+            .rev()
+            .take(count)
+            .fold(0, |mask, core| mask | 1_usize << core.2);
+        if mask != 0 {
+            SetProcessAffinityMask(GetCurrentProcess(), mask);
+        }
+    }
 }
 fn write_result(
     output: &mut impl std::io::Write,

@@ -134,6 +134,13 @@ pub struct App {
     pub typing: Option<String>,
     pub open: Option<String>,
     pub popup_width: Cell<f32>,
+    pub popup_size: Cell<(f32, f32)>,
+    /// Where the field of the open list is in its window.
+    pub popup_at: Cell<Option<[f32; 4]>>,
+    /// The window of a list that is open in a dialog.
+    pub list: Option<crate::window::List>,
+    /// The list that closed last, and when.
+    pub list_closed: Option<(String, std::time::Instant)>,
     /// How much larger everything is drawn. It grows with the window.
     pub zoom: Cell<f32>,
     pub lit: Option<usize>,
@@ -274,6 +281,10 @@ impl App {
             typing: None,
             open: None,
             popup_width: Cell::new(200.0),
+            popup_size: Cell::new((0.0, 0.0)),
+            popup_at: Cell::new(None),
+            list: None,
+            list_closed: None,
             zoom: Cell::new(1.0),
             lit: None,
             drag: None,

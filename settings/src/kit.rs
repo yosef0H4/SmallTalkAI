@@ -1014,7 +1014,11 @@ pub fn combo(
     face.focusable(true)
         .focus_ring(1.0, -3.0, th.off)
         .on_press(move |s: &mut App, tx: &mut Tx| {
-            s.open = if s.open.as_deref() == Some(&*own) {
+            // Pressing the field of an open list already closed its window.
+            let closed = s.list_closed.take().is_some_and(|(id, at)| {
+                id == own && at.elapsed() < std::time::Duration::from_millis(300)
+            });
+            s.open = if closed || s.open.as_deref() == Some(&*own) {
                 None
             } else {
                 Some(own.clone())
@@ -1122,14 +1126,22 @@ fn popup(
     );
     let values: Vec<Value> = found.into_iter().map(|choice| choice.value).collect();
     let width = s.popup_width.get();
+    s.popup_size.set((
+        width.max(if search { 220.0 } else { 80.0 }),
+        height + search_height + 2.0,
+    ));
     // Under its field, or above it when there is no room.
+    let body = body.w(width.max(if search { 220.0 } else { 80.0 }));
+    let body = if crate::window::listing() {
+        body.autofocus()
+    } else {
+        body.anchored(id.to_owned(), Side::Bottom, Align::Start, 0.0)
+            .modal_tx(true, |s: &mut App, _: &mut Tx| s.open = None)
+    };
     let body = body
-        .w(width.max(if search { 220.0 } else { 80.0 }))
-        .anchored(id.to_owned(), Side::Bottom, Align::Start, 0.0)
         .key("popup")
         .focusable(true)
         .focus_ring(0.0, 0.0, th.ink)
-        .modal_tx(true, |s: &mut App, _: &mut Tx| s.open = None)
         .on_key(move |s: &mut App, event: &KeyEvent, tx: &mut Tx| {
             let last = values.len().saturating_sub(1);
             let next = match event.key {

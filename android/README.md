@@ -15,10 +15,10 @@ You need the Android SDK with an NDK, a JDK 17 or later, Rust with the `aarch64-
 
 ```sh
 bash android/build-engines.sh   # once, and slow
-python3 android/build-apk.py --vulkan-build android/.cache/vulkan-arm64 --parakeet-build android/.cache/parakeet-arm64
+python3 android/build-apk.py
 ```
 
-Without the two engine folders, the script downloads a CrispASR release that runs on the processor only, and leaves Parakeet out. `--dawn` adds GPU reading and image text from `scripts/build-dawn-runtime.py --android`, which is a very large build. The APK goes to `artifacts/android/`.
+The script stops when an engine is missing. `--processor-only` downloads a CrispASR release without GPU support instead of using its build. `--dawn` adds GPU reading and image text from `scripts/build-dawn-runtime.py --android`, which is a very large build. The APK goes to `artifacts/android/`.
 
 `build-engines.sh` is a port of the Windows commands and has not been run on Linux yet.
 

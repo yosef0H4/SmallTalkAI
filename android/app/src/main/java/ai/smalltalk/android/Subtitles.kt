@@ -45,27 +45,23 @@ import org.json.JSONObject
 object Subtitles {
     const val OFF = "off"
     const val ON = "on"
-    const val UNLOCKED = "unlocked"
-
-    private var last = OFF
 
     /** The process may have ended on its own, and this one may have started after it. */
     fun state(context: Context): String {
         val running = (context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager).runningAppProcesses.orEmpty()
             .any { it.processName.endsWith(":subtitles") }
-        return if (!running) OFF else if (last == OFF) ON else last
+        return if (running) ON else OFF
     }
 
     /** Hears from the service: the new state, or that the subtitles were moved. */
-    private val news = Messenger(Handler(Looper.getMainLooper()) { message ->
-        message.data.getString("state")?.let { last = it }
+    private val news = Messenger(Handler(Looper.getMainLooper()) {
         Native.bring("changed", "", "", 2)
         true
     })
 
     fun intent(context: Context, action: String) = Intent(context, SubtitlesService::class.java).setAction(action).putExtra("news", news)
 
-    /** Settings asks this: {"on"}, {"locked"} or nothing, to only hear the state. */
+    /** Settings asks this: {"on"} or nothing, to only hear the state. */
     fun ask(context: Context, screen: Activity?, body: JSONObject): JSONObject {
         var state = state(context)
         if (body.has("on")) {
@@ -73,11 +69,7 @@ object Subtitles {
                 tell(context, "stop")
                 state = OFF
             } else if (state == OFF) (screen ?: context).startActivity(SubtitlesActivity.intent(context))
-        } else if (body.has("locked") && state != OFF) {
-            state = if (body.getBoolean("locked")) ON else UNLOCKED
-            tell(context, if (state == ON) "lock" else "unlock")
         }
-        last = state
         return JSONObject().put("state", state)
     }
 
@@ -182,7 +174,6 @@ class SubtitlesService : Service() {
     private var news: Messenger? = null
     private var window: SubtitlesWindow? = null
     private var projection: MediaProjection? = null
-    private var unlocked = false
     @Volatile private var plan = JSONObject()
     @Volatile private var running = false
 
@@ -201,8 +192,8 @@ class SubtitlesService : Service() {
         when (intent?.action) {
             "start" -> if (!running) begin(intent.getParcelableExtra("consent"))
             "stop" -> stop()
-            "lock" -> unlock(false)
-            "unlock" -> unlock(true)
+            "lock" -> lock(true)
+            "unlock" -> lock(false)
             "configure" -> if (running) runCatching { read() }.onFailure { fail(it.message.orEmpty()) }
         }
         // Stopped before it began, for example from an old notification.
@@ -217,8 +208,10 @@ class SubtitlesService : Service() {
             stop()
             return startActivity(SubtitlesActivity.intent(this))
         }
+        val changed = running && next.getBoolean("locked") != plan.getBoolean("locked")
         plan = next
         window?.look(next)
+        if (changed) (getSystemService(NOTIFICATION_SERVICE) as NotificationManager).notify(NOTICE, notification())
     }
 
     private fun begin(consent: Intent?) {
@@ -227,7 +220,7 @@ class SubtitlesService : Service() {
         try {
             read()
             val record = record(consent)
-            window = SubtitlesWindow(this, strings, ::moved) { unlock(false) }.also {
+            window = SubtitlesWindow(this, strings, ::moved) { lock(true) }.also {
                 it.look(plan)
                 it.status(strings.t("subtitles.loading"))
             }
@@ -269,6 +262,9 @@ class SubtitlesService : Service() {
         var active = SystemClock.elapsedRealtime()
         var failures = 0
         var warned = false
+        // Sound heard and time worked, for the log: whether this phone keeps up.
+        var heard = 0L
+        var worked = 0L
         fun load() {
             val now = plan
             val key = listOf("path", "gpu", "language", "threads").joinToString("|") { now.optString(it) }
@@ -282,12 +278,13 @@ class SubtitlesService : Service() {
         }
         try {
             load()
-            main.post { window?.status(strings.t("subtitles.listening"), clears = true) }
+            main.post { if (plan.getBoolean("locked")) window?.status(strings.t("subtitles.listening"), 2) else window?.status(strings.t("android.subtitles.move"), 5) }
             val packet = ShortArray(PACKET)
             while (running) {
                 var count = record.read(packet, 0, PACKET, AudioRecord.READ_BLOCKING)
                 var talking = false
                 while (count > 0) {
+                    heard += count * 1000L / Recorder.RATE
                     talking = Native.subtitlesHear(packet, count)
                     // Whatever waited during a pass goes in before the next one.
                     count = record.read(packet, 0, PACKET, AudioRecord.READ_NON_BLOCKING)
@@ -301,7 +298,14 @@ class SubtitlesService : Service() {
                     Native.unload()
                     loaded = null
                 }
-                val text = Native.subtitlesText() ?: continue
+                val answer = Native.subtitlesText()
+                worked += SystemClock.elapsedRealtime() - now
+                if (heard >= 20_000) {
+                    if (worked > 500) Log.add(this, "Subtitles: worked ${worked * 100 / heard}% of the last ${heard / 1000} s")
+                    heard = 0
+                    worked = 0
+                }
+                val text = answer ?: continue
                 if (text.startsWith('\u0002')) {
                     Log.add(this, "Subtitles: ${text.substring(1)}")
                     check(++failures < 3) { strings.t("subtitles.model_failed") }
@@ -321,20 +325,21 @@ class SubtitlesService : Service() {
         }
     }
 
-    private fun unlock(value: Boolean) {
-        if (!running || unlocked == value) return
-        unlocked = value
-        window?.unlock(value)
-        (getSystemService(NOTIFICATION_SERVICE) as NotificationManager).notify(NOTICE, notification())
-        tell(if (value) Subtitles.UNLOCKED else Subtitles.ON)
+    private fun lock(value: Boolean) {
+        if (!running) return
+        if (value) say(strings.t("android.subtitles.locked"))
+        save(JSONObject().put("locked", value)) { read() }
     }
+    private fun moved(place: JSONObject) = save(place) {}
 
     /** The settings file is the only place this is kept. */
-    private fun moved(x: Double, y: Double) {
-        plan.put("x", x).put("y", y)
-        Opener.background.execute {
-            runCatching { Native.ask("set", JSONObject().put("subtitles.x", x).put("subtitles.y", y)) }
-            main.post { tell(null) }
+    private fun save(values: JSONObject, then: () -> Unit) = Opener.background.execute {
+        val changes = JSONObject()
+        for (name in values.keys()) changes.put("subtitles.$name", values.get(name))
+        val saved = runCatching { Native.ask("set", changes) }
+        main.post {
+            saved.onSuccess { if (running) runCatching(then) }.onFailure { say(it.message.orEmpty()) }
+            tell(null)
         }
     }
 
@@ -379,8 +384,8 @@ class SubtitlesService : Service() {
         return Notification.Builder(this, CHANNEL).setSmallIcon(R.drawable.key_subtitles).setOngoing(true)
             .setContentTitle(getString(R.string.subtitles)).setContentText("SmallTalkAI")
             .setContentIntent(PendingIntent.getActivity(this, 0, Intent(this, SetupActivity::class.java), PendingIntent.FLAG_IMMUTABLE))
-            .addAction(if (unlocked) action("lock", R.drawable.key_done, strings.t("android.subtitles.lock"))
-                else action("unlock", R.drawable.key_full, strings.t("android.subtitles.moveButton")))
+            .addAction(if (plan.optBoolean("locked")) action("unlock", R.drawable.key_full, strings.t("android.subtitles.unlock"))
+                else action("lock", R.drawable.key_lock, strings.t("android.subtitles.lock")))
             .addAction(action("stop", R.drawable.key_stop, strings.t("android.reader.stop")))
             .build()
     }

@@ -574,7 +574,10 @@ fn create_context(api: &Api, model_path: &Path) -> Result<Ctx> {
 fn parakeet_library_path(runtime_dir: &Path) -> Result<PathBuf> {
     let mut candidates = Vec::new();
     #[cfg(target_os = "android")]
-    candidates.push(runtime_dir.join("libparakeet.so"));
+    {
+        candidates.extend(super::faster_builds(runtime_dir, "parakeet"));
+        candidates.push(runtime_dir.join("libparakeet.so"));
+    }
     #[cfg(windows)]
     {
         candidates.push(runtime_dir.join("bin").join("parakeet.dll"));

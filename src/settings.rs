@@ -223,15 +223,11 @@ fn handle(operation: &str, body: Value, state: &Backend) -> Result<Value> {
         }
         "agent-skills-markdown" => Ok(json!(crate::agent_skills::markdown()?)),
         "agent-skills-export" => Ok(json!(crate::agent_skills::export()?.to_string_lossy())),
-        // {"on":true}, {"locked":false}, or {} to only ask. Answers {"state":"off"|"on"|"unlocked"}.
+        // {"on":true}, or {} to only ask. Answers {"state":"off"|"on"}.
         "subtitles" => {
             let command = if !body["on"].is_null() {
                 ShellCommand::Subtitles {
                     on: body["on"].as_bool(),
-                }
-            } else if !body["locked"].is_null() {
-                ShellCommand::SubtitlesLock {
-                    locked: body["locked"].as_bool(),
                 }
             } else {
                 ShellCommand::Ping

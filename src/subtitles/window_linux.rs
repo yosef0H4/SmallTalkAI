@@ -1,8 +1,9 @@
 //! The subtitle window on Wayland: a layer above everything that never takes the keyboard, lets
-//! clicks through while it is locked, and sleeps until its text changes.
+//! clicks through except on its buttons, and sleeps until its text changes.
 use super::live::Caption;
 use super::panel::{
-    finish, padding, shown, text_width, wrap, Lock, Look, Place, Touched, SETTLED_MASK, UNSURE_MASK,
+    finish, height_of, padding, shown, text_width, wrap, Grab, Handles, Look, Part, Place, Touched,
+    BUTTON, SETTLED_MASK, UNSURE_MASK,
 };
 use anyhow::{Context, Result};
 use smithay_client_toolkit::reexports::calloop::{
@@ -42,7 +43,6 @@ const USUAL_SCREEN: (i32, i32) = (1920, 1080);
 enum Command {
     Show(Caption),
     Look(Look),
-    Unlock(bool),
 }
 pub struct Window(channel::Sender<Command>);
 impl Window {
@@ -67,9 +67,6 @@ impl Window {
     }
     pub fn set_look(&self, look: Look) {
         let _ = self.0.send(Command::Look(look));
-    }
-    pub fn unlock(&self, unlocked: bool) {
-        let _ = self.0.send(Command::Unlock(unlocked));
     }
 }
 
@@ -101,8 +98,10 @@ fn run(
         image: None,
         look,
         caption: Caption::default(),
-        unlocked: false,
         at: (0, 0, 0),
+        height: 0,
+        handles: Handles::NONE,
+        origin: (0, 0),
         grab: None,
         touched,
         exit: false,
@@ -120,20 +119,10 @@ fn run(
     Ok(())
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum Part {
-    Left,
-    Middle,
-    Right,
-}
-struct Grab {
-    part: Part,
-    from: (f64, f64),
-}
 struct Image {
     surface: cairo::ImageSurface,
     size: (i32, i32),
-    lock: Option<Lock>,
+    line_height: i32,
 }
 
 struct Shown {
@@ -151,9 +140,13 @@ struct Shown {
     image: Option<Image>,
     look: Look,
     caption: Caption,
-    unlocked: bool,
     /// Left edge, lower edge and width in pixels of the screen.
     at: (i32, i32, i32),
+    height: i32,
+    /// The buttons, or none while it is locked.
+    handles: Handles,
+    /// Where the surface starts on the screen: it holds the box and its buttons.
+    origin: (i32, i32),
     grab: Option<Grab>,
     touched: Box<dyn Fn(Touched)>,
     exit: bool,
@@ -162,13 +155,9 @@ impl Shown {
     fn handle(&mut self, command: Command) {
         match command {
             Command::Show(caption) => self.caption = caption,
-            Command::Look(look) => self.look = look,
-            Command::Unlock(unlocked) => {
-                self.unlocked = unlocked;
+            Command::Look(look) => {
+                self.look = look;
                 self.grab = None;
-                if let Some(layer) = &self.layer {
-                    self.take_input(layer);
-                }
             }
         }
         if self.grab.is_none() {
@@ -185,31 +174,82 @@ impl Shown {
             .unwrap_or(USUAL_SCREEN)
     }
 
-    /// Everything while unlocked, nothing while locked.
+    /// Only the buttons take clicks. Wayland tells nothing about a pointer that goes through a
+    /// window, so they show all the time and not only while it points at the words.
     fn take_input(&self, layer: &LayerSurface) {
-        if self.unlocked {
-            layer.wl_surface().set_input_region(None);
-        } else if let Ok(nothing) = Region::new(&self.compositor) {
-            layer
-                .wl_surface()
-                .set_input_region(Some(nothing.wl_region()));
+        let Ok(region) = Region::new(&self.compositor) else {
+            return;
+        };
+        let bounds = self.handles.bounds();
+        if !self.look.locked {
+            for (_, area) in self.handles.all() {
+                let size = (area.2 - area.0, area.3 - area.1);
+                region.add(area.0 - bounds.0, area.1 - bounds.1, size.0, size.1);
+            }
         }
+        layer
+            .wl_surface()
+            .set_input_region(Some(region.wl_region()));
     }
 
-    fn place(&self, layer: &LayerSurface, height: i32) {
-        let (left, bottom, width) = self.at;
-        layer.set_margin(0, 0, self.screen().1 - bottom, left);
-        layer.set_size(width as u32, height as u32);
+    /// The box with its buttons around it, as one picture.
+    fn with_buttons(&mut self, image: Image) -> Option<Image> {
+        let (left, bottom, _) = self.at;
+        self.height = image.size.1;
+        let at = (left, (bottom - image.size.1).max(0));
+        if self.look.locked {
+            self.handles = Handles::NONE;
+            self.origin = at;
+            return Some(image);
+        }
+        self.handles = Handles::new(at, image.size, BUTTON, self.screen());
+        let bounds = self.handles.bounds();
+        self.origin = (at.0 + bounds.0, at.1 + bounds.1);
+        let size = (bounds.2 - bounds.0, bounds.3 - bounds.1);
+        let mut surface =
+            cairo::ImageSurface::create(cairo::Format::ARgb32, size.0, size.1).ok()?;
+        {
+            let context = cairo::Context::new(&surface).ok()?;
+            let (x, y) = (f64::from(-bounds.0), f64::from(-bounds.1));
+            context.set_source_surface(&image.surface, x, y).ok()?;
+            context.paint().ok()?;
+        }
+        surface.flush();
+        let stride = surface.stride() as usize / 4;
+        {
+            let mut data = surface.data().ok()?;
+            // SAFETY: as in `paint`.
+            let (before, pixels, _) = unsafe { data.align_to_mut::<u32>() };
+            if !before.is_empty() {
+                return None;
+            }
+            self.handles.draw(pixels, stride);
+        }
+        Some(Image {
+            surface,
+            size,
+            line_height: image.line_height,
+        })
+    }
+
+    fn place(&self, layer: &LayerSurface, size: (i32, i32)) {
+        layer.set_margin(self.origin.1, 0, 0, self.origin.0);
+        layer.set_size(size.0 as u32, size.1 as u32);
     }
 
     fn present(&mut self) {
-        let Some(caption) = shown(&self.caption, &self.look, self.unlocked) else {
+        let Some(caption) = shown(&self.caption, &self.look, false) else {
             // Some compositors do not show a surface again after it was hidden.
             self.layer = None;
             self.image = None;
             return;
         };
-        let Some(image) = paint(&caption, &self.look, self.at.2, self.unlocked) else {
+        let resized = self
+            .grab
+            .as_ref()
+            .is_some_and(|grab| grab.part == Part::Resize);
+        let image = paint(&caption, &self.look, self.at.2, resized);
+        let Some(image) = image.and_then(|image| self.with_buttons(image)) else {
             return;
         };
         let size = image.size;
@@ -225,15 +265,15 @@ impl Shown {
                 Some("smalltalkai-subtitles"),
                 output.as_ref(),
             );
-            layer.set_anchor(Anchor::BOTTOM | Anchor::LEFT);
+            layer.set_anchor(Anchor::TOP | Anchor::LEFT);
             layer.set_keyboard_interactivity(KeyboardInteractivity::None);
             layer.set_exclusive_zone(-1);
-            self.take_input(&layer);
             self.layer = Some(layer);
             self.configured = false;
         }
         let Some(layer) = &self.layer else { return };
-        self.place(layer, size.1);
+        self.take_input(layer);
+        self.place(layer, size);
         if new || resized {
             // The compositor answers with a configure, and the picture follows then.
             layer.commit();
@@ -263,28 +303,18 @@ impl Shown {
         layer.commit();
     }
 
+    /// The pointer tells where it is in the surface, which moves along.
+    fn on_screen(&self, at: (f64, f64)) -> (i32, i32) {
+        (at.0 as i32 + self.origin.0, at.1 as i32 + self.origin.1)
+    }
+
     fn drag(&mut self, to: (f64, f64)) {
-        let Some(grab) = &self.grab else { return };
-        // The window moves along, so the pointer stays where it took hold of it.
-        let step = ((to.0 - grab.from.0) as i32, (to.1 - grab.from.1) as i32);
-        let screen = self.screen();
-        let (left, bottom, width) = self.at;
-        self.at = match grab.part {
-            Part::Middle => (
-                (left + step.0).clamp(0, (screen.0 - width).max(0)),
-                (bottom + step.1).clamp(40, screen.1.max(40)),
-                width,
-            ),
-            Part::Left => {
-                let step = step.0.clamp(-left, (width - 80).max(0));
-                (left + step, bottom, width - step)
-            }
-            Part::Right => (
-                left,
-                bottom,
-                (to.0 as i32).clamp(80, (screen.0 - left).max(80)),
-            ),
+        let (Some(grab), Some(image)) = (&self.grab, &self.image) else {
+            return;
         };
+        let to = self.on_screen(to);
+        (self.at, self.look.lines) =
+            grab.moved(to, self.look.lines, image.line_height, self.screen());
         self.present();
     }
 }
@@ -304,7 +334,7 @@ fn layout(context: &cairo::Context, text: &str, right_to_left: bool, size: u32) 
     layout
 }
 
-fn paint(caption: &Caption, look: &Look, width: i32, unlocked: bool) -> Option<Image> {
+fn paint(caption: &Caption, look: &Look, width: i32, held: bool) -> Option<Image> {
     let context = |surface: &cairo::ImageSurface| {
         let context = cairo::Context::new(surface).ok()?;
         // One value per pixel, so the text can be laid over anything.
@@ -319,14 +349,13 @@ fn paint(caption: &Caption, look: &Look, width: i32, unlocked: bool) -> Option<I
         .1
         .max(1);
     let (pad_x, pad_y) = padding(line_height);
-    let lock = unlocked.then(|| Lock::new(width, line_height));
     let lines = wrap(
         caption,
-        text_width(width, line_height, lock),
+        text_width(width, line_height),
         look.lines,
         |text| layout(&measure, text, false, look.text_size).pixel_size().0,
     );
-    let count = if unlocked { look.lines } else { lines.len() } as i32;
+    let count = if held { look.lines } else { lines.len() } as i32;
     let height = count.max(1) * line_height + 2 * pad_y;
     let mut surface = cairo::ImageSurface::create(cairo::Format::ARgb32, width, height).ok()?;
     {
@@ -344,7 +373,7 @@ fn paint(caption: &Caption, look: &Look, width: i32, unlocked: bool) -> Option<I
                 context.set_source_rgb(channel(16), channel(8), channel(0));
                 context.move_to(
                     f64::from(pad_x + run.x),
-                    f64::from(pad_y + index as i32 * line_height),
+                    f64::from(height - pad_y - (lines.len() - index) as i32 * line_height),
                 );
                 let text = layout(&context, &run.text, line.right_to_left, look.text_size);
                 pangocairo::functions::show_layout(&context, &text);
@@ -360,12 +389,12 @@ fn paint(caption: &Caption, look: &Look, width: i32, unlocked: bool) -> Option<I
         if !before.is_empty() {
             return None;
         }
-        finish(pixels, stride, (width, height), look, lock);
+        finish(pixels, stride, (width, height), look, held);
     }
     Some(Image {
         surface,
         size: (width, height),
-        lock,
+        line_height,
     })
 }
 
@@ -374,10 +403,10 @@ pub fn render(
     caption: &Caption,
     look: &Look,
     width: i32,
-    unlocked: bool,
+    held: bool,
 ) -> Option<(u32, u32, Vec<u32>)> {
-    let caption = shown(caption, look, unlocked)?;
-    let mut image = paint(&caption, look, width, unlocked)?;
+    let caption = shown(caption, look, held)?;
+    let mut image = paint(&caption, look, width, held)?;
     let data = image.surface.data().ok()?;
     let pixels = data
         .as_chunks::<4>()
@@ -426,30 +455,31 @@ impl PointerHandler for Shown {
                 PointerEventKind::Press {
                     button: LEFT_BUTTON,
                     ..
-                } if self.unlocked => {
+                } if !self.look.locked => {
+                    let bounds = self.handles.bounds();
                     let (x, y) = (event.position.0 as i32, event.position.1 as i32);
-                    if self
-                        .image
-                        .as_ref()
-                        .and_then(|image| image.lock)
-                        .is_some_and(|lock| lock.contains(x, y))
-                    {
-                        self.handle(Command::Unlock(false));
-                        (self.touched)(Touched::Locked);
-                        continue;
+                    match self.handles.at(x + bounds.0, y + bounds.1) {
+                        Some(Part::Lock) => {
+                            self.look.locked = true;
+                            self.present();
+                            (self.touched)(Touched::Locked);
+                        }
+                        Some(part) => {
+                            self.grab = Some(Grab {
+                                part,
+                                from: self.on_screen(event.position),
+                                at: self.at,
+                                // Pulling starts with room for every line.
+                                height: match (part, &self.image) {
+                                    (Part::Resize, Some(image)) => {
+                                        height_of(self.look.lines, image.line_height)
+                                    }
+                                    _ => self.height,
+                                },
+                            });
+                        }
+                        None => {}
                     }
-                    let grip = 24.0;
-                    let part = if event.position.0 < grip {
-                        Part::Left
-                    } else if event.position.0 > f64::from(self.at.2) - grip {
-                        Part::Right
-                    } else {
-                        Part::Middle
-                    };
-                    self.grab = Some(Grab {
-                        part,
-                        from: event.position,
-                    });
                 }
                 PointerEventKind::Motion { .. } => to = Some(event.position),
                 PointerEventKind::Release {
@@ -458,7 +488,8 @@ impl PointerHandler for Shown {
                 } if self.grab.take().is_some() => {
                     let (left, bottom, width) = self.at;
                     self.look.place = Place::of(left, bottom, width, self.screen());
-                    (self.touched)(Touched::Moved(self.look.place));
+                    (self.touched)(Touched::Moved(self.look.place, self.look.lines));
+                    self.present();
                 }
                 _ => {}
             }

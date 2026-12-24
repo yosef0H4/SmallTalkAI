@@ -1,7 +1,7 @@
 //! The Subtitles page: turning them on, what they listen to, and how they look.
 use crate::kit::*;
 use crate::models;
-use crate::pages::{dial, flow, pick, section};
+use crate::pages::{dial, flow, pick, section, toggle};
 use crate::platform::{phone, shown};
 use crate::state::App;
 use crate::still::{col, el, row};
@@ -26,22 +26,7 @@ impl App {
         }
     }
     fn subtitles_are(&mut self, state: Value) {
-        let unlocked = state == "unlocked";
         self.subtitles["state"] = state;
-        // The lock is on the subtitles themselves, so look now and then until it is pressed.
-        if unlocked && !rune::is_headless() && self.subtitles["watched"] != true {
-            self.subtitles["watched"] = json!(true);
-            let post = self.post.clone();
-            std::thread::spawn(move || {
-                std::thread::sleep(std::time::Duration::from_millis(700));
-                post.send(|s, _| {
-                    s.subtitles["watched"] = json!(false);
-                    if s.subtitles["state"] == "unlocked" {
-                        s.refresh_subtitles();
-                    }
-                });
-            });
-        }
     }
 }
 fn change(s: &mut App, key: &'static str, body: Value) {
@@ -52,7 +37,7 @@ fn change(s: &mut App, key: &'static str, body: Value) {
 
 pub fn page(s: &App) -> El {
     let state = s.subtitles["state"].as_str().unwrap_or("off");
-    let (on, moving) = (state != "off", state == "unlocked");
+    let on = state != "off";
     let file = s
         .get("subtitles.model")
         .as_str()
@@ -62,8 +47,6 @@ pub fn page(s: &App) -> El {
     let source = s.str("subtitles.source").to_owned();
     let what = if !ready {
         "win.subs_need_model"
-    } else if moving {
-        "win.subs_moving"
     } else if on {
         "win.subs_on"
     } else {
@@ -79,32 +62,18 @@ pub fn page(s: &App) -> El {
                 .shrink_by(0.0)
                 .child(icon("subs", 32.0))
                 .child(note(t(what)).grow(1.0).w(0.0)),
-            bar([
-                button(
-                    s,
-                    "subtitles",
-                    &t(if on {
-                        "win.subs_stop"
-                    } else {
-                        "win.subs_start"
-                    }),
-                    if on { "stop16" } else { "play16" },
-                    (ready || on) && !s.is("subtitles"),
-                    move |s, _| change(s, "subtitles", json!({"on":!on})),
-                ),
-                button(
-                    s,
-                    "subtitles-lock",
-                    &t(if moving {
-                        "win.subs_lock"
-                    } else {
-                        "win.subs_move"
-                    }),
-                    "",
-                    on && !s.is("subtitles-lock"),
-                    move |s, _| change(s, "subtitles-lock", json!({"locked":moving})),
-                ),
-            ]),
+            bar([button(
+                s,
+                "subtitles",
+                &t(if on {
+                    "win.subs_stop"
+                } else {
+                    "win.subs_start"
+                }),
+                if on { "stop16" } else { "play16" },
+                (ready || on) && !s.is("subtitles"),
+                move |s, _| change(s, "subtitles", json!({"on":!on})),
+            )]),
             section(s, "win.subs_listen", "speaker", listen(s, &source)),
             section(s, "win.subs_model", "chip", model(s, &file)),
         ],
@@ -221,6 +190,12 @@ pub fn look(s: &App) -> El {
                 "win.subs_place",
                 "",
                 [
+                    toggle(s, "subtitles.locked", "win.subs_lock", true),
+                    faint(t(if phone() {
+                        "win.subs_lock_phone"
+                    } else {
+                        "win.subs_lock_help"
+                    })),
                     dial(
                         s,
                         "subtitles.x",

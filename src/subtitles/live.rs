@@ -19,7 +19,7 @@ const SHORTEST: usize = ms(160);
 const FIRST_PASS: usize = ms(700);
 const NEXT_PASS: usize = ms(300);
 /// A streaming model gets sound in pieces of at least this length.
-const PIECE: usize = ms(80);
+const PIECE: usize = ms(40);
 const PAUSE: usize = ms(600);
 /// A line without a pause is cut near here, where it is quietest.
 const LONGEST: usize = ms(8_000);
@@ -521,9 +521,9 @@ mod tests {
         assert!(live.take_piece().is_none(), "one piece at a time");
         live.wrote(" hel");
         assert_eq!(live.caption().settled, "hel");
-        live.push(&speech(60));
+        live.push(&speech(20));
         assert!(live.take_piece().is_none());
-        live.push(&speech(40));
+        live.push(&speech(80));
         assert_eq!(live.take_piece().unwrap().0.len(), ms(100));
         live.wrote("lo there");
         assert_eq!(live.caption().settled, "hello there");

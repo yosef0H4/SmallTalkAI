@@ -8,8 +8,12 @@ their own model and their own choice of CPU or GPU, and never change the ones fo
 Turn them on in Settings, from the tray menu, with a shortcut, with
 `smalltalkai-ctl subtitles on`, or on a phone from the quick settings.
 
-They stay on top of other windows and clicks go through them. **Unlock to move** lets you drag
-them; on a computer you can also pull their sides. Then press the lock on the subtitles.
+They stay on top of other windows. On a computer clicks go through the words. Point at them and
+three small marks show: a line to move them, a corner to resize them, and a lock. The marks leave
+when the pointer rests. On a phone one finger moves the subtitles and two fingers resize them.
+
+The lock is optional. It keeps them in place and lets everything through; unlock them in
+Settings, from the tray menu, with a shortcut, or from the phone's notification.
 
 | Listen to | Windows | Linux | Android |
 | --- | --- | --- | --- |
@@ -25,15 +29,28 @@ and so do calls. Choose the microphone for those.
 Any voice typing model works. The CPU is the starting choice for every model; the GPU is there
 for those who want it. Two are marked with a star, and both write each word as it is spoken:
 
-- X-ASR Streaming (134 MB), the first choice: English and Chinese, with punctuation, on the CPU.
-  The 480 ms version writes a little later and needs about half the work.
+- Parakeet Realtime EOU (129 MB), the first choice: English, no punctuation.
 - Nemotron 3.5 Streaming (718 MB): many languages, with punctuation. Best on a GPU.
 
-Parakeet Realtime EOU also works this way: English, no punctuation.
+X-ASR Streaming (134 MB) also works this way: English and Chinese, with punctuation, on the CPU.
+The 480 ms version writes a little later and needs less work.
+
+Measured on an i5-12600KF and an RTX 5080 with 28 seconds of clear speech (`tests/subtitles_live.rs`
+with `SUBTITLES_REAL_TIME`). "Shows after" counts from the start of a word:
+
+| Model | Shows after | Processor | Memory |
+| --- | --- | --- | --- |
+| Parakeet Realtime, CPU | 0.37 s | 0.6 of a core | 154 MB |
+| Parakeet Realtime, GPU | 0.33 s | 0.1 of a core | 109 MB |
+| X-ASR 160 ms, CPU | 0.79 s | 0.16 of a core | 272 MB |
+| X-ASR 480 ms, CPU | 0.93 s | 0.07 of a core | 274 MB |
+
+Parakeet's library starts a thread for every core, and they stay busy between two pieces of sound:
+5.5 cores for the same speed. So its worker sets `OMP_WAIT_POLICY=PASSIVE` and keeps to two cores.
 
 `models::streams` lists them. X-ASR runs on Sherpa ONNX (`src/infer/sherpa.rs`), the engine that
 also reads aloud. Its download is one archive of four files, which `models.rs` keeps together.
-Streaming models hear each piece of sound once, 80 ms or longer, and answer
+Streaming models hear each piece of sound once, 40 ms or longer, and answer
 with the new words.
 
 Models that were not made for live text work too. For them `src/subtitles/live.rs` lets the model hear the

@@ -1,9 +1,10 @@
-//! The subtitle window on Windows: a layered window that never takes the keyboard, lets clicks
-//! through while it is locked, and sleeps until its text changes.
+//! The subtitles on Windows: a layered window that lets every click through, and a second one
+//! with the buttons to move, resize and lock it. The buttons are there while the pointer is on
+//! the subtitles. Both never take the keyboard, and sleep until something changes.
 use super::live::Caption;
 use super::panel::{
-    finish, padding, shown, text_width, wrap, Line, Lock, Look, Place, Touched, SETTLED_MASK,
-    UNSURE_MASK,
+    explains, finish, height_of, padding, shown, text_width, wrap, Grab, Handles, Line, Look, Part,
+    Place, Touched, BUTTON, SETTLED_MASK, UNSURE_MASK,
 };
 use crate::capture::overlay::{Bitmap, Event};
 use anyhow::{Context, Result};
@@ -11,6 +12,7 @@ use std::cell::Cell;
 use std::ptr::{null, null_mut};
 use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use windows_sys::core::w;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::*;
@@ -20,6 +22,7 @@ use windows_sys::Win32::UI::HiDpi::{
     GetDpiForMonitor, SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
     MDT_EFFECTIVE_DPI,
 };
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 const CLASS_NAME: *const u16 = w!("SmallTalkAISubtitles");
@@ -27,7 +30,6 @@ const CLASS_NAME: *const u16 = w!("SmallTalkAISubtitles");
 enum Command {
     Show(Caption),
     Look(Look),
-    Unlock(bool),
 }
 pub struct Window {
     commands: Option<Sender<Command>>,
@@ -76,21 +78,39 @@ impl Window {
     pub fn set_look(&self, look: Look) {
         self.send(Command::Look(look));
     }
-    pub fn unlock(&self, unlocked: bool) {
-        self.send(Command::Unlock(unlocked));
-    }
 }
 
+/// How often to look where the pointer is, while there are subtitles that it can reach.
+const LOOK_AGAIN: u32 = 120;
+/// The buttons leave when the pointer rests, as somebody is reading then.
+const RESTS: Duration = Duration::from_secs(2);
+
 // Set by the window procedure, handled by the thread's loop.
-const MOVED: u32 = 1;
-const LOCKED: u32 = 2;
-const SCREEN_CHANGED: u32 = 4;
+const PRESSED: u32 = 1;
+const POINTED: u32 = 2;
+const RELEASED: u32 = 4;
+const SCREEN_CHANGED: u32 = 8;
 thread_local! {
     static SIGNALS: Cell<u32> = const { Cell::new(0) };
-    static CURRENT: Cell<*mut Shown> = const { Cell::new(null_mut()) };
+    static HANDLES: Cell<Handles> = const { Cell::new(Handles::NONE) };
+    /// The button that was pressed, and where. By now the pointer may be somewhere else.
+    static PRESS: Cell<Option<(Part, (i32, i32))>> = const { Cell::new(None) };
 }
 fn signal(flag: u32) {
     SIGNALS.with(|signals| signals.set(signals.get() | flag));
+}
+fn pointer() -> (i32, i32) {
+    let mut at = POINT::default();
+    unsafe { GetCursorPos(&mut at) };
+    (at.x, at.y)
+}
+/// The button at a place on the screen. Only the window with the buttons gets here.
+fn button_at(window: HWND, at: (i32, i32)) -> Option<Part> {
+    let mut area = RECT::default();
+    unsafe { GetWindowRect(window, &mut area) };
+    let handles = HANDLES.with(Cell::get);
+    let bounds = handles.bounds();
+    handles.at(at.0 - area.left + bounds.0, at.1 - area.top + bounds.1)
 }
 
 unsafe extern "system" fn window_proc(
@@ -100,68 +120,36 @@ unsafe extern "system" fn window_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     match message {
-        // Only reached while unlocked: a locked window is transparent to the mouse.
-        WM_NCHITTEST => {
-            let mut area = RECT::default();
-            GetWindowRect(window, &mut area);
-            let x = i32::from(lparam as i16);
-            let y = i32::from((lparam >> 16) as i16);
-            let shown = CURRENT.with(Cell::get);
-            if !shown.is_null()
-                && (*shown)
-                    .lock()
-                    .is_some_and(|lock| lock.contains(x - area.left, y - area.top))
-            {
-                return HTCLIENT as LRESULT;
-            }
-            let grip = ((area.bottom - area.top) / 4).clamp(10, 28);
-            return if x < area.left + grip {
-                HTLEFT
-            } else if x >= area.right - grip {
-                HTRIGHT
-            } else {
-                HTCAPTION
-            } as LRESULT;
-        }
         WM_SETCURSOR => {
-            let cursor = match (lparam & 0xffff) as u32 {
-                HTCLIENT => IDC_HAND,
-                HTCAPTION => IDC_SIZEALL,
-                _ => IDC_SIZEWE,
+            let cursor = match button_at(window, pointer()) {
+                Some(Part::Move) => IDC_SIZEALL,
+                Some(Part::Resize) => IDC_SIZENWSE,
+                _ => IDC_HAND,
             };
             SetCursor(LoadCursorW(null_mut(), cursor));
             return 1;
         }
-        // Only the lock is not part of the frame.
-        WM_LBUTTONUP => {
-            signal(LOCKED);
+        WM_LBUTTONDOWN => {
+            let mut at = POINT {
+                x: i32::from(lparam as i16),
+                y: i32::from((lparam >> 16) as i16),
+            };
+            ClientToScreen(window, &mut at);
+            let at = (at.x, at.y);
+            PRESS.with(|press| press.set(button_at(window, at).map(|part| (part, at))));
+            SetCapture(window);
+            signal(PRESSED);
             return 0;
         }
+        WM_MOUSEMOVE => signal(POINTED),
+        WM_LBUTTONUP => {
+            ReleaseCapture();
+            return 0;
+        }
+        // Also when something else took the pointer away.
+        WM_CAPTURECHANGED => signal(RELEASED),
         WM_MOUSEACTIVATE => return MA_NOACTIVATE as LRESULT,
         WM_GETOBJECT | WM_CLOSE => return 0,
-        WM_SIZE => {
-            // The system's own loop runs while a side is pulled, so draw from here.
-            let shown = CURRENT.with(Cell::get);
-            if !shown.is_null() && (*shown).pulling {
-                (*shown).pulled((lparam & 0xffff) as i32);
-            }
-            return 0;
-        }
-        WM_ENTERSIZEMOVE => {
-            let shown = CURRENT.with(Cell::get);
-            if !shown.is_null() {
-                (*shown).pulling = true;
-            }
-            return 0;
-        }
-        WM_EXITSIZEMOVE => {
-            let shown = CURRENT.with(Cell::get);
-            if !shown.is_null() {
-                (*shown).pulling = false;
-            }
-            signal(MOVED);
-            return 0;
-        }
         WM_DISPLAYCHANGE | WM_DPICHANGED | WM_SETTINGCHANGE => {
             signal(SCREEN_CHANGED);
             return 0;
@@ -209,14 +197,14 @@ impl Drop for Font {
 struct Painter {
     bitmap: Bitmap,
     font: Font,
-    lock: Option<Lock>,
+    line_height: i32,
 }
 impl Painter {
     fn new(height: i32) -> Option<Self> {
         Some(Self {
             bitmap: Bitmap::new()?,
             font: Font::new(height),
-            lock: None,
+            line_height: 1,
         })
     }
     fn select(&mut self, height: i32) {
@@ -243,22 +231,20 @@ impl Painter {
         look: &Look,
         dpi: u32,
         width: i32,
-        unlocked: bool,
+        held: bool,
     ) -> Option<i32> {
         self.select((look.text_size * dpi / 72) as i32);
         let mut metrics = TEXTMETRICW::default();
         unsafe { GetTextMetricsW(self.bitmap.dc, &mut metrics) };
         let line_height = metrics.tmHeight.max(1);
         let (pad_x, pad_y) = padding(line_height);
-        self.lock = unlocked.then(|| Lock::new(width, line_height));
-        let lines: Vec<Line> = wrap(
-            caption,
-            text_width(width, line_height, self.lock),
-            look.lines,
-            |text| self.width(text),
-        );
-        let count = if unlocked { look.lines } else { lines.len() } as i32;
-        let height = count.max(1) * line_height + 2 * pad_y;
+        self.line_height = line_height;
+        let room = text_width(width, line_height);
+        let lines: Vec<Line> = wrap(caption, room, look.lines, |text| self.width(text));
+        let count = if held { look.lines } else { lines.len() }.max(1) as i32;
+        let height = count * line_height + 2 * pad_y;
+        // The words stay where they are when the pointer makes room for all lines.
+        let first = count - lines.len() as i32;
         if !self.bitmap.reserve(width, height) {
             return None;
         }
@@ -269,7 +255,7 @@ impl Painter {
             canvas.stride
         };
         for (index, line) in lines.iter().enumerate() {
-            let y = pad_y + index as i32 * line_height;
+            let y = pad_y + (first + index as i32) * line_height;
             for run in &line.runs {
                 let text: Vec<u16> = run.text.encode_utf16().collect();
                 let mask = if run.unsure {
@@ -303,7 +289,7 @@ impl Painter {
             stride,
             (width, height),
             look,
-            self.lock,
+            held,
         );
         Some(height)
     }
@@ -343,67 +329,128 @@ impl Screen {
     }
 }
 
+fn create_window(extra: u32) -> Result<HWND> {
+    let window = unsafe {
+        CreateWindowExW(
+            WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | extra,
+            CLASS_NAME,
+            null(),
+            WS_POPUP,
+            0,
+            0,
+            0,
+            0,
+            null_mut(),
+            null_mut(),
+            GetModuleHandleW(null()),
+            null(),
+        )
+    };
+    if window.is_null() {
+        return Err(std::io::Error::last_os_error()).context("creating the subtitle window");
+    }
+    Ok(window)
+}
+
+/// Shows a picture above everything, also above what became topmost later, such as a game.
+fn put(window: HWND, bitmap: &Bitmap, at: (i32, i32), size: (i32, i32)) {
+    let position = POINT { x: at.0, y: at.1 };
+    let size = SIZE {
+        cx: size.0,
+        cy: size.1,
+    };
+    let blend = BLENDFUNCTION {
+        BlendOp: AC_SRC_OVER as u8,
+        BlendFlags: 0,
+        SourceConstantAlpha: 255,
+        AlphaFormat: AC_SRC_ALPHA as u8,
+    };
+    unsafe {
+        GdiFlush();
+        UpdateLayeredWindow(
+            window,
+            null_mut(),
+            &position,
+            &size,
+            bitmap.dc,
+            &POINT::default(),
+            0,
+            &blend,
+            ULW_ALPHA,
+        );
+        SetWindowPos(
+            window,
+            HWND_TOPMOST,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE
+                | SWP_NOSIZE
+                | SWP_NOACTIVATE
+                | SWP_NOOWNERZORDER
+                | SWP_NOSENDCHANGING
+                | SWP_SHOWWINDOW,
+        );
+    }
+}
+
 struct Shown {
     window: HWND,
+    /// Only the buttons. Clicks go through where nothing is drawn.
+    buttons: HWND,
     look: Look,
     caption: Caption,
-    unlocked: bool,
+    /// The pointer moves over the subtitles, so they show their buttons.
+    held: bool,
+    /// Where the pointer was last, and since when.
+    rest: ((i32, i32), Instant),
+    grab: Option<Grab>,
     screen: Screen,
     painter: Option<Painter>,
     visible: bool,
-    pulling: bool,
+    /// Left edge, lower edge and width, and the height, in pixels of the screen.
+    at: (i32, i32, i32),
+    height: i32,
 }
 impl Shown {
     fn create(look: Look) -> Result<Self> {
-        let window = unsafe {
+        unsafe {
             SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-            let instance = GetModuleHandleW(null());
             let class = WNDCLASSW {
                 lpfnWndProc: Some(window_proc),
-                hInstance: instance,
+                hInstance: GetModuleHandleW(null()),
                 lpszClassName: CLASS_NAME,
                 ..Default::default()
             };
             RegisterClassW(&class);
-            CreateWindowExW(
-                WS_EX_LAYERED
-                    | WS_EX_TRANSPARENT
-                    | WS_EX_TOPMOST
-                    | WS_EX_TOOLWINDOW
-                    | WS_EX_NOACTIVATE,
-                CLASS_NAME,
-                null(),
-                WS_POPUP,
-                0,
-                0,
-                0,
-                0,
-                null_mut(),
-                null_mut(),
-                instance,
-                null(),
-            )
-        };
-        if window.is_null() {
-            return Err(std::io::Error::last_os_error()).context("creating the subtitle window");
         }
         Ok(Self {
-            window,
+            window: create_window(WS_EX_TRANSPARENT)?,
+            buttons: create_window(0)?,
             look,
             caption: Caption::default(),
-            unlocked: false,
+            held: false,
+            rest: ((0, 0), Instant::now()),
+            grab: None,
             screen: Screen::main(),
             painter: None,
             visible: false,
-            pulling: false,
+            at: (0, 0, 0),
+            height: 0,
         })
     }
 
     fn run(mut self, commands: &Receiver<Command>, wake: &Event, touched: impl Fn(Touched)) {
-        CURRENT.with(|current| current.set(&raw mut self));
         loop {
+            // The words let the pointer through, so nobody tells when it is on them.
+            let wait = if self.visible && !self.look.locked {
+                LOOK_AGAIN
+            } else {
+                INFINITE
+            };
             unsafe {
-                MsgWaitForMultipleObjectsEx(1, &wake.0, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+                MsgWaitForMultipleObjectsEx(1, &wake.0, wait, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
                 let mut message = MSG::default();
                 while PeekMessageW(&mut message, null_mut(), 0, 0, PM_REMOVE) != 0 {
                     DispatchMessageW(&message);
@@ -414,150 +461,186 @@ impl Shown {
                 match commands.try_recv() {
                     Ok(Command::Show(caption)) => self.caption = caption,
                     Ok(Command::Look(look)) => self.look = look,
-                    Ok(Command::Unlock(unlocked)) => self.set_unlocked(unlocked),
                     Err(TryRecvError::Empty) => break,
-                    Err(TryRecvError::Disconnected) => {
-                        CURRENT.with(|current| current.set(null_mut()));
-                        return;
-                    }
+                    Err(TryRecvError::Disconnected) => return,
                 }
                 changed = true;
             }
             let signals = SIGNALS.with(|signals| signals.replace(0));
-            if signals & MOVED != 0 {
-                let mut area = RECT::default();
-                unsafe {
-                    GetWindowRect(self.window, &mut area);
-                    self.screen =
-                        Screen::of(MonitorFromWindow(self.window, MONITOR_DEFAULTTONEAREST));
+            if signals & PRESSED != 0 {
+                match PRESS.with(Cell::take) {
+                    Some((Part::Lock, _)) => {
+                        self.look.locked = true;
+                        touched(Touched::Locked);
+                        changed = true;
+                    }
+                    Some((part, at)) => {
+                        self.grab = Some(Grab {
+                            part,
+                            from: self.on_screen(at),
+                            at: self.at,
+                            // Pulling starts with room for every line.
+                            height: match (part, &self.painter) {
+                                (Part::Resize, Some(one)) => {
+                                    height_of(self.look.lines, one.line_height)
+                                }
+                                _ => self.height,
+                            },
+                        })
+                    }
+                    None => {}
                 }
-                let screen = self.screen;
-                self.look.place = Place::of(
-                    area.left - screen.area.left,
-                    area.bottom - screen.area.top,
-                    area.right - area.left,
-                    screen.size(),
-                );
-                touched(Touched::Moved(self.look.place));
-                changed = true;
             }
-            if signals & LOCKED != 0 && self.unlocked {
-                self.set_unlocked(false);
-                touched(Touched::Locked);
+            if signals & (POINTED | RELEASED) != 0 {
+                changed |= self.drag();
+            }
+            if signals & RELEASED != 0 && self.grab.take().is_some() {
+                let (left, bottom, width) = self.at;
+                self.look.place = Place::of(left, bottom, width, self.screen.size());
+                touched(Touched::Moved(self.look.place, self.look.lines));
                 changed = true;
             }
             if signals & SCREEN_CHANGED != 0 {
                 self.screen = Screen::main();
                 changed = true;
             }
+            let held = self.is_held();
+            changed |= std::mem::replace(&mut self.held, held) != held;
             if changed {
-                self.present(None);
+                self.present();
             }
         }
     }
 
-    fn lock(&self) -> Option<Lock> {
-        self.painter.as_ref()?.lock
+    fn on_screen(&self, at: (i32, i32)) -> (i32, i32) {
+        (at.0 - self.screen.area.left, at.1 - self.screen.area.top)
     }
 
-    fn set_unlocked(&mut self, unlocked: bool) {
-        self.unlocked = unlocked;
-        unsafe {
-            let style = GetWindowLongW(self.window, GWL_EXSTYLE) as u32;
-            let style = if unlocked {
-                style & !WS_EX_TRANSPARENT
-            } else {
-                style | WS_EX_TRANSPARENT
-            };
-            SetWindowLongW(self.window, GWL_EXSTYLE, style as i32);
+    fn side(&self) -> i32 {
+        BUTTON * self.screen.dpi as i32 / 96
+    }
+
+    fn is_held(&mut self) -> bool {
+        if self.look.locked || !self.visible && self.caption.is_empty() {
+            return false;
         }
+        if self.grab.is_some() || explains(&self.caption, &self.look) {
+            return true;
+        }
+        let at = pointer();
+        if at != self.rest.0 {
+            self.rest = (at, Instant::now());
+        } else if self.rest.1.elapsed() > RESTS {
+            return false;
+        }
+        let (x, y) = self.on_screen(at);
+        let (left, bottom, width) = self.at;
+        // The buttons are around the words, so the pointer needs a way to them.
+        let near = self.side();
+        self.visible
+            && (left - near..left + width + near).contains(&x)
+            && (bottom - self.height - near..bottom + near).contains(&y)
     }
 
-    /// Draws again at the width a side was pulled to.
-    fn pulled(&mut self, width: i32) {
-        let mut area = RECT::default();
-        unsafe { GetWindowRect(self.window, &mut area) };
-        self.present(Some((area.left, area.bottom, width.max(80))));
+    /// Follows the pointer with the button that is held.
+    fn drag(&mut self) -> bool {
+        let Some(grab) = self.grab else { return false };
+        let mut to = pointer();
+        if grab.part == Part::Move {
+            // It may go to another screen, which it then belongs to.
+            let screen = Screen::of(unsafe {
+                MonitorFromPoint(POINT { x: to.0, y: to.1 }, MONITOR_DEFAULTTONEAREST)
+            });
+            let (old, new) = (self.screen.area, screen.area);
+            if (old.left, old.top) != (new.left, new.top) {
+                let grab = self.grab.as_mut().expect("the grab was just there");
+                let moved = (new.left - old.left, new.top - old.top);
+                grab.from = (grab.from.0 - moved.0, grab.from.1 - moved.1);
+                grab.at = (grab.at.0 - moved.0, grab.at.1 - moved.1, grab.at.2);
+                self.screen = screen;
+            }
+        }
+        to = self.on_screen(to);
+        let line_height = self.painter.as_ref().map_or(1, |one| one.line_height);
+        let grab = self.grab.expect("the grab was just there");
+        (self.at, self.look.lines) =
+            grab.moved(to, self.look.lines, line_height, self.screen.size());
+        true
     }
 
-    fn present(&mut self, at: Option<(i32, i32, i32)>) {
-        let Some(caption) = shown(&self.caption, &self.look, self.unlocked) else {
+    fn present(&mut self) {
+        let Some(caption) = shown(&self.caption, &self.look, self.held) else {
             if std::mem::take(&mut self.visible) {
-                unsafe { ShowWindow(self.window, SW_HIDE) };
+                unsafe {
+                    ShowWindow(self.window, SW_HIDE);
+                    ShowWindow(self.buttons, SW_HIDE);
+                }
                 self.painter = None;
             }
             return;
         };
-        let (left, bottom, width) = at.unwrap_or_else(|| {
-            let (left, bottom, width) = self.look.place.on(self.screen.size());
-            (
-                left + self.screen.area.left,
-                bottom + self.screen.area.top,
-                width,
-            )
-        });
+        if self.grab.is_none() {
+            self.at = self.look.place.on(self.screen.size());
+        }
+        let (left, bottom, width) = self.at;
         if self.painter.is_none() {
             self.painter = Painter::new(16);
         }
         let Some(painter) = &mut self.painter else {
             return;
         };
-        let Some(height) =
-            painter.paint(&caption, &self.look, self.screen.dpi, width, self.unlocked)
+        let resized = self.grab.is_some_and(|grab| grab.part == Part::Resize);
+        let Some(height) = painter.paint(&caption, &self.look, self.screen.dpi, width, resized)
         else {
             self.painter = None;
             return;
         };
-        let position = POINT {
-            x: left,
-            y: (bottom - height).max(self.screen.area.top),
-        };
-        let size = SIZE {
-            cx: width,
-            cy: height,
-        };
-        let source = POINT::default();
-        let blend = BLENDFUNCTION {
-            BlendOp: AC_SRC_OVER as u8,
-            BlendFlags: 0,
-            SourceConstantAlpha: 255,
-            AlphaFormat: AC_SRC_ALPHA as u8,
-        };
-        unsafe {
-            GdiFlush();
-            UpdateLayeredWindow(
-                self.window,
-                null_mut(),
-                &position,
-                &size,
-                painter.bitmap.dc,
-                &source,
-                0,
-                &blend,
-                ULW_ALPHA,
-            );
-            // Above windows that became topmost later, such as a fullscreen game.
-            SetWindowPos(
-                self.window,
-                HWND_TOPMOST,
-                0,
-                0,
-                0,
-                0,
-                SWP_NOMOVE
-                    | SWP_NOSIZE
-                    | SWP_NOACTIVATE
-                    | SWP_NOOWNERZORDER
-                    | SWP_NOSENDCHANGING
-                    | SWP_SHOWWINDOW,
-            );
-        }
+        let top = (bottom - height).max(0);
+        self.height = height;
+        let area = self.screen.area;
+        put(
+            self.window,
+            &painter.bitmap,
+            (left + area.left, top + area.top),
+            (width, height),
+        );
         self.visible = true;
+        if self.held {
+            self.show_buttons((left, top), (width, height));
+        } else {
+            unsafe { ShowWindow(self.buttons, SW_HIDE) };
+        }
+    }
+
+    fn show_buttons(&self, at: (i32, i32), size: (i32, i32)) {
+        let handles = Handles::new(at, size, self.side(), self.screen.size());
+        HANDLES.with(|current| current.set(handles));
+        let bounds = handles.bounds();
+        let size = (bounds.2 - bounds.0, bounds.3 - bounds.1);
+        let Some(mut bitmap) = Bitmap::new() else {
+            return;
+        };
+        if !bitmap.reserve(size.0, size.1) {
+            return;
+        }
+        let canvas = bitmap.canvas();
+        canvas.pixels.fill(0);
+        handles.draw(canvas.pixels, canvas.stride);
+        let area = self.screen.area;
+        put(
+            self.buttons,
+            &bitmap,
+            (at.0 + bounds.0 + area.left, at.1 + bounds.1 + area.top),
+            size,
+        );
     }
 }
 impl Drop for Shown {
     fn drop(&mut self) {
-        unsafe { DestroyWindow(self.window) };
+        unsafe {
+            DestroyWindow(self.buttons);
+            DestroyWindow(self.window);
+        }
     }
 }
 
@@ -566,11 +649,11 @@ pub fn render(
     caption: &Caption,
     look: &Look,
     width: i32,
-    unlocked: bool,
+    held: bool,
 ) -> Option<(u32, u32, Vec<u32>)> {
-    let caption = shown(caption, look, unlocked)?;
+    let caption = shown(caption, look, held)?;
     let mut painter = Painter::new(16)?;
-    let height = painter.paint(&caption, look, 96, width, unlocked)?;
+    let height = painter.paint(&caption, look, 96, width, held)?;
     let stride = painter.bitmap.width as usize;
     let canvas = painter.bitmap.canvas();
     let pixels = canvas.pixels.chunks(stride).take(height as usize);

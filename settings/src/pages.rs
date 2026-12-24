@@ -135,6 +135,7 @@ pub const PAGES: [Page; 6] = [
                     "subtitles.x",
                     "subtitles.y",
                     "subtitles.width",
+                    "subtitles.locked",
                 ],
             ),
         ],
@@ -546,7 +547,12 @@ const AREAS: &[(&str, &[&str])] = &[
     ),
     (
         "win.subs_place",
-        &["subtitles.x", "subtitles.y", "subtitles.width"],
+        &[
+            "subtitles.locked",
+            "subtitles.x",
+            "subtitles.y",
+            "subtitles.width",
+        ],
     ),
 ];
 /// A group with its own "Reset", unless this platform does without it.
@@ -634,7 +640,7 @@ pub fn half(names: [&str; 2], left: El, right: El) -> El {
         )
 }
 
-fn toggle(s: &App, path: &'static str, name: &str, on: bool) -> El {
+pub fn toggle(s: &App, path: &'static str, name: &str, on: bool) -> El {
     if !shown(name) {
         return nothing();
     }

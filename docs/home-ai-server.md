@@ -130,8 +130,8 @@ sudo systemctl unmask sleep.target suspend.target hibernate.target hybrid-sleep.
 
 ## Installed setup
 
-The Debian 13 host has 11 Q8 STT models (one for each of the ten pinned Parakeet
-families plus Lemura Arabic), both Kokoro and Supertonic 3, and all 34 OCR
+The Debian 13 host has one Q8 STT model for each of the ten pinned Parakeet
+families, both Kokoro and Supertonic 3, and all 34 OCR
 bundles. All 77 catalog assets, including runtime dependencies, are verified
 installed. Models and assets occupy about 14 GB in the user data directory.
 

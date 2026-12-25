@@ -147,7 +147,7 @@ The repository intentionally does not bundle the large native Parakeet runtime o
 ```text
 external\\parakeet-runtime\\parakeet-windows-vulkan\\bin\\parakeet.dll
 external\\parakeet-runtime\\models\\tdt_ctc-110m-q8_0.gguf
-external\\parakeet-runtime\\models\\lemura-arabic-asr-lite-q8_0.gguf
+external\\parakeet-runtime\\models\\nemotron-3.5-asr-streaming-0.6b-q4_k.gguf
 ```
 
 A Windows target, AutoHotkey v2 for development, Cargo/Rust, CPAL-compatible microphone device, and the Vulkan Parakeet runtime are required for Windows end-to-end validation. Linux dictation requires an installed CUDA or Vulkan runtime and an assigned model.

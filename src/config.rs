@@ -1987,7 +1987,8 @@ mod tests {
             .speech
             .language_models
             .insert("ar".into(), Some("tdt_ctc-110m-q8_0.gguf".into()));
-        config.speech.single_model_filename = Some("lemura-arabic-asr-lite-q8_0.gguf".into());
+        config.speech.single_model_filename =
+            Some("nemotron-3.5-asr-streaming-0.6b-q4_k.gguf".into());
         config.validate().unwrap();
     }
 

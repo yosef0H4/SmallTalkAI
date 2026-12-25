@@ -25,14 +25,14 @@ if [[ ! -f "$english" ]]; then
 fi
 echo '614feee3a990cf0e672b0314f4da0c80ae8da9094507f5ccb7c42e43b5fc5a12  '"$english" | sha256sum -c -
 
-arabic="$models/lemura-arabic-asr-lite-q8_0.gguf"
+arabic="$models/nemotron-3.5-asr-streaming-0.6b-q4_k.gguf"
 if [[ $# -gt 0 ]]; then
-  echo 'b0aa3f0f316551a45bbd76d1ac7674102a3b221d5fd8c4cd6cac1c2bc4ccce86  '"$1" | sha256sum -c -
+  echo '5ad85eb3f3014c1a300d67b7ccbd23c38c4c952405cbe33a861e19fb2775e84b  '"$1" | sha256sum -c -
   cp -- "$1" "$arabic"
 elif [[ ! -f "$arabic" ]]; then
-  curl -fL 'https://huggingface.co/yosef0H4/lemura-arabic-asr-lite-GGUF/resolve/main/lemura-arabic-asr-lite-q8_0.gguf' -o "$arabic.partial"
-  echo 'b0aa3f0f316551a45bbd76d1ac7674102a3b221d5fd8c4cd6cac1c2bc4ccce86  '"$arabic.partial" | sha256sum -c -
+  curl -fL 'https://huggingface.co/mudler/parakeet-cpp-gguf/resolve/07a08a3a405d20c5434b9a1442f6e6cf571f57ad/nemotron-3.5-asr-streaming-0.6b-q4_k.gguf' -o "$arabic.partial"
+  echo '5ad85eb3f3014c1a300d67b7ccbd23c38c4c952405cbe33a861e19fb2775e84b  '"$arabic.partial" | sha256sum -c -
   mv -- "$arabic.partial" "$arabic"
 fi
-echo 'b0aa3f0f316551a45bbd76d1ac7674102a3b221d5fd8c4cd6cac1c2bc4ccce86  '"$arabic" | sha256sum -c -
+echo '5ad85eb3f3014c1a300d67b7ccbd23c38c4c952405cbe33a861e19fb2775e84b  '"$arabic" | sha256sum -c -
 echo "Vulkan runtime ready: $runtime"

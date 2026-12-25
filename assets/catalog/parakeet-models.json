@@ -858,16 +858,5 @@
     ],
     "url": "https://huggingface.co/mudler/parakeet-cpp-gguf/resolve/07a08a3a405d20c5434b9a1442f6e6cf571f57ad/tdt_ctc-1.1b-q4_k.gguf",
     "sha256": "556016ff60bf585d47fe2c0fa34154c5d543a0170ce41e12daca9620793288fb"
-  },
-  {
-    "file": "lemura-arabic-asr-lite-q8_0.gguf",
-    "family": "Lemura Arabic ASR Lite",
-    "quant": "q8_0",
-    "size_mb": 159,
-    "languages": [
-      "Arabic (ar)"
-    ],
-    "url": "https://huggingface.co/yosef0H4/lemura-arabic-asr-lite-GGUF/resolve/main/lemura-arabic-asr-lite-q8_0.gguf",
-    "sha256": "b0aa3f0f316551a45bbd76d1ac7674102a3b221d5fd8c4cd6cac1c2bc4ccce86"
   }
 ]

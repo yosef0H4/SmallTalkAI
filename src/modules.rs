@@ -1169,7 +1169,7 @@ mod recommendation_tests {
         let mut stt_models = crate::models::catalog();
         for model in &mut stt_models {
             model.installed = model.file == "tdt_ctc-110m-q8_0.gguf"
-                || model.file == "lemura-arabic-asr-lite-q8_0.gguf";
+                || model.file == "nemotron-3.5-asr-streaming-0.6b-q4_k.gguf";
         }
         AutoInventory {
             registry: routing::registry(),
@@ -1321,7 +1321,7 @@ mod recommendation_tests {
         );
         assert_eq!(
             stt.speech.language_models["ar"].as_deref(),
-            Some("lemura-arabic-asr-lite-q8_0.gguf")
+            Some("nemotron-3.5-asr-streaming-0.6b-q4_k.gguf")
         );
         stt.speech
             .language_models

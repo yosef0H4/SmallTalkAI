@@ -845,9 +845,10 @@ mod tests {
             .language_runtimes
             .insert("ar".into(), Some("parakeet-cuda".into()));
         stt.speech.selection_mode = crate::config::ModelSelectionMode::SingleModel;
-        stt.speech
-            .language_models
-            .insert("ar".into(), Some("lemura-arabic-asr-lite-q8_0.gguf".into()));
+        stt.speech.language_models.insert(
+            "ar".into(),
+            Some("nemotron-3.5-asr-streaming-0.6b-q4_k.gguf".into()),
+        );
         let runtime = reader_core::routing::registry()
             .runtimes
             .into_iter()

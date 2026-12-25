@@ -57,7 +57,7 @@ def main():
         config.write_text(json.dumps({"schema_version": 10, "speech": {
             "selection_mode": "follow_keyboard", "inference_device": "gpu",
             "single_model_filename": None,
-            "language_models": {"en": "tdt_ctc-110m-q8_0.gguf", "ar": "lemura-arabic-asr-lite-q8_0.gguf"},
+            "language_models": {"en": "tdt_ctc-110m-q8_0.gguf", "ar": "nemotron-3.5-asr-streaming-0.6b-q4_k.gguf"},
             "runtime_dir": str(ROOT / "external/parakeet-runtime/parakeet-linux-vulkan"),
             "model_dir": str(ROOT / "external/parakeet-runtime/models"),
         }}))
@@ -143,7 +143,7 @@ def main():
                 save_selection("follow_keyboard", None, {"en": "tdt_ctc-110m-q8_0.gguf", "ar": None})
                 skipped(104)
                 print("PASS None, missing model, and inactive language: no recording, model events, worker or transcript")
-                save_selection("follow_keyboard", None, {"en": "tdt_ctc-110m-q8_0.gguf", "ar": "lemura-arabic-asr-lite-q8_0.gguf"})
+                save_selection("follow_keyboard", None, {"en": "tdt_ctc-110m-q8_0.gguf", "ar": "nemotron-3.5-asr-streaming-0.6b-q4_k.gguf"})
                 for session, (language, index) in enumerate(
                     [("en", english), ("ar", arabic), ("en", english)], 1
                 ):
@@ -175,7 +175,7 @@ def main():
                     command(state, token, "cancel")
                     poll()
                 print(f"PASS English/Arabic shared-model worker reuse: PID {reused_pid}")
-                for language, filename in [("english", "tdt_ctc-110m-q8_0.gguf"), ("arabic", "lemura-arabic-asr-lite-q8_0.gguf")]:
+                for language, filename in [("english", "tdt_ctc-110m-q8_0.gguf"), ("arabic", "nemotron-3.5-asr-streaming-0.6b-q4_k.gguf")]:
                     # Explicit file is independent of both current assignments and fixture.
                     command(state, token, "test_model", language=language, filename=filename)
                     finished = wait_event("model_test_complete")

@@ -103,5 +103,3 @@ The table shows `manifests.librispeech.ours.<quant>.wer_vs_truth` as a percentag
 | RNN-T 1.1B | 4.26% | 4.22% | 4.22% | 4.22% | 4.22% |
 | TDT 1.1B | 2.51% | 2.44% | 2.44% | 2.44% | 2.40% |
 | TDT-CTC 1.1B | 2.55% | 2.51% | 2.56% | 2.56% | 2.52% |
-
-The Lemura Arabic ASR Lite Q8_0 model has no comparable score. Its conversion report checked matching transcripts on four synthetic and three human Arabic clips using CPU and Vulkan. Lemura Labs reports a 25.08% mean WER for the source NeMo checkpoint across six Arabic corpora. [Q8_0 conversion checks](https://huggingface.co/yosef0H4/lemura-arabic-asr-lite-GGUF/blob/9544d4fd4b7e822d986c7995c2f1038167769e5f/README.md#conversion-checks) · [Lemura Labs benchmark](https://huggingface.co/lemuralabs/lemura-arabic-asr-lite/blob/78242ac9ab10da39b45389e70d37cb03b7e7de40/README.md#benchmarks)

@@ -81,7 +81,7 @@ def main():
                     workers.finish(child)
         for observation in observations:
             language = observation['language']
-            model = 'lemura-arabic-asr-lite-q8_0.gguf' if language == 'ar' else 'realtime_eou_120m-v1-q8_0.gguf'
+            model = 'nemotron-3.5-asr-streaming-0.6b-q4_k.gguf' if language == 'ar' else 'realtime_eou_120m-v1-q8_0.gguf'
             config = private / 'stt-config.json'
             config.write_text(json.dumps({'speech':{'selection_mode':'single_model','single_model_filename':model,
                 'model_dir':str(Path.home()/'.local/share/smalltalkai/models'),

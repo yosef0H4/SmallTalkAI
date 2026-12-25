@@ -554,7 +554,7 @@ try {
     settings.Set("model_dir", A_ScriptDir . "\..\..\external\parakeet-runtime\models")
     settings.Set("selection_mode", "single_model")
     settings.Set("single_model_filename", "tdt_ctc-110m-q8_0.gguf")
-    settings.Set("language_models", '{"en":"tdt_ctc-110m-q8_0.gguf","ar":"lemura-arabic-asr-lite-q8_0.gguf"}')
+    settings.Set("language_models", '{"en":"tdt_ctc-110m-q8_0.gguf","ar":"nemotron-3.5-asr-streaming-0.6b-q4_k.gguf"}')
     settings.Set("language_runtimes", '{"en":"parakeet-vulkan","ar":"parakeet-vulkan"}')
     settings.SaveSync()
     Assert(CallCtl("reload-config")["ok"], "model selection reload failed")

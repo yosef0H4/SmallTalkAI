@@ -54,7 +54,7 @@ def models_and_audio(root: Path):
     models = root / "external/parakeet-runtime/models"
     return [
         ("english", models / "tdt_ctc-110m-q8_0.gguf", root / "fixtures/parakeet-smoke.wav"),
-        ("arabic", models / "lemura-arabic-asr-lite-q8_0.gguf", root / "fixtures/asr/arabic-sa.wav"),
+        ("arabic", models / "nemotron-3.5-asr-streaming-0.6b-q4_k.gguf", root / "fixtures/asr/arabic-sa.wav"),
     ]
 
 

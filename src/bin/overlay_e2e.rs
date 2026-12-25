@@ -139,7 +139,7 @@ fn main() {
     overlay.clear_notice();
     overlay.set_primary(smalltalkai::capture::overlay::OverlayPrimary::Transcribing);
     overlay.notify_info(
-        "النموذج: \u{2066}lemura-arabic-q8_0.gguf\u{2069}",
+        "النموذج: \u{2066}nemotron-3.5-asr-streaming-0.6b-q4_k.gguf\u{2069}",
         Some(Duration::from_secs(5)),
     );
     sleep(700);
@@ -381,13 +381,13 @@ fn render_offscreen() {
             ("pasting", OverlayPrimary::Pasting, String::new()),
             ("waiting-paste", OverlayPrimary::WaitingForPaste, String::new()),
             ("waiting-keys", OverlayPrimary::WaitingForKeys, String::new()),
-            ("mixed-transcribing", OverlayPrimary::Transcribing, "النموذج: \u{2066}lemura-arabic-q8_0.gguf\u{2069}".into()),
+            ("mixed-transcribing", OverlayPrimary::Transcribing, "النموذج: \u{2066}nemotron-3.5-asr-streaming-0.6b-q4_k.gguf\u{2069}".into()),
             ("recording-countdown-500", OverlayPrimary::Recording, translate(locale, "notice.recordingCountdownMs", &[("milliseconds", "500")])),
             ("recording-countdown-250", OverlayPrimary::Recording, translate(locale, "notice.recordingCountdownMs", &[("milliseconds", "250")])),
             ("recording-warning", OverlayPrimary::Recording, translate(locale, "notice.microphoneFallback", &[])),
             ("multiline-warning", OverlayPrimary::Hidden, "تعذّر الاتصال بخدمة الصوت.\nتحقق من الميكروفون وأعد المحاولة.\nالملف: \u{2066}/home/user/models/arabic-q8.gguf\u{2069}".into()),
             ("wrapped-warning", OverlayPrimary::Recording, translate(locale, "notice.cleanupTimeout", &[("seconds", "120")])),
-            ("long-mixed-warning", OverlayPrimary::Recording, translate(locale, "error.missingBinary", &[("binary", "\u{2066}/home/user/smalltalkai/runtime/arabic-models/lemura-arabic-asr-lite-q8_0.gguf\u{2069}")])),
+            ("long-mixed-warning", OverlayPrimary::Recording, translate(locale, "error.missingBinary", &[("binary", "\u{2066}/home/user/smalltalkai/runtime/arabic-models/nemotron-3.5-asr-streaming-0.6b-q4_k.gguf\u{2069}")])),
         ];
         let bindings = [
             ("record", "Meta+Z"),

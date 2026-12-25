@@ -344,7 +344,7 @@ def main():
     parser.add_argument('--timeout', type=float, default=300, help='per request timeout in seconds')
     parser.add_argument('--parakeet-runtime', type=Path, default=ROOT / 'external/parakeet-runtime/parakeet-linux-vulkan')
     parser.add_argument('--stt-en', type=Path, default=HOME / '.local/share/smalltalkai/models/realtime_eou_120m-v1-q8_0.gguf')
-    parser.add_argument('--stt-ar', type=Path, default=HOME / '.local/share/smalltalkai/models/lemura-arabic-asr-lite-q8_0.gguf')
+    parser.add_argument('--stt-ar', type=Path, default=HOME / '.local/share/smalltalkai/models/nemotron-3.5-asr-streaming-0.6b-q4_k.gguf')
     parser.add_argument('--audio-en', type=Path, default=ROOT / 'fixtures/parakeet-smoke.wav')
     parser.add_argument('--audio-ar', type=Path, default=ROOT / 'artifacts/combined-app/pronunciation/supertonic3-dollar-words-prepared.wav')
     parser.add_argument('--kokoro', type=Path, default=HOME / '.local/share/smalltalkai-reader/models/kokoro-multi-lang-v1_0')

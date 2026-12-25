@@ -57,7 +57,7 @@ def run_mode(root: Path, mode: str, language: str, expected_gpu: str | None = No
     windows = sys.platform == "win32"
     runtime = runtime_dir or root / "external" / "parakeet-runtime" / f"parakeet-{'windows' if windows else 'linux'}-{backend}"
     library = "parakeet.dll" if windows else "libparakeet.so"
-    model_name = "lemura-arabic-asr-lite-q8_0.gguf" if language == "arabic" else "tdt_ctc-110m-q8_0.gguf"
+    model_name = "nemotron-3.5-asr-streaming-0.6b-q4_k.gguf" if language == "arabic" else "tdt_ctc-110m-q8_0.gguf"
     model = root / "external" / "parakeet-runtime" / "models" / model_name
     audio = root / "fixtures" / "asr" / "arabic-sa.wav" if language == "arabic" else root / "fixtures" / "parakeet-smoke.wav"
     executable = "smalltalkai-infer.exe" if windows else "smalltalkai-infer"

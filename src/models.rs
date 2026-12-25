@@ -6,7 +6,6 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 const ENGLISH_Q8_SHA256: &str = "614feee3a990cf0e672b0314f4da0c80ae8da9094507f5ccb7c42e43b5fc5a12";
-const ARABIC_Q8_SHA256: &str = "b0aa3f0f316551a45bbd76d1ac7674102a3b221d5fd8c4cd6cac1c2bc4ccce86";
 /// The models recommended on every platform: a small one and a better one for each task.
 /// The phone's Settings page reads the same file.
 static RECOMMENDED: std::sync::LazyLock<Vec<Recommendation>> = std::sync::LazyLock::new(|| {
@@ -129,13 +128,10 @@ pub fn transcription_language(
         "auto".into()
     }
 }
-const LEMURA_ARABIC_MODEL: &str = "lemura-arabic-asr-lite-q8_0.gguf";
-pub const ARABIC_Q8_URL: &str = "https://huggingface.co/yosef0H4/lemura-arabic-asr-lite-GGUF/resolve/main/lemura-arabic-asr-lite-q8_0.gguf";
 
 pub fn pinned_model_sha256(filename: &str) -> Option<&'static str> {
     match filename {
         ENGLISH_PARAKEET_MODEL => Some(ENGLISH_Q8_SHA256),
-        LEMURA_ARABIC_MODEL => Some(ARABIC_Q8_SHA256),
         _ => crispasr_model(filename)
             .or_else(|| PARAKEET_MODELS.iter().find(|model| model.file == filename))
             .map(|model| model.sha256.as_str()),
@@ -163,14 +159,10 @@ static PARAKEET_MODELS: LazyLock<Vec<CrispAsrModel>> = LazyLock::new(|| {
 });
 
 pub fn catalog() -> Vec<ModelSpec> {
-    let (lemura, parakeet) = PARAKEET_MODELS
-        .split_last()
-        .expect("nonempty Parakeet model catalog");
-    parakeet
+    PARAKEET_MODELS
         .iter()
         .chain(COHERE_MODELS.iter())
         .chain(CRISPASR_MODELS.iter())
-        .chain(std::iter::once(lemura))
         .map(|model| ModelSpec {
             family: model.family.clone(),
             quant: model.quant.clone(),
@@ -272,12 +264,7 @@ pub fn catalog_for_config(config: &AppConfig) -> Vec<ModelSpec> {
             .entry(file.clone())
             .and_modify(|model| model.installed = true)
             .or_insert_with(|| ModelSpec {
-                family: if file.starts_with("lemura-arabic-asr-lite-") {
-                    "Lemura Arabic ASR Lite"
-                } else {
-                    "local"
-                }
-                .into(),
+                family: "local".into(),
                 quant: if file.ends_with("-q8_0.gguf") {
                     "q8_0"
                 } else {
@@ -290,11 +277,7 @@ pub fn catalog_for_config(config: &AppConfig) -> Vec<ModelSpec> {
                     .unwrap_or(0),
                 recommended: false,
                 installed: true,
-                languages: if file.starts_with("lemura-arabic-asr-lite-") {
-                    vec!["Arabic (ar)".into()]
-                } else {
-                    Vec::new()
-                },
+                languages: Vec::new(),
                 download_url: None,
             });
     }
@@ -634,11 +617,10 @@ mod tests {
         config.speech.model_dir = temp.path().display().to_string();
         let model = downloadable_models(&config)
             .into_iter()
-            .find(|model| model.file == "lemura-arabic-asr-lite-q8_0.gguf")
+            .find(|model| model.file == "nemotron-3.5-asr-streaming-0.6b-q4_k.gguf")
             .unwrap();
-        assert_eq!(model.languages, ["Arabic (ar)"]);
-        assert!(!model.recommended);
-        assert_eq!(model.download_url.as_deref(), Some(ARABIC_Q8_URL));
+        assert!(model.languages.iter().any(|name| name == "Arabic (ar)"));
+        assert!(model.download_url.is_some());
         assert_eq!(pinned_model_sha256(&model.file).unwrap().len(), 64);
         fs::write(temp.path().join(&model.file), b"fixture").unwrap();
         let installed = installed_models(&config)
@@ -646,7 +628,6 @@ mod tests {
             .find(|m| m.file == model.file)
             .unwrap();
         assert_eq!(installed.download_url, model.download_url);
-        assert!(!installed.recommended);
     }
     #[test]
     fn online_files_only_add_quantizations_of_supported_families() {

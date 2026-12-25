@@ -36,16 +36,6 @@ The pinned GGUF model cards are linked from the download URLs in
 `assets/catalog/crispasr-models.json`. Whisper weights use the
 [whisper.cpp project’s GGML conversions](https://huggingface.co/ggerganov/whisper.cpp).
 
-
-The optional Arabic model `lemura-arabic-asr-lite-q8_0.gguf` is converted from
-[`lemuralabs/lemura-arabic-asr-lite`](https://huggingface.co/lemuralabs/lemura-arabic-asr-lite)
-by Lemura AI Labs. The source model is licensed under Creative Commons
-Attribution 4.0 International (CC BY 4.0). The GGUF is a format and
-quantization conversion; it retains the source model's license and attribution.
-Conversion used the `mudler/parakeet.cpp` v0.5.0 converter.
-The finished Q8 GGUF is distributed at
-https://huggingface.co/yosef0H4/lemura-arabic-asr-lite-GGUF.
-
 The English Q8 model comes from
 [`mudler/parakeet-cpp-gguf`](https://huggingface.co/mudler/parakeet-cpp-gguf).
 The Windows Vulkan runtime is the official `mudler/parakeet.cpp` v0.5.0

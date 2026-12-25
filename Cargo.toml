@@ -99,6 +99,7 @@ wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 x11rb = { version = "0.14", features = ["xkb"] }
 
+# `test = false`: a program without tests of its own is not built a second time for `cargo test`.
 [[bin]]
 name = "smalltalkai-capture"
 path = "src/bin/smalltalkai_capture.rs"
@@ -106,6 +107,7 @@ path = "src/bin/smalltalkai_capture.rs"
 [[bin]]
 name = "smalltalkai-infer"
 path = "src/bin/smalltalkai_infer.rs"
+test = false
 
 [[bin]]
 name = "smalltalkai-ctl"
@@ -118,14 +120,17 @@ path = "src/bin/smalltalkai_linux.rs"
 [[bin]]
 name = "smalltalkai-launcher"
 path = "src/bin/smalltalkai_launcher.rs"
+test = false
 
 [[bin]]
 name = "smalltalkai_mock_infer"
 path = "src/bin/smalltalkai_mock_infer.rs"
+test = false
 
 [[bin]]
 name = "overlay-e2e"
 path = "src/bin/overlay_e2e.rs"
+test = false
 
 [workspace]
 resolver = "2"
@@ -158,6 +163,16 @@ uuid = { version = "1", features = ["v4", "serde"] }
 [[bin]]
 name = "smalltalkai-reader-hud"
 path = "src/bin/reader_hud.rs"
+test = false
 
 [patch.crates-io]
 tiny_http = { path = "vendor/tiny_http" }
+
+# Quick rebuilds while working: panics still name the file and line, but there is no full
+# debugger data, which took most of the link time and disk space.
+# For a debugger: cargo build --config profile.dev.debug=true
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false

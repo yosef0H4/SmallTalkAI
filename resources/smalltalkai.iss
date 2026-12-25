@@ -14,8 +14,13 @@ UsePreviousAppDir=no
 UsePreviousGroup=no
 OutputDir=dist
 OutputBaseFilename=smalltalkai-setup
+#ifdef Quick
+Compression=zip/1
+SolidCompression=no
+#else
 Compression=lzma2
 SolidCompression=yes
+#endif
 WizardStyle=modern
 PrivilegesRequired=lowest
 UninstallDisplayName=SmallTalkAI

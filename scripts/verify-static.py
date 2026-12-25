@@ -2,7 +2,8 @@
 """Dependency-free source audit for the split SmallTalkAI architecture.
 
 This intentionally does not pretend to be a Rust compiler or an AutoHotkey runtime.
-It checks the architectural invariants that are easy to regress during source edits.
+It checks facts that neither the compilers nor the tests can see. Do not add checks that a
+source file contains some phrase: they break on every refactor and find no bugs. Write a test.
 """
 from pathlib import Path
 import hashlib
@@ -12,7 +13,6 @@ import sys
 
 root = Path(__file__).resolve().parents[1]
 errors: list[str] = []
-checks: list[str] = []
 
 language_model = root / "assets/language/lid.176.ftz"
 if not language_model.is_file() or hashlib.sha256(language_model.read_bytes()).hexdigest() != "8f3472cfe8738a7b6099e8e999c3cbfae0dcd15696aac7d7738a8039db603e83":
@@ -74,21 +74,14 @@ for path in ["fixtures/parakeet-smoke.wav"]:
 locale_check = subprocess.run([sys.executable, "scripts/locales.py", "--check"], cwd=root, capture_output=True, text=True)
 if locale_check.returncode:
     errors.append("localization catalogs or generated AHK translations are stale: " + (locale_check.stderr or locale_check.stdout).strip())
-need("src/localization.rs", "GetUserDefaultUILanguage", 'env("LC_MESSAGES")', "message_values", "pub fn resolve")
-need("src/config.rs", "pub ui_language: UiLanguage", "ui_language: UiLanguage::Auto")
-need("ahk/lib/Config.ahk", "resolved_ui_language", "UiSetLanguage")
-need("src/capture/overlay_render.rs", "Noto Sans Arabic", "set_base_dir", "set_auto_dir(false)")
-need("src/bin/smalltalkai_linux.rs", 'get("terminal")', "saved_ui_locale")
 # One program and one language: no web interface may come back.
 web = subprocess.run(["git", "ls-files", "-co", "--exclude-standard", "--", "*.js", "*.ts", "*.tsx", "*.cjs", "*.mjs", "*.svelte", "*.css", "*.html"], cwd=root, capture_output=True, text=True).stdout.split("\n")
 web = [path for path in web if path and (root / path).is_file()]
 if web:
     errors.append("web sources in a native app: " + ", ".join(web[:5]))
-checks.append("shared locale catalogs, RTL rendering, and structured terminal notices")
 
 # OCR bundles declare their complete pipeline; the worker must not select one
 # fixed recognizer/dictionary for every model shown in Settings.
-need("reader/crates/smalltalkai-ocr/src/main.rs", "PaddleProfile::for_directory(model_dir)", "profile.detector", "profile.recognizer", "profile.dictionary", "reverse_arabic")
 download_catalog = {asset["id"]: asset for asset in json.loads(text("assets/catalog/downloads.json"))}
 for model in json.loads(text("assets/catalog/modules.json"))["models"]:
     if model["feature"] != "ocr":
@@ -99,22 +92,18 @@ for model in json.loads(text("assets/catalog/modules.json"))["models"]:
         filename = profile.get(part, "")
         if not filename or Path(filename).name != filename or "\\" in filename or filename not in required:
             errors.append(f"{model['id']} has an invalid or missing OCR {part} bundle file")
-checks.append("per-model Paddle detector/recognizer/dictionary bundles and scoped Arabic decoding")
 
 # Application releases should commit a fresh lockfile after the first Windows build.
 gitignore = text(".gitignore")
 if any(line.strip() == "Cargo.lock" for line in gitignore.splitlines()):
     errors.append("Cargo.lock must not be ignored; generate and commit a fresh release lockfile on Windows")
-checks.append("release lockfile hygiene is explicit: Cargo.lock is not ignored")
 
 # Every executable AHK entry point is v2-only.
 directives = "#Requires AutoHotkey v2.0\n#SingleInstance Force"
-need("ahk/smalltalkai.ahk", directives, "OnExit(", "OnError(")
 for path in sorted((root / "ahk/tests").glob("*.ahk")):
     head = "\n".join(path.read_text(encoding="utf-8").lstrip("\ufeff").splitlines()[:2])
     if head != directives:
         errors.append(f"{path.relative_to(root)} missing mandatory v2 entry directives")
-checks.append("shell entry and AHK smoke scripts are v2-only")
 
 # The active Cargo graph is split; the archived monolith is not compiled.
 cargo = forbid("Cargo.toml", "slint", "tray-icon", "global-hotkey")
@@ -136,14 +125,12 @@ for stale_script in [
 for binary in ["smalltalkai_capture", "smalltalkai_infer", "smalltalkai_ctl"]:
     if f"src/bin/{binary}.rs" not in required_files:
         errors.append(f"required split binary not registered in verifier: {binary}")
-checks.append("active Cargo graph has split binaries and no Slint frontend or stale patch helpers")
 
 # Windows visual styles require an embedded Common Controls v6 manifest.
 need("Cargo.toml", 'build = "build.rs"', 'embed-resource = "3"')
 need("build.rs", 'resources/windows.rc', 'resources/smalltalkai.exe.manifest', 'manifest_required()')
 need("resources/windows.rc", '1 24 "smalltalkai.exe.manifest"')
 need("resources/smalltalkai.exe.manifest", 'Microsoft.Windows.Common-Controls', 'version="6.0.0.0"', 'PerMonitorV2', 'asInvoker')
-checks.append("Windows binaries embed a Common Controls v6 manifest for modern tooltip styling")
 
 # Capture is lightweight and must never load Parakeet.
 active_capture = "\n".join(p.read_text(encoding="utf-8") for p in (root / "src/capture").glob("*.rs"))
@@ -163,83 +150,34 @@ if set(loader_paths) != allowed_loader_paths:
         "libloading imports must be limited to the inference worker loaders and Linux font helper, "
         f"got {loader_paths}"
     )
-need("src/bin/smalltalkai_infer.rs", "ParakeetNative", "CrispAsr::load", "The capture supervisor owns the idle policy", "MessageType::WarmUp", "MessageType::ModelLoaded", "MessageType::WarmUpAck", "model warm-up begin", "model warm-up end")
-need("src/capture/inference_supervisor.rs", "idle timeout reached; terminating disposable inference worker", "defer_idle_shutdown")
-need("src/capture/inference_supervisor.rs", "shutdown_now", "force-terminating inference worker", "handshake failed; terminating child", "shutdown_shared", "force_terminate_pid", "pid_tracker", "pub fn warm_up(&mut self, on_model_loaded: impl FnMut()) -> Result<()>", "warm_up_with_progress", "if worker.ready", "MessageType::WarmUp", "MessageType::ModelLoaded", "MessageType::WarmUpAck")
-need("src/bin/smalltalkai_capture.rs", "BackgroundResult::ModelLoading", "reusing ready speech model; no warm-up needed", 'ServiceEvent::simple("model_reused")')
-need("tests/worker_lifecycle.rs", "repeated_recordings_skip_priming_and_progress_until_worker_replacement", "successful_transcription_already_primes_the_worker")
-need("tests/worker_lifecycle.rs", "obsolete_queued_shutdown_preserves_the_current_ready_worker")
-need("scripts/test-recording-worker-reuse.py", "new start aborts blocked inference", "without loading/warm-up notices", "rapid model switches deliver only the latest session")
-need("src/capture/process.rs", "OpenProcess", "TerminateProcess", "WaitForSingleObject", "PROCESS_TERMINATE", "exact child PID")
-need("src/bin/smalltalkai_capture.rs", "shutdown_shared", "nonzero_pid", "next.diagnostics.log_level != config.diagnostics.log_level", "HashSet::<u64>::new()", "restore_overlay_after_success", "restore_overlay_work_state", "newer_overlay_work_survives_older_transcript_completion", "cancel_generation", "ShellCommand::Cancel", "ShellCommand::DeliveryComplete", "notice.superseded", "delivering.insert(session_id)", "discarding stale transcript after cancellation", "had_warming", "had_transcribing")
-need("src/bin/smalltalkai_capture.rs", "recording.capture_frame", "worker.transcribe_pcm_with_mode(session_id, samples, mode)", "set_recording_transcript")
-need("tests/worker_lifecycle.rs", "live_chunk_and_final_audio_reuse_one_worker")
-need("ahk/smalltalkai.ahk", "CancelSupersededShellWork", "DeliveryFinished", "delivery-complete --session-id")
-need("ahk/lib/Typist.ahk", "onFinished", "NotifyFinished", 'item["session_id"]')
-need("src/bin/smalltalkai_linux.rs", "delivery_session_is_current", "signal_delivery_complete", "Superseded by newer recording")
-need("src/bin/smalltalkai_capture.rs", "resolve_input_device", "refresh_audio_capture", "ShellCommand::StartRecording", "using_default_fallback", "notice.microphoneFallback", "notice.microphoneReady", "notice.microphoneRestored", "notice.microphoneSwitching", "DeviceRecovery", "endpoint_recovery_retries_are_bounded", "audio_error_is_current", "stale_audio_error_does_not_invalidate_replacement_stream")
-need("src/capture/audio.rs", "choose_input_device_id", "preferred_microphone_falls_back_and_returns", "automatic_mode_tracks_the_default", "InputDeviceSelection", "opening system default after preferred microphone failed", "RegisterEndpointNotificationCallback", "linux_input_topology_signature", "DeviceTopologyChanged", "watch_device_changes")
-need("src/bin/smalltalkai_infer.rs", "log_level: LogLevel", "&args.log_level", "inference_device: InferenceDevice", "PARAKEET_DEVICE", "InferenceDevice::Cpu", "InferenceDevice::Gpu", "Vulkan0", "language: String")
-need("src/config.rs", "pub fn parse(", "lock_config", "pub struct GeneralConfig", "pub struct AudioConfig", "pub struct SpeechConfig", "pub struct OutputConfig", "pub struct CleanupConfig", "pub struct DiagnosticsConfig", "malformed_json_is_preserved", "pub enum RecordingMode", "pub enum InferenceDevice", "pub enum SpeechLanguage", "pub enum ModelSelectionMode", "single_model_filename", "language_models", "pub enum LinuxHotkeyBackend", "pub struct SmartPasteRule", "smart_paste_rules", "linux_hotkey_backend", "enabled_delivery_modes", "toggle_cleanup_hotkey", "Clipboard", "Gpu", "pub struct SubtitlesConfig", "fitted")
-need("src/capture/input_language.rs", "GetForegroundWindow", "GetWindowThreadProcessId", "GetKeyboardLayout", "GetKeyboardLayoutList", "GetLocaleInfoW", "normalize_language")
-need("src/bin/smalltalkai_capture.rs", "resolve_recording_model", "skipped_recording_response", "frozen_worker")
-need("src/capture/inference_supervisor.rs", "log_level: config.diagnostics.log_level.clone()", "transcription_language(", "speech_language: language.to_owned()")
-need("src/infer/crispasr.rs", "crispasr_session_transcribe_lang")
 # Windows regressions: LoadLibraryExW rejects forward slashes, device accessors
 # live in ggml-base.dll, and unloading the OpenMP-backed CPU runtime crashes the
 # worker on exit.
-crispasr_body = need("src/infer/crispasr.rs", 'join("bin").join("crispasr.dll")', '"ggml-base.dll"', "ManuallyDrop<Library>", "windows_library_path_uses_only_backslashes")
+crispasr_body = text("src/infer/crispasr.rs")
 if '.join("bin/' in crispasr_body or '.join("lib/' in crispasr_body:
     errors.append("src/infer/crispasr.rs must join runtime path components separately")
 # A native inference library can hang forever, so every blocking exchange with the worker
 # goes through the watchdog, which ends the worker process and reports why.
-supervisor_body = need("src/capture/inference_supervisor.rs", "fn exchange<T>(", "Watchdog", "StuckError")
-need("src/capture/watchdog.rs", "force_terminate_pid", "pub use crate::common::stuck_deadline::{base_deadline", "COUNTDOWN_WINDOW", "speech_worker_stuck")
+supervisor_body = text("src/capture/inference_supervisor.rs")
 # Deadline math and transcript transforms are dependency-free so the Android bridge compiles the same files.
-need("src/common/stuck_deadline.rs", "pub fn base_deadline", "LOAD_FLOOR", "SPEED_MARGIN")
 forbid("src/common/stuck_deadline.rs", "use crate::")
-need("src/common/text_transform.rs", "pub fn transform_transcript", "pub fn capitalize_lone_i")
 forbid("src/common/text_transform.rs", "use crate::")
-need("src/bin/smalltalkai_capture.rs", "show_watchdog_countdown", "stuck_notice", "StuckError::parse")
-need("src/config.rs", "pub struct WatchdogConfig", "PATIENCE_RANGE")
 # Four exchanges (language update, warm-up, transcription, WAV test) plus the startup
 # handshake guard cover all six worker reads; a new unguarded read breaks this count.
 if supervisor_body.count(".exchange(") != 4 or supervisor_body.count("let startup = self.watchdog.guard(") != 1 or supervisor_body.count("read_frame(&mut worker.stdout)") != 6:
     errors.append("src/capture/inference_supervisor.rs: every worker read must run inside exchange() or the startup watchdog guard")
-need("src/infer/parakeet_native.rs", "preferred_gpu_device", "select_windows_vulkan_device", "GGML_VK_VISIBLE_DEVICES", "vulkan_devices", "_putenv_s", "gpu_unavailable: Vulkan requires an available physical GPU")
-need("src/infer/parakeet_native.rs", "storage_buffer16_bit_access", "requested_vulkan_adapter")
 need("scripts/onnxruntime-webgpu-adapters.patch", "SmallTalkAIWebGpuVisitAdaptersV1", "physical_info.adapterType != wgpu::AdapterType::CPU")
-need("reader/crates/reader-core/src/launch.rs", "pub fn")
-need("src/infer/chunks.rs", "pub fn recording_excerpt", "pub fn append_chunk_text")
 forbid("src/capture/overlay_model.rs", "fn recording_excerpt(")
-need("src/models.rs", "pinned_model_sha256", "download_url", "DownloadCancellation", "single_model_filename", "language_models")
-need("src/common/shell_protocol.rs", "CancelModelDownload")
-need("src/download.rs", "Sha256", "hash.finalize()")
-need("src/capture/downloads.rs", "cancelled", "running")
-need("src/models.rs", "https://huggingface.co/yosef0H4/lemura-arabic-asr-lite-GGUF/resolve/main/lemura-arabic-asr-lite-q8_0.gguf", "b0aa3f0f316551a45bbd76d1ac7674102a3b221d5fd8c4cd6cac1c2bc4ccce86")
 forbid("resources/smalltalkai.iss", 'Source: "arabic-model\\')
 forbid("resources/smalltalkai.iss", "parakeet-windows-cuda", "tdt_ctc-110m-f16.gguf")
-need("settings/src/lib.rs", "single_instance", "CpuFirst::Only")
-need("src/cleanup/mod.rs", "openai_compatible", "stream")
 need("src/cleanup/secrets.rs", "CredWriteW", "secret-tool", "SMALLTALKAI_AI_API_KEY")
-need("src/bin/smalltalkai_capture.rs", "CleanupFinished", "cleanup_failure_notice", "Screen context requested")
-need("src/capture/screen_context.rs", "Screenshot::request", "interactive(true)", "excluded_apps", "JpegEncoder")
 forbid("src/config.rs", "pub api_key", "pub access_token", "pub refresh_token")
-need("src/bin/smalltalkai_linux.rs", "impl ksni::Tray for LinuxTray", "fn icon_pixmap", "start_linux_tray")
-need("src/models.rs", "pub fn remove_model", "remove_download", "installed_non_selected_model_can_be_removed", "removal_clears_single_and_keyboard_assignments_and_rolls_back_on_save_error")
 forbid("resources/smalltalkai.iss", "Invoke-WebRequest", "exit 0\"\"\"; StatusMsg: \"Downloading recommended speech model")
 forbid("src/config.rs", "supports_vision")
-need("src/logging.rs", "component={component} pid={}", "prefix_lines", "component_prefix_survives_split_writes_and_multiline_events")
-need("src/capture/inference_supervisor.rs", '.arg("--log-level")', '.arg("--inference-device")')
 forbid("src/bin/smalltalkai_capture.rs", "worker.lock().unwrap().worker_pid()", "worker.lock().unwrap().replace_config")
-checks.append("Parakeet DLL/model loading is isolated to disposable smalltalkai-infer with exact-PID forced-exit fallback")
-checks.append("microphone preference uses stable IDs, temporary default fallback, endpoint notifications with bounded retries, and recording-start resolution")
 
 # AHK shell owns desktop behavior and supports safe typed or clipboard-backed delivery.
-tray_ahk = need(
-    "ahk/lib/Tray.ahk", "A_TrayMenu", "UiText(id)", "TraySetIcon(", "menu.SetIcon(",
-    "UiTrayMenu()",
-)
+tray_ahk = text("ahk/lib/Tray.ahk")
 for needle in ["SetColor", "SetPreferredAppMode", "FlushMenuThemes"]:
     if needle in tray_ahk:
         errors.append(f"tray menu must use the default Windows/AHK drawing path, but found {needle!r}")
@@ -249,157 +187,67 @@ for path in ["ahk/smalltalkai.ahk"]:
         if needle in body:
             errors.append(f"{path} must not set process-wide app theme state; found {needle!r}")
 forbid("ahk/smalltalkai.ahk", "SettingsGui", "Gui(", "InputHook(")
-hotkeys_ahk = need("ahk/lib/Hotkeys.ahk", "class CapsLockTapController", "Register(capslockBehavior)", "Unregister()", "Hotkey(", "*CapsLock", "HotIf(this.capsContextCallback)", "AltGr", "SetCapsLockState")
+hotkeys_ahk = text("ahk/lib/Hotkeys.ahk")
 if '"*CapsLock & "' in hotkeys_ahk:
     errors.append("CapsLock custom combination must not prepend wildcard; combinations already wildcard-match")
-need("ahk/lib/TabProtocol.ahk", 'StrReplace(value . "", "\\", "\\\\")', 'case "\\": out .= "\\"', "Loop 20", "unable to read helper response after retry")
-need("ahk/lib/Utils.ahk", 'DllCall("advapi32\\SystemFunction036"')
 need("ahk/hotkey-recorder.ahk", "#Requires AutoHotkey v2.0", "#SingleInstance Force", '#Include lib\\Utils.ahk', 'InputHook("L0")', 'input.KeyOpt("{CapsLock}", "S")', 'input.OnKeyDown := CaptureKeyDown', 'input.OnKeyUp := CaptureKeyUp', "HotkeySpec.Parse")
-typist = need("ahk/lib/Typist.ahk", "SendText(", "paced_typing_enabled", "TypingDelay", "TransitionFactor", "BoundaryFactor", "GetFinger", "ClipboardAll()", 'A_Clipboard := this.text', 'deliveryMode != "smart_paste"', 'SendEvent("{Shift down}{Insert}{Shift up}")', 'Send("^+v")', 'Send("^v")', "RestoreClipboardIfOwned", "GetClipboardSequenceNumber", 'if WinActive("A") != this.targetWindow', "AnyPhysicalModifierDown")
-need("ahk/lib/Typist.ahk", "CaptureEditPasteProbe", "SendMessageTimeoutW", "submitted_unverified", "pasteVerified")
 forbid("ahk/lib/Typist.ahk", "Sleep(60)", "SetTimer(this.timer, -400)")
-need("ahk/tests/full-smoke.ahk", "DelayedEditPasteProc", "copied during paste", "unknown-control paste")
-need("src/capture/overlay_render.rs", "ICON_FAMILY", "new_fallback(false)", "overlay_panel")
-need("src/capture/overlay_panel.rs", "only_shortcut_rows_receive_shortcut_layout", "every_recording_state_shows_bars_and_status_without_overlap", "nothing_is_repainted_until_something_changes")
-need("src/capture/overlay_win32.rs", "UpdateLayeredWindowIndirect", "WS_EX_NOACTIVATE", "WS_EX_TRANSPARENT", "WINDOWS_TOOLTIP_PROPERTY", "INFINITE")
-need("src/shortcuts.rs", "linux-shortcuts.json", "shortcut.record", "shortcut.show", "reminders_do_not_keep_overlay_alive")
-need("src/common/shell_protocol.rs", "ShowShortcuts", "RefreshShortcuts", "BeginDelivery")
-need("src/bin/smalltalkai_capture.rs", "retry_registers_delivery_before_progress", "OverlayPrimary::WaitingForKeys")
-need("ahk/lib/Typist.ahk", "ReportProgress", 'this.ReportProgress("waiting-for-keys")')
-need("src/bin/smalltalkai_linux.rs", "shortcuts::ACTIONS", "shortcuts::configured", "RefreshShortcuts")
-need("src/shortcuts.rs", "show_shortcuts_hotkey")
-need("src/bin/smalltalkai_linux.rs", 'tray-menu.json', 'activate_tray_action', 'unload_all_models()')
 need("assets/tray-menu.json", '"menu.copyRegion"', '"menu.abort"', '"menu.unloadAll"', '"reading.read_along_start"', '"menu.close"')
-need("ahk/smalltalkai.ahk", "showShortcutsHotkey.Configure", "capsController.ConfigureHint", 'ObjBindMethod(this.capsController, "HideHint")')
-need("src/capture/overlay_model.rs", "RecordingIndicators", 'ai_cleanup: bool', 'screen_context: bool', 'overlay.screenContext', 'line.push_str(" AI")')
-need("scripts/test-full.cmd", "test-cleanup-settings-e2e.py")
-need("scripts/test-cleanup-settings-e2e.py", "settings_api", "cleanup-action", "kept out of config.json")
 need(".env.example", "SMALLTALKAI_AI_API_KEY=", "SMALLTALKAI_AI_BASE_URL=", "SMALLTALKAI_AI_MODEL=")
-need("ahk/smalltalkai.ahk", "PublishRuntimeConfigChange()", 'this.ipc.CallService("reload-config"')
 forbid("src/config.rs", "typing_chunk_chars", "typing_interval_ms")
-checks.append("AHK owns tray, hotkeys, full-format clipboard-preserving paste modes, and foreground-safe Unicode typing; browser settings owns configuration UI")
 
 # The shell stays non-blocking for service calls and reconnects after a new capture PID.
-ipc_ahk = need("ahk/lib/IpcClient.ahk", "Run(command", "SetTimer", "poll-events --after-seq ", "--wait-ms 900", "ResetServiceSession", "this.latestSeq := 0", "RetryPing", "smalltalkai-ctl helper timed out", 'responseReady := FileExist(job["path"])', '"missing_since"', "A_TickCount - job[\"missing_since\"] < 250")
-supervisor_ahk = need("ahk/lib/ProcessSupervisor.ahk", "Run(command", "ProcessWaitClose", "ProcessClose", "SmallTalkAIRandomToken", "ResetServiceSession", "readyProbeInFlight", "this.startTimer")
-need("ahk/smalltalkai.ahk", "pendingStarts", "pendingStops", "recording stop deferred until start acknowledgement", "CancelAll", "cancelHotkey", 'CallService("cancel", ObjBindMethod(this, "CancelServiceFinished", callback))', 'this.ReaderAction("stop")', "ToggleDeliveryModeHotkey", "deliveryToggleHotkey", "ToggleCleanupHotkey", "cleanupToggleHotkey", "enabled_delivery_modes", "SmallTalkAINextDeliveryMode")
-need("ahk/lib/Utils.ahk", "SmallTalkAINextDeliveryMode", "StrSplit(configured", "Mod(index, modes.Length)")
+ipc_ahk = text("ahk/lib/IpcClient.ahk")
 if "RunWait(command" in ipc_ahk:
     errors.append("IpcClient.ahk service calls must be asynchronous")
-checks.append("AHK commands and events use a token-checked window link; shortcuts survive programs that silence keyboard hooks")
-checks.append("AHK helper IPC is asynchronous, token-rotated, sequenced, and reconnectable")
 
 # Public control IPC is loopback-only and versioned; Rust-to-Rust PCM stays framed.
 need("src/capture/ipc_server.rs", 'TcpListener::bind("127.0.0.1:0")', "SHELL_PROTOCOL_VERSION", "protocol_mismatch", "unauthorized")
-need("src/common/shell_protocol.rs", "SHELL_PROTOCOL_VERSION", "StartRecording", "Cancel", "PollEvents")
-need("src/infer/protocol.rs", 'pub const MAGIC: [u8; 4] = *b"UVX1"', "VERSION", "TranscribePcm", "sample_rate")
-checks.append("control IPC is loopback-only and versioned; raw PCM stays on framed child pipes")
 
 # Canonical schema-v2 config, partial downloads, and process-exit diagnostics are present.
-need("src/config.rs", "MoveFileExW", "MOVEFILE_REPLACE_EXISTING", "partial_config_is_normalized_and_unknown_fields_are_removed", "runtime_root", "current_exe")
-need("src/models.rs", 'https://', "replace_file_atomic", "validate_model_filename", 'join("fixtures")')
 need("scripts/build-distribution.ps1", "fixtures\\parakeet-smoke.wav", "AutoHotkey64.exe", "runtime\\smalltalkai.ahk", "runtime\\hotkey-recorder.ahk")
 need("scripts/build-release.ps1", "--bin smalltalkai-capture --bin smalltalkai-infer --bin smalltalkai-ctl")
-need("scripts/memory-cleanup-validation.ps1", "Get-Process", "nvidia-smi", "unload-model")
-checks.append("schema normalization, install-relative paths, atomic writes, HTTPS partial downloads, and diagnostics are present")
 
 # Deterministic worker integration coverage exists but is intentionally not shipped.
-need("src/bin/smalltalkai_mock_infer.rs", "Test-only disposable inference worker", "hang-handshake", "mock مرحبا 世界 🙂", "MessageType::WarmUp", "MessageType::ModelLoaded", "MessageType::WarmUpAck")
-need("tests/worker_lifecycle.rs", "worker_launches_lazily_and_reuses_warm_process", "warm_up_loads_and_primes_worker_before_first_transcript", "worker_exits_after_idle_timeout", "model_switch_recycles_worker_before_next_request", "device_switch_recycles_worker_before_next_request", "crashed_worker_is_discarded_and_recoverable", "blocked_inference_is_force_terminated_by_exact_pid")
 if "--bins" in text("scripts/build-release.ps1"):
     errors.append("release build must not ship the mock inference binary via --bins")
-checks.append("mock-worker lifecycle integration sources cover reuse, idle exit, model switch, crash recovery, and forced shutdown")
 
-# Legacy sources remain available without contaminating the active graph.
-checks.append("retired monolith trees are removed from the working tree; git history remains the archive")
 
-# A skipped start must end shell state without waiting for transcript delivery.
-need("ahk/smalltalkai.ahk", 'response["values"]["recording"] = "skipped"', 'this.pendingStops.Delete(session)')
-need("src/bin/smalltalkai_linux.rs", 'value == "skipped"', 'recording: false,', 'if !state.recording')
-
-need("ahk/smalltalkai.ahk", "RetryLastDelivery", "lastDeliveryText", "SmallTalkAIFinalDeliveryPayload", 'Bool("preserve_clipboard", true)')
-need("ahk/lib/Typist.ahk", "PublishCleanClipboardText", "ExcludeClipboardContentFromMonitorProcessing", "CanIncludeInClipboardHistory", "CanUploadToCloudClipboard", "AllocClipboardDword")
-# Clean paste publishes delayed-rendered text and restores after the target reads it (read receipt).
-need("ahk/lib/Typist.ahk", "OnMessage(0x0305", "OnMessage(0x0306", "OnMessage(0x0307", 'SetClipboardData", "UInt", 13, "Ptr", 0,', "receiptQuietMs", "restoreTimeoutMs", "restored_without_read", "SettleOutstandingPromise()", "Typist.promiseHolder")
-need("ahk/lib/TextTransform.ahk", "capitalizeI")
-need("src/bin/smalltalkai_capture.rs", "LastDeliveryCache", "ShellCommand::RememberDelivery", "ShellCommand::LastDelivery", "delivering.contains(&session_id)")
-
-need("reader/crates/reader-core/src/recorded_action.rs", "MAX_EVENTS", "MAX_DURATION_MS", "pub fn replay", "held.into_iter().rev()")
-need("reader/crates/smalltalkai-reader/src/portal_input.rs", "Action::Sequence", "recorded_action", "has_observer")
 need("ahk/action-replay.ahk", "#Requires AutoHotkey v2.0", "#SingleInstance Force", "OnExit(ReleaseHeld)", "CheckTarget()", "QueryPerformanceCounter", "SaveHeld()")
-need("ahk/tests/action-replay-smoke.ahk", "Expected two paired key presses", "Canceled action delivered input")
 
-need("src/capture/overlay_model.rs", "struct OverlayContent", "pub fn for_delivery", "render_overlay_text_with_locale")
 for overlay_adapter in ("src/capture/overlay_win32.rs", "src/capture/overlay_linux.rs"):
-    need(overlay_adapter, "OverlayContent", "self.content.apply(", "self.content.view(", "self.content.expire_notice(")
     forbid(overlay_adapter, "struct Notice", '"overlay.pasting"')
-need("src/bin/smalltalkai_capture.rs", "OverlayPrimary::for_delivery(phase)")
-need("src/capture/shell_link.rs", "WM_COPYDATA", "HWND_MESSAGE", "split_request(body, &link.token)", "SendMessageTimeoutW", "0x5354_4B45", "0x5354_4B43")
-need("ahk/lib/IpcClient.ahk", "DeliveryStatus", "SendLinked(arguments", "parts[1] !== this.token", "0x53544B45", "0x53544B43")
-need("ahk/lib/ProcessSupervisor.ahk", "--shell-window")
-need("ahk/lib/Hotkeys.ahk", "class KeyboardHookGuard", "SetWinEventHook", "InstallKeybdHook(true, true)")
-need("ahk/smalltalkai.ahk", "KeyboardHookGuard()")
 forbid("reader/crates/smalltalkai-readerctl/src/main.rs", "powershell")
 forbid("ahk/smalltalkai.ahk", 'CallService("delivery-progress')
-checks.append("tooltip content and delivery phases are shared; desktop feedback avoids per-phase process launches")
 need("scripts/build-distribution.ps1", "'ahk\\action-replay.ahk'")
 
 forbid("resources/smalltalkai.iss", "external download", "downloadmodel", "installarabic", '{app}\\models')
 need("resources/smalltalkai.iss", "AppVersion={#SmallTalkAIVersion}", 'smalltalkai-infer.exe"; Parameters: "--help"')
 need("scripts/build-distribution.ps1", "/DSmallTalkAIVersion=$PackageVersion", "Distribution payload unexpectedly contains an inference model")
-need("reader/crates/smalltalkai-ocr/src/main.rs", "fold::load", "region_batch_size(16)", '"paddle-webgpu-linux"', '"paddle-webgpu-windows"')
-need("reader/crates/smalltalkai-ocr/src/fold.rs", "is_unhalved_gelu", "is_subnormal", "GRAPH_VALUE_INFO =>")
-need("reader/crates/smalltalkai-tts/src/main.rs", "SMALLTALKAI_SHERPA_WEBGPU_CPU_NODES", "KOKORO_CPU_NODES")
 # Compiled graphics programs survive a restart, and a loaded worker is warm before its first job.
-need("reader/crates/reader-core/src/program_cache.rs", "graphics-programs")
-need("reader/crates/smalltalkai-tts/src/main.rs", "program_cache::interface(", "SMALLTALKAI_SHERPA_WEBGPU_CACHE", "fn warm_up(")
-need("reader/crates/smalltalkai-ocr/src/main.rs", "fn warm_up(", "session.use_env_allocators")
-need("reader/crates/smalltalkai-ocr/src/webgpu.rs", "program_cache::interface(", "dawnCacheInterface", "fn share_memory_pool(")
 need("scripts/sherpa-webgpu.patch", "dawnCacheInterface", "SMALLTALKAI_SHERPA_WEBGPU_CACHE")
 # Cancel works in every busy state, and the one-handed side survives a restart.
-need("android/app/src/main/java/ai/smalltalk/android/DictationIme.kt", "fun cancelDictation(", "fun typeAgain(", "REPEAT_AFTER_MS", "prefs.moveByWords", "prefs.deleteWords", "fun aim(", "arrows = sensitiveField")
-need("android/app/src/main/java/ai/smalltalk/android/CursorSlide.kt", "fun nearest(", "fun showGrid(")
-need("android/app/src/main/java/ai/smalltalk/android/KeyboardUi.kt", "prefs.hand", "fun setAgain(")
 need("scripts/sherpa-webgpu.patch", "SMALLTALKAI_SHERPA_WEBGPU_CPU_NODES", "forceCpuNodeNames")
-need("src/capture/overlay_linux.rs", "fn next_tick(")
-need("src/common/wayland_clipboard.rs", "pump_or(")
-need("src/infer/crispasr.rs", "preload_processor_library")
 need("android/build-engines.sh", "GGML_CPU_ARM_ARCH")
-need("android/app/src/main/java/ai/smalltalk/android/InferService.kt", "Native.warmUp(", "while (gpu && waiting.get() == 0")
-need("src/bin/smalltalkai_infer.rs", "warm_up(0,")
-checks.append("Linux waits for events instead of polling; reading and image-text models use their fast paths")
 need("src/capture/state.rs", "authentication_token", "PublishedCaptureToken", "delete_capture_token")
 need("src/capture_cli.rs", "state.authentication_token()")
-need("src/cli/one_shot.rs", "process_group(0)", "windows_job::Job::attach", "transcribe_owned", "persist_noclobber")
-need("scripts/test-media-oneshot.py", "desktop_reader", "desktop_capture", "signal.SIGINT")
-need("reader/crates/reader-core/src/secrets.rs", "capture-auth-{instance}-{pid}", "capture_credentials_are_scoped_to_profile_and_process")
 # Subtitles: one engine, thin windows, plain choices.
-need("src/subtitles/service.rs", "News::Locked")
 # Locked subtitles are unlocked in the app or with the shortcut, and nowhere else.
-need("settings/src/subtitles.rs", "win.subs_unlock")
-need("ahk/smalltalkai.ahk", '"subtitles-lock"')
 forbid("assets/tray-menu.json", "subtitles_lock")
 forbid("android/app/src/main/java/ai/smalltalk/android/Subtitles.kt", '"unlock"')
 need("android/rust/src/lib.rs", "PARAKEET_THREADS")
-need("src/subtitles/panel.rs", "struct Handles", "struct Grab", "enum Touched")
-need("src/subtitles/window_win32.rs", "WS_EX_TRANSPARENT", "WS_EX_NOACTIVATE", "is_held")
 # Waiting for the next piece of sound must not keep cores busy.
 need("src/capture/inference_supervisor.rs", '"OMP_WAIT_POLICY", "PASSIVE"')
 # Windows drops this sound after 30 ms, so it is read at every signal.
 need("src/capture/computer_sound.rs", "app_process", "AUDCLNT_STREAMFLAGS_EVENTCALLBACK")
-need("src/subtitles/live.rs", "fn take_piece(", "PIECES_TOO_FAR_BEHIND")
-need("src/subtitles/service.rs", "stream_pcm(")
 for path in ("src/subtitles/live.rs", "src/subtitles/service.rs", "src/subtitles/panel.rs"):
     forbid(path, "parakeet::", "crispasr")
 # A person picks the CPU or the GPU; nothing picks for them later.
 forbid("src/config.rs", "InferenceDevice::Auto", "auto_inference_device")
 # The usual model for subtitles cannot start on a phone without Parakeet.
 need("android/build-apk.py", "Missing Android Parakeet library", "libparakeet-{feature}.so")
-checks.append("subtitles share one engine; every model runs where the person chose")
 if errors:
     print("STATIC VERIFY FAILED")
     print("\n".join(" - " + error for error in errors))
     sys.exit(1)
 print("STATIC VERIFY PASSED")
-for check in checks:
-    print(" - " + check)

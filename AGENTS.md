@@ -24,19 +24,37 @@ docs/testing.md
 docs/memory-cleanup-validation.md
 ```
 
-## Build output cleanup
+## Fast builds
 
-Treat related builds, tests, and packaging commands as one validation cycle.
-After completing the cycle and installing or copying the latest required
-deliverables out of the Cargo target directory, run `cargo clean` from the
-workspace root. Clean any additional Cargo target directories used during the
-cycle as well. This removes accumulated dependencies and incremental builds;
-the next cycle will rebuild them.
+Keep the build folder. The next build reuses it and takes seconds; without it,
+every build starts over and takes minutes. Do not run `cargo clean`, and do not
+make extra target directories (`CARGO_TARGET_DIR`, `C:\tmp\...`): each starts
+from nothing and grows by gigabytes.
 
-Apply the same cleanup after a failed or interrupted cycle once build and test
-processes have stopped. Before handoff, verify the target directories are
-removed or empty. Preserve installed binaries, user settings, and models. Keep only the latest generated package for each
-platform and package format in the package output directory.
+Cargo never deletes the old versions it replaces. `scripts/prune-target.py`
+does, and keeps the newest ones. `scripts/check.py`, `android/build-apk.py` and
+`scripts/build-distribution.ps1` run it at the end. In the package output
+directory, keep only the latest package for each platform and format.
+
+While working, use the smallest command that answers the question:
+
+| To | Run |
+|---|---|
+| see whether it compiles | `cargo check -p smalltalkai -p smalltalkai-settings` |
+| test the core | `cargo test -p smalltalkai --lib [name]` |
+| see Settings | `cargo build -p smalltalkai-settings` |
+| check everything so far | `python scripts/check.py` |
+| try it on a phone | `python android/build-apk.py --quick` |
+| try the Windows installer | `scripts\build-distribution.ps1 -SkipTests -Quick` |
+
+Group edits and build once. Build the phone app or the installer when there is
+something to try, not after every edit. Leave out `--quick` and `-Quick` for a
+version to share: those builds are smaller and faster to run, but take minutes.
+When a long build runs in the background, wait for its notification instead of
+polling with `sleep`.
+
+Tests must be able to find a bug. Do not write one that checks that a source
+file contains some text, and delete a test that only fails when code is moved.
 
 ## Hard architecture boundaries
 
@@ -120,39 +138,23 @@ Paste delivery must preserve the complete clipboard, not only text. Keep the `Cl
 
 ## Required pre-commit validation
 
-Before committing code changes, run the validation appropriate to the current
-platform. On every platform, run:
+Before committing code changes, run this on the current platform:
 
 ```sh
-cargo fmt --all --check
-cargo clippy --workspace --all-targets --all-features -- -D warnings
-cargo test --all-targets
-cargo build --bin smalltalkai-settings
-python scripts/test-settings-selection-api.py
-python scripts/test-cleanup-settings-e2e.py
-python scripts/verify-static.py
-python tools/ipc-poc/test_poc.py
+python scripts/check.py --commit
 ```
 
-On Linux, also run `python scripts/test-linux-static.py`. For keyboard routing or inference changes, run the applicable real-device tests
+It runs formatting, Clippy, the Rust tests, the source checks and the tests that
+start the real programs. `--list` shows the commands.
+
+For keyboard routing or inference changes, run the applicable real-device tests
 documented in `docs/testing.md`.
 
-On Windows, run the complete native suite:
+When AHK, capture, inference or packaging changed on Windows, run the complete
+native suite. It is `check.py --commit` followed by `scripts\test-ahk-full.cmd`:
 
 ```bat
 scripts\test-full.cmd
-```
-
-This is the authoritative Windows validation command. It runs:
-
-```text
-cargo test --all-targets
-cargo build --bin smalltalkai-settings
-python scripts\test-settings-selection-api.py
-python scripts\test-cleanup-settings-e2e.py
-python scripts\verify-static.py
-python tools\ipc-poc\test_poc.py
-scripts\test-ahk-full.cmd
 ```
 
 `scripts\test-ahk-full.cmd` rebuilds the current release binaries before executing AHK smoke tests. This is intentional: do not validate AHK behavior against stale `target\release` binaries.

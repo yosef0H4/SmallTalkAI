@@ -29,3 +29,9 @@ embed-resource = "3"
 [lints.clippy]
 too_many_arguments = "allow"
 type_complexity = "allow"
+
+# No tests of its own.
+[[bin]]
+name = "memory-demo"
+path = "src/main.rs"
+test = false

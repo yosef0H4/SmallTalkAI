@@ -1,9 +1,10 @@
 """Build the SmallTalkAI Android dictation APK.
 
-Usage: python android/build-apk.py
+Usage: python android/build-apk.py [--quick]
 Fetches the CrispASR Android runtime (same release as the desktop catalog),
 builds the shared Rust code with cargo-ndk, copies the desktop's strings,
 then runs Gradle. Output: artifacts/android/smalltalkai-android.apk
+Use --quick while trying things out: a larger app that builds in a fraction of the time.
 """
 
 import argparse
@@ -76,7 +77,7 @@ def package_dawn(runtime: Path, strip: Path, jni: Path, cache: Path) -> None:
     run(strip, "--strip-unneeded", "-o", jni / "libsherpa-onnx-c-api.so", build / "lib/libsherpa-onnx-c-api.so")
 
 
-def package_workers(abi: str, env: dict, strip: Path, jni: Path, cache: Path) -> None:
+def package_workers(abi: str, env: dict, strip: Path, jni: Path, cache: Path, quick: bool) -> None:
     """The shared library, and the desktop's speech and OCR workers with their runtime.
     Android installs only lib*.so, so the workers carry that name."""
     archive = cache / SHERPA.rsplit("/", 1)[1]
@@ -100,6 +101,9 @@ def package_workers(abi: str, env: dict, strip: Path, jni: Path, cache: Path) ->
     # One self-contained program each: the C++ runtime is linked in.
     env = dict(env, CARGO_TARGET_DIR=str(target),
                CARGO_PROFILE_RELEASE_LTO="fat", CARGO_PROFILE_RELEASE_CODEGEN_UNITS="1", CARGO_PROFILE_RELEASE_PANIC="abort")
+    if quick:
+        # Joining and optimizing the whole program again takes minutes for any edit.
+        env.update(CARGO_PROFILE_RELEASE_LTO="off", CARGO_PROFILE_RELEASE_CODEGEN_UNITS="16", CARGO_PROFILE_RELEASE_INCREMENTAL="true")
     for name in {triple, "aarch64-linux-android"}:
         name = name.replace("-", "_")
         env[f"CXXSTDLIB_{name}"] = "c++_static"
@@ -169,6 +173,7 @@ def main() -> None:
                         help="Path to a CrispASR Android Vulkan CMake build")
     parser.add_argument("--parakeet-build", type=Path, default=engines / "parakeet-arm64",
                         help="Path to a Parakeet Android CMake build")
+    parser.add_argument("--quick", action="store_true", help="For trying things out, not for sharing: skips the slow size and speed optimizations")
     parser.add_argument("--processor-only", action="store_true",
                         help="Download a CrispASR release without GPU support instead of using --vulkan-build")
     parser.add_argument("--dawn", type=Path, help="libonnxruntime.so from scripts/build-dawn-runtime.py --android: "
@@ -238,7 +243,7 @@ def main() -> None:
     run(strip, "--strip-unneeded", "-o", jni / "libomp.so", omp)
 
     env = dict(os.environ, ANDROID_NDK_HOME=str(ndk()))
-    package_workers(args.worker_abi, env, strip, jni, cache)
+    package_workers(args.worker_abi, env, strip, jni, cache, args.quick)
     if args.dawn:
         package_dawn(args.dawn.resolve(), strip, jni, cache)
 
@@ -252,6 +257,7 @@ def main() -> None:
     out = ROOT / "artifacts" / "android"
     out.mkdir(parents=True, exist_ok=True)
     shutil.copy(apk, out / "smalltalkai-android.apk")
+    run(sys.executable, ROOT / "scripts/prune-target.py")
     print(f"APK: {out / 'smalltalkai-android.apk'} ({apk.stat().st_size / 1e6:.1f} MB)")
 
 

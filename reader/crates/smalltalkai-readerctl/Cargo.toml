@@ -13,3 +13,9 @@ serde_json.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
+
+# No tests of its own.
+[[bin]]
+name = "smalltalkai-readerctl"
+path = "src/main.rs"
+test = false

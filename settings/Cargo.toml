@@ -40,3 +40,9 @@ type_complexity = "allow"
 
 [target."cfg(windows)".dependencies]
 windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging"] }
+
+# No tests of its own.
+[[bin]]
+name = "smalltalkai-settings"
+path = "src/main.rs"
+test = false

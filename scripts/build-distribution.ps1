@@ -1,5 +1,7 @@
 param(
     [switch]$SkipTests,
+    # For trying things out, not for sharing: almost no compression, and no portable zip.
+    [switch]$Quick,
     [string]$AhkBase,
     [string]$Iscc,
     [string]$CargoTargetDir,
@@ -84,6 +86,12 @@ Require-File (Join-Path $Root 'ahk\action-replay.ahk')
 Require-File (Join-Path $Root 'fixtures\parakeet-smoke.wav')
 Require-File (Join-Path $Root 'fixtures\asr\arabic-sa.wav')
 $BuildRelease = Join-Path $PSScriptRoot 'build-release.ps1'
+if ($Quick) {
+    # Only what changed is compiled. The different number of units also keeps these builds
+    # apart from the ones to share, which Cargo would otherwise reuse.
+    $env:CARGO_PROFILE_RELEASE_INCREMENTAL = 'true'
+    $env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS = '64'
+}
 if ($SkipTests) {
     & $BuildRelease -SkipTests -CargoTargetDir $ResolvedTargetDir
 } else {
@@ -193,15 +201,22 @@ Copy-Item -LiteralPath (Join-Path $Root 'resources\smalltalkai.iss') -Destinatio
 foreach ($Output in @($Setup, $Zip)) {
     if (Test-Path -LiteralPath $Output) { Remove-Item -LiteralPath $Output -Force }
 }
-& $Iscc "/DSmallTalkAIVersion=$PackageVersion" $InnoScript
+$InnoArguments = @("/DSmallTalkAIVersion=$PackageVersion")
+if ($Quick) { $InnoArguments += '/DQuick' }
+& $Iscc @InnoArguments $InnoScript
 if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
 Require-File $Setup
 if ($SigningCertificateThumbprint) { Sign-AppFile $Setup }
-Get-ChildItem -LiteralPath $Portable | Compress-Archive -DestinationPath $Zip -CompressionLevel Optimal
-Require-File $Zip
+$Outputs = @($Setup)
+if (-not $Quick) {
+    Get-ChildItem -LiteralPath $Portable | Compress-Archive -DestinationPath $Zip -CompressionLevel Optimal
+    Require-File $Zip
+    $Outputs += $Zip
+}
+& $Python (Join-Path $PSScriptRoot 'prune-target.py') $ResolvedTargetDir
 Write-Host ''
 Write-Host 'Distribution build complete:'
-foreach ($Output in @($Setup, $Zip)) {
+foreach ($Output in $Outputs) {
     Write-Host ('  ' + $Output)
     Write-Host ('  SHA256 ' + (Get-Sha256 $Output))
 }

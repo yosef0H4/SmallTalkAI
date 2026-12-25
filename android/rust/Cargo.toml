@@ -9,6 +9,7 @@ publish = false
 [lib]
 name = "smalltalkai_android"
 crate-type = ["cdylib"]
+test = false
 
 [target.'cfg(target_os = "android")'.dependencies]
 anyhow.workspace = true

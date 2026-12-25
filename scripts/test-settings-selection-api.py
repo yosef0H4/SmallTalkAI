@@ -18,7 +18,10 @@ def main():
             speech = defaults['speech']
             assert defaults['general']['ui_language'] == 'auto'
             assert speech['selection_mode'] == 'follow_keyboard' and speech['single_model_filename'] is None
-            assert speech['language_models'] == {} and speech['language_runtimes'] == {} and speech['runtime_dir'] == ''
+            assert speech['language_models'] == {} and speech['language_runtimes'] == {}
+            # A program in target/ uses the engine that packaging has put in artifacts/, if there is one.
+            engine = speech['runtime_dir']
+            assert engine == '' or ('bundled-runtimes-' in engine and Path(engine).is_dir()), engine
 
             api('set', changes={'general.ui_language': 'ar', 'speech.language_models': {'en': None, 'ar': 'missing.gguf'}})
             saved = json.loads(file.read_text(encoding='utf-8'))

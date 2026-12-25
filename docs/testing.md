@@ -2,20 +2,8 @@
 
 ## Pre-commit validation
 
-Run validation for the current platform before committing code changes. On both
-Linux and Windows, run formatting, Clippy, Rust tests, Settings API tests, cleanup
-E2E, static verification, and IPC tests:
-
-```sh
-cargo fmt --all --check
-cargo clippy --workspace --all-targets --all-features -- -D warnings
-cargo test --all-targets
-cargo build --bin smalltalkai-settings
-python scripts/test-settings-selection-api.py
-python scripts/test-cleanup-settings-e2e.py
-python scripts/verify-static.py
-python tools/ipc-poc/test_poc.py
-```
+Run `python scripts/check.py` while working and `python scripts/check.py --commit`
+before committing, on Linux and Windows. `--list` shows the commands.
 
 Linux uses `scripts/test-full.sh`. Desktop builds use
 `scripts/package-linux-release.sh fedora` or `arch`; the legacy
@@ -23,7 +11,7 @@ Linux uses `scripts/test-full.sh`. Desktop builds use
 Install with DNF/Pacman before any real desktop run or app restart. Checkout
 binaries are allowed only in isolated tests.
 
-On Linux, also run `python scripts/test-linux-static.py`. Run the relevant real-device tests
+Run the relevant real-device tests
 below for keyboard routing or inference changes. Cross-compile and run Clippy
 for Windows-specific changes when the Windows target toolchain is available.
 
@@ -33,17 +21,7 @@ On Windows, the authoritative native validation command is:
 scripts\test-full.cmd
 ```
 
-The command runs:
-
-```text
-cargo test --all-targets
-cargo build --bin smalltalkai-settings
-python scripts\test-settings-selection-api.py
-python scripts\test-cleanup-settings-e2e.py
-python scripts\verify-static.py
-python tools\ipc-poc\test_poc.py
-scripts\test-ahk-full.cmd
-```
+It runs `python scripts/check.py --commit` and then `scripts\test-ahk-full.cmd`.
 
 The AutoHotkey portion rebuilds current release binaries first, so runtime smoke tests cannot accidentally validate stale executables.
 Set `SMALLTALKAI_SKIP_MODEL_SMOKE=1` to skip only the AHK smoke that loads real speech models. The other Windows checks still run.
@@ -104,7 +82,7 @@ The Windows AHK full smoke also uses a controlled edit window to switch the fore
 python scripts/test-inference-devices.py --mode both --language both
 ```
 
-The saved Arabic fixtures include four synthetic prompts and three human FLEURS clips. Conversion parity was checked locally before publishing the finished Q8 GGUF. Checkpoints, conversion environments, and NeMo/F16 comparison scripts are not part of this repository or required for installation.
+The saved Arabic fixtures include four synthetic prompts and three human FLEURS clips.
 
 For experimental memory and latency comparisons across 50 alternating switches:
 

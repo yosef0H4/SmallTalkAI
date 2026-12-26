@@ -107,7 +107,7 @@ pub(super) fn render_surface(panel: &Panel, waveform: u32) -> Option<cairo::Imag
     with_canvas(&mut surface, |canvas| canvas.paint_frame(panel))?;
     {
         let context = cairo::Context::new(&surface).ok()?;
-        let ink = palette(panel.dark).ink;
+        let ink = palette(panel.look).ink;
         let channel = |shift: u32| f64::from((ink >> shift) & 255) / 255.0;
         context.set_source_rgb(channel(16), channel(8), channel(0));
         let text = PangoText {
@@ -156,6 +156,7 @@ pub(super) fn render_preview(view: &OverlayView, _dpi: u32, waveform: u32) -> Op
 
 #[cfg(test)]
 mod tests {
+    use super::super::overlay_model::Look;
     use super::super::overlay_model::{
         pack_waveform, NoticeLevel, OverlayPrimary, RecordingIndicators,
     };
@@ -173,13 +174,13 @@ mod tests {
     }
 
     #[test]
-    fn both_themes_are_opaque_with_a_closed_outline_and_bars() {
-        for dark in [false, true] {
+    fn every_theme_is_opaque_with_a_closed_outline_and_bars() {
+        for look in Look::ALL {
             let mut view = view(OverlayPrimary::Recording, "Next page · ready", Locale::En);
-            view.dark = dark;
+            view.look = look;
             let image = render_preview(&view, 96, pack_waveform(1.0)).unwrap();
             let pixel = |x: u32, y: u32| image.pixels[(y * image.width + x) as usize] & 0xff_ffff;
-            let colors = palette(dark);
+            let colors = palette(look);
             for x in 0..image.width {
                 assert_eq!(pixel(x, 0), colors.outline);
                 assert_eq!(pixel(x, image.height - 1), colors.outline);
@@ -247,7 +248,7 @@ mod tests {
         assert!(panel
             .text
             .iter()
-            .any(|item| item.text.contains("جارٍ التفريغ")));
+            .any(|item| item.text.contains("جارٍ الكتابة")));
         assert!(panel.width <= MAX_WIDTH as i32 && panel.height <= MAX_HEIGHT as i32);
     }
 }

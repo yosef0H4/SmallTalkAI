@@ -236,6 +236,8 @@ pub enum UiTheme {
     #[default]
     Light,
     Dark,
+    /// Black, for screens that turn black pixels off.
+    Oled,
     Auto,
 }
 
@@ -244,6 +246,7 @@ impl UiTheme {
         match self {
             Self::Light => "light",
             Self::Dark => "dark",
+            Self::Oled => "oled",
             Self::Auto => "auto",
         }
     }
@@ -354,23 +357,41 @@ pub struct AppConfig {
 pub struct PhoneConfig {
     /// Languages of the keyboard. Empty means the phone's own.
     pub languages: Vec<String>,
-    pub talk_mode: TalkMode,
     pub auto_start: bool,
     pub auto_return: bool,
     pub haptics: bool,
-    pub move_words: bool,
-    pub delete_words: bool,
     pub hand: Hand,
+    /// How much of the width the keys have in the one-handed mode, in percent.
+    pub hand_width: u8,
+    /// The full keyboard, which types as well.
+    pub typing_language: TypingLanguage,
+    pub key_height: KeyHeight,
+    pub number_row: bool,
+    /// The buttons above the letters, from the left.
+    pub top_bar: Vec<TopButton>,
+    /// Undo, copy, paste and so on, above the keys.
+    pub tools_row: bool,
+    pub eastern_digits: bool,
+    pub autocorrect: bool,
+    pub suggestions: bool,
+    pub glide: bool,
+    pub clipboard_history: bool,
+    pub key_popups: bool,
+    pub key_sound: bool,
+    pub hold_delay: HoldDelay,
+    pub auto_caps: bool,
+    pub double_space: bool,
+    pub next_words: bool,
+    pub space_after_word: bool,
+    pub learn_words: bool,
+    pub key_symbols: bool,
+    pub emoji_key: bool,
+    pub ctrl_key: bool,
+    pub arrow_keys: bool,
+    /// Sliding on Space stops at words, not at letters.
+    pub slide_words: bool,
     pub float_copies: bool,
     pub float_shots: FloatShots,
-}
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum TalkMode {
-    #[default]
-    Both,
-    Toggle,
-    Hold,
 }
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -379,6 +400,79 @@ pub enum Hand {
     Right,
     #[default]
     Full,
+}
+/// The letters of the full keyboard. Auto follows the phone and its other keyboards.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum TypingLanguage {
+    #[default]
+    Auto,
+    En,
+    Ar,
+    Both,
+}
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum KeyHeight {
+    Low,
+    #[default]
+    Normal,
+    Tall,
+}
+/// How long a key is held for its symbol.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum HoldDelay {
+    Short,
+    #[default]
+    Normal,
+    Long,
+}
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum TopButton {
+    Talk,
+    Repeat,
+    Emoji,
+    Clipboard,
+    Language,
+    HandLeft,
+    HandRight,
+    Settings,
+    Undo,
+    Redo,
+    SelectAll,
+    Cut,
+    Copy,
+    Paste,
+    Escape,
+    Tab,
+    Ctrl,
+    Alt,
+    Shift,
+    Left,
+    Right,
+    Up,
+    Down,
+    Home,
+    End,
+}
+impl TopButton {
+    /// What is needed most stands before the talk key, which then ends at the edge; the rest is scrolled to.
+    pub const USUAL: [Self; 12] = [
+        Self::HandLeft,
+        Self::Emoji,
+        Self::Language,
+        Self::Clipboard,
+        Self::Repeat,
+        Self::Talk,
+        Self::Settings,
+        Self::Escape,
+        Self::Tab,
+        Self::Alt,
+        Self::Shift,
+        Self::HandRight,
+    ];
 }
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -397,13 +491,34 @@ impl Default for PhoneConfig {
     fn default() -> Self {
         Self {
             languages: Vec::new(),
-            talk_mode: TalkMode::default(),
             auto_start: true,
             auto_return: true,
             haptics: true,
-            move_words: true,
-            delete_words: true,
             hand: Hand::default(),
+            hand_width: 80,
+            typing_language: TypingLanguage::default(),
+            key_height: KeyHeight::default(),
+            number_row: false,
+            top_bar: TopButton::USUAL.to_vec(),
+            tools_row: false,
+            eastern_digits: false,
+            autocorrect: true,
+            suggestions: true,
+            glide: true,
+            clipboard_history: true,
+            key_popups: true,
+            key_sound: false,
+            hold_delay: HoldDelay::default(),
+            auto_caps: true,
+            double_space: true,
+            next_words: true,
+            space_after_word: true,
+            learn_words: true,
+            key_symbols: true,
+            emoji_key: false,
+            ctrl_key: true,
+            arrow_keys: false,
+            slide_words: false,
             float_copies: true,
             float_shots: FloatShots::default(),
         }
@@ -611,6 +726,11 @@ impl OutputConfig {
         if self.delivery_mode != TextDeliveryMode::SmartPaste {
             return self.delivery_mode;
         }
+        self.paste_for_app(identity)
+    }
+
+    /// The paste keys for this app, whatever the chosen way to deliver text is.
+    pub fn paste_for_app(&self, identity: Option<&str>) -> TextDeliveryMode {
         if let Some(identity) = identity.map(str::to_lowercase) {
             for (rule, contains, mode) in self.ordered_smart_paste_rules() {
                 let rule = rule.to_lowercase();
@@ -891,7 +1011,8 @@ impl Default for OutputConfig {
             paced_typing_enabled: false,
             typing_speed_wpm: 2000,
             preserve_clipboard: true,
-            trailing_space: true,
+            // The phone's keyboards put a space where the text needs one.
+            trailing_space: !cfg!(target_os = "android"),
             remove_punctuation: false,
             lowercase: false,
             capitalize_i: true,
@@ -2007,6 +2128,7 @@ mod tests {
                 "{\"output\":{\"enabled_delivery_modes\":[]}}",
                 "enabled_delivery_modes",
             ),
+            ("{\"android\":{\"top_bar\":[\"laser\"]}}", "laser"),
             (
                 "{\"speech\":{\"transcription_language\":\"AR!\"}}",
                 "transcription language",

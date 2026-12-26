@@ -41,13 +41,13 @@ fn headless_removal_clears_inactive_bindings_and_shared_runtime_assignments() {
 
     let temporary = tempfile::tempdir().unwrap();
     let root = temporary.path();
-    let reader = reader_core::ConfigStore::new(root.join("reader/config.json"));
+    let reader = reader_core::ConfigStore::new(root.join("config.json"));
     let run = |args: &[&str]| {
         let output = Command::new(env!("CARGO_BIN_EXE_smalltalkai-ctl"))
             .args(args)
             .env("SMALLTALKAI_CONFIG", root.join("config.json"))
             .env("SMALLTALKAI_READER_DATA", root.join("reader"))
-            .env("SMALLTALKAI_HOME", &root)
+            .env("SMALLTALKAI_HOME", root)
             .env("XDG_DATA_HOME", root.join("data"))
             .output()
             .unwrap();
@@ -91,7 +91,11 @@ fn headless_removal_clears_inactive_bindings_and_shared_runtime_assignments() {
     );
     config.ocr.selection.single.runtime = Some("paddle-cpu".into());
     config.ocr.selection.single.model = Some("paddle-ar-en".into());
-    reader.save(config, 1).unwrap();
+    let saved = AppConfig {
+        reading: config,
+        ..Default::default()
+    };
+    saved.save_to(reader.path()).unwrap();
 
     run(&["assets", "remove", "supertonic3"]);
     assert!(!model.exists());

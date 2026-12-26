@@ -380,6 +380,7 @@ mod tests {
         let stream = start(
             connection,
             "microphone",
+            None,
             48_000,
             1,
             move |input| {

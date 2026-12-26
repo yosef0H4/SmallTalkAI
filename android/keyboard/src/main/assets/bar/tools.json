@@ -1,0 +1,9 @@
+{ "items": [
+  {"type": "action", "label": "Undo", "action": "undo"},
+  {"type": "action", "label": "Redo", "action": "redo"},
+  {"type": "action", "label": "Paste", "action": "paste"},
+  {"type": "action", "label": "Copy", "action": "copy"},
+  {"type": "action", "label": "Cut", "action": "cut"},
+  {"type": "action", "label": "All", "action": "select_all"},
+  {"type": "clipboard", "label": "📋"}
+] }

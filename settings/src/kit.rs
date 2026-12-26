@@ -68,6 +68,21 @@ pub const DARK: Theme = Theme {
     bar: hx(0x22212C),
     dark: true,
 };
+/// Black, for screens that turn black pixels off. The outer edges are light, or a button would have none below it.
+pub const OLED: Theme = Theme {
+    face: hx(0x000000),
+    hi: hx(0x5C5A70),
+    lt: hx(0x1C1B24),
+    sh: hx(0x121118),
+    dk: hx(0x34323F),
+    field: hx(0x000000),
+    ink: hx(0xF7F3EA),
+    off: hx(0x9A97A6),
+    blue: hx(0x2F669E),
+    thumb: hx(0xA9C6E6),
+    bar: hx(0x000000),
+    dark: true,
+};
 pub const WHITE: Color = hx(0xFFFDF6);
 
 thread_local! {
@@ -476,6 +491,43 @@ pub fn tiny<S: Press>(
     pressable(id, name, face.child(glyph(art, th.ink)), f).focusable(false)
 }
 
+/// A key of the keyboard, with its icon or else `words` on it. The chosen one is pressed in and blue.
+pub fn keycap<S: Press>(
+    s: &S,
+    id: &str,
+    (words, name): (&str, &str),
+    art: Option<&'static rune::Icon>,
+    (wide, on): (bool, bool),
+    f: impl Fn(&mut S, &mut Tx) + 'static,
+) -> El {
+    let th = theme();
+    let down = on || s.held() == Some(id);
+    let color = if on { WHITE } else { th.ink };
+    let mut face = row()
+        .h(42.0)
+        .w(if wide { 118.0 } else { 46.0 })
+        .shrink_by(0.0)
+        .gap(6.0)
+        .center()
+        .child(bevel(
+            if down { Edge::Pressed } else { Edge::Raised },
+            if on {
+                th.blue
+            } else if wide {
+                th.lt
+            } else {
+                th.face
+            },
+        ));
+    if let Some(art) = art {
+        face = face.child(rune::icon(art, 22.0).color(color).shrink_by(0.0));
+    }
+    if art.is_none() || wide {
+        face = face.child(line(words, color));
+    }
+    pressable(id, name, face.focus_ring(1.0, -4.0, color), f).a11y_selected(on)
+}
+
 /// An etched box with its name in the line, and an optional picture beside the contents.
 pub fn group(name: &str, art: &str, body: impl IntoIterator<Item = El>) -> El {
     titled(name, art, None, body)
@@ -849,12 +901,12 @@ fn thumb_at(s: &App, id: &str) -> Live<[f32; 4]> {
 }
 /// Contents that scroll when the window is too small for them.
 pub fn scroller(s: &App, id: &str, child: El) -> El {
+    scroll_area(s, id, child).grow(1.0)
+}
+/// The same, but no taller than its contents. `grow` would start it from no height at all.
+fn scroll_area(s: &App, id: &str, child: El) -> El {
     let needed = s.scroll.get(id).is_some_and(|at| at[1] > 0.5);
-    let body = row()
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .child(scrolled(id).child(child));
+    let body = row().w_full().min_h(0.0).child(scrolled(id).child(child));
     if needed {
         body.gap(6.0).child(scrollbar(s, id))
     } else {
@@ -980,6 +1032,10 @@ pub fn combo(
             |choice| choice.name.clone(),
         );
     let open = on && s.open.as_deref() == Some(id);
+    #[cfg(all(windows, feature = "look"))]
+    if on {
+        crate::window_check::list(id);
+    }
     let face = row()
         .key(id.to_owned())
         .h(tall(24.0))
@@ -1086,7 +1142,7 @@ fn popup(
             })
             .on_press(move |s: &mut App, tx: &mut Tx| pick(s, value.clone(), tx))
     });
-    let search_height = if search { 34.0 } else { 0.0 };
+    let search_height = if search { tall(24.0) + 8.0 } else { 0.0 };
     let most = ((ROOM.with(Cell::get) - search_height - 8.0) / tall(20.0))
         .floor()
         .clamp(3.0, if narrow() { 6.0 } else { 10.0 });
@@ -1587,8 +1643,23 @@ pub fn dialog(
             CLOSE,
             |s, tx| s.close_dialog(tx),
         ));
-    col()
-        .key("dialog")
+    let body = col().w_full().padding(14.0).gap(10.0).children(body);
+    // A window of its own is as tall as the dialog. Inside Settings there may be less room, and
+    // the buttons below must stay in reach.
+    let body = if crate::window::separate() {
+        body
+    } else {
+        // As tall as its contents, until there is no more room.
+        scroll_area(s, "dialog:scroll", body).shrink_by(1.0)
+    };
+    let dialog = col().key("dialog");
+    // The window follows the height of the dialog, so there the dialog may not follow the window.
+    let dialog = if crate::window::separate() {
+        dialog
+    } else {
+        dialog.max_h_full()
+    };
+    dialog
         .w(if narrow() {
             4000.0
         } else {
@@ -1598,10 +1669,11 @@ pub fn dialog(
         .padding(3.0)
         .child(bevel(Edge::Raised, th.face))
         .child(head)
-        .child(col().w_full().padding(14.0).gap(10.0).children(body))
+        .child(body)
         .child(
             row()
                 .w_full()
+                .shrink_by(0.0)
                 .px(14.0)
                 .pb(12.0)
                 .gap(6.0)

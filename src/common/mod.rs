@@ -1,5 +1,7 @@
 pub mod clipboard;
 pub mod dictation_waveform;
+#[cfg(target_os = "linux")]
+pub mod hyprland;
 pub mod line_codec;
 pub mod service_client;
 pub mod service_command;

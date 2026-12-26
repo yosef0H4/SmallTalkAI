@@ -214,7 +214,9 @@ Win32 window (`overlay_win32.rs`) and the Wayland layer surface
 
 While recording, the voice bars are always shown. Notices, the running
 transcript and shortcuts appear below them and never replace them. Both
-platforms follow `general.ui_theme`, including the system theme for Auto.
+platforms follow `general.ui_theme` (`light`, `dark`, `oled` or `auto`). Auto
+follows the system between light and dark; `oled`, which is black, is only used
+when it is chosen.
 
 The Windows tooltip follows the pointer, flips at the edges of the work area and
 uses the scale of the monitor under the pointer. It redraws at most about 30

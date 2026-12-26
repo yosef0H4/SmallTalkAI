@@ -12,7 +12,10 @@ fn verify_ahk_locales(root: &Path) -> Result<(), String> {
         "assets/tray-menu.json",
     ] {
         println!("cargo:rerun-if-changed={name}");
-        digest.update(fs::read(root.join(name)).map_err(|error| format!("{name}: {error}"))?);
+        // A Windows checkout has other line endings, and the text is still the same.
+        let mut text = fs::read(root.join(name)).map_err(|error| format!("{name}: {error}"))?;
+        text.retain(|byte| *byte != b'\r');
+        digest.update(text);
     }
     println!("cargo:rerun-if-changed=ahk/lib/Locale.ahk");
     let expected = format!(

@@ -1,9 +1,12 @@
 # SmallTalkAI for Android
 
-A dictation keyboard, a floating reader, and Settings.
+A keyboard you can talk to, a floating reader, and Settings.
+
+**The full keyboard is built on [Shebang DevBoard](https://github.com/aquilaelabs/Shebang-DevBoard) by Stencil923 (aquilaelabs), MIT.** `keyboard/` holds it, and [`keyboard/UPSTREAM.md`](keyboard/UPSTREAM.md) says what we changed.
 
 - `rust/` is the bridge for the keyboard. It compiles the desktop's own sources with `#[path]`, so a change in `src/infer` or `src/common` also changes the phone.
 - `app/` is the native Kotlin app. Speech and OCR run in the desktop workers, packaged as `libsmalltalkai-tts.so` and `libsmalltalkai-ocr.so`.
+- `KeyboardIme.kt` is the full keyboard: the app's look, settings and talk key on top of `keyboard/`. `DictationIme.kt` is the voice-only one: the same keyboard with a big talk key and `layouts/voice.json` in place of the letters. It holds only what differs, so a change to `KeyboardIme.kt` or `keyboard/` reaches both.
 - Settings is native too: `SetupActivity.kt` is the window and one class for each page fills it. `Theme.kt` and `Controls.kt` draw the Windows 95 look for every window, the keyboard and the floating reader.
 - The one-colour icons are drawn in `tools/icons.py`.
 - The strings, prompts and catalogs come from `../assets/`. `app/src/main/locales/` only adds what a phone needs.
@@ -23,6 +26,36 @@ The script stops when an engine is missing. `--processor-only` downloads a Crisp
 `build-engines.sh` is a port of the Windows commands and has not been run on Linux yet.
 
 The APK is signed with the debug key of the computer that built it. A phone refuses an update signed with another key until the old app, with its settings and models, is removed.
+
+## Keyboard tests
+
+```sh
+cd android && ./gradlew :keyboard:testDebugUnitTest
+```
+
+They include benchmarks of corrections and swiping with the words the app ships, in English and Arabic.
+
+## Defaults of the keyboard
+
+What people disagree about has a switch, and the default is what suits most of them.
+
+- Corrections are on. In [a study of 37,000 people](https://www.pokristensson.com/pubs/PalinEtAlMobileHCI2019.pdf), those who only used autocorrect typed fastest, with about the same mistakes left. In [a survey of 1,501 Canadians](https://mobilesyrup.com/2023/08/08/majority-of-canadians-annoyed-by-autocorrect-survey/), about three in four found it useful and half were annoyed by it. So a word the keyboard knows is never changed, the word that Space will write is marked first, Delete takes a correction back, and a word taken back is left alone afterwards.
+- A swipe never changes the word before it.
+- Dictation adds a space only where the text needs one.
+- The keys keep working while someone talks. What was said goes where the cursor is when they finish.
+- The keyboard learns from typing, like most, but one switch turns all of it off and one button deletes it.
+- The top row is the user's own (`android.top_bar`; `BarItem.BUTTONS` has everything that can stand there). At first it shows the keys-to-the-left button, emoji, language, clipboard, Repeat and Talk, which ends at the edge and stays in sight; scrolled, it goes on with Settings, Esc, Tab, Alt and the keys-to-the-right button. The language only shows when there are two, and has a key in the bottom row only when it is not in the top one, and Shift only for Arabic, whose letters have none.
+- A tap on Talk starts and a tap finishes, however long it is, as a swipe over it scrolls the row.
+- Repeat types the last dictation again, and is Cancel while there is one going on.
+- The suggestions have the row below to themselves. A terminal has its keys there, with the arrows and more. Settings, held, chooses which rows are shown: suggestions, tools, numbers, and whether there are two languages.
+- Delete takes one letter, and repeats faster while it is held. Whole words go with Ctrl, or by sliding left from it.
+- Ctrl works as on a computer, and small blue marks show what it does.
+- A double tap on Shift locks it. Locked, it selects with Space held and with arrows.
+- What was copied has a page like the emoji: cards, a search that brings the keys, and an X back to typing. A paste goes back by itself.
+- The emoji page starts with the ones used most, and a swipe to the side goes to the next group.
+- Holding ?123 shows the symbols until it is let go. A tap keeps them.
+- With one hand the keys take 80 percent of the width, as Gboard's do. The strip beside them is dragged to change that.
+- The row of arrow keys is off: sliding on Space moves the cursor.
 
 ## Emulator
 

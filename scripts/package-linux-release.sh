@@ -94,16 +94,16 @@ build_one() {
   local smoke_image
   if [[ "$distro" == fedora ]]; then
     smoke_image=quay.io/fedora/fedora:44
-    smoke_command="dnf -y install python3 binutils shadow-utils util-linux '$package_mount' && useradd -m tester && runuser -u tester -- python3 /test-linux-package.py"
+    smoke_command="dnf -y install python3 binutils shadow-utils util-linux '$package_mount' && useradd -m tester && runuser -u tester -- python3 /smoke/scripts/test-linux-package.py"
   else
     smoke_image=docker.io/library/archlinux:base
-    smoke_command="pacman -Syu --noconfirm python binutils shadow util-linux && pacman -U --noconfirm '$package_mount' && useradd -m tester && runuser -u tester -- python3 /test-linux-package.py"
+    smoke_command="pacman -Syu --noconfirm python binutils shadow util-linux && pacman -U --noconfirm '$package_mount' && useradd -m tester && runuser -u tester -- python3 /smoke/scripts/test-linux-package.py"
   fi
   podman run --rm --memory=4g --cpus=2 --user 0:0 \
     --security-opt label=disable \
     -v "$package:$package_mount:ro" \
-    -v "$snapshot/scripts/test-linux-package.py:/test-linux-package.py:ro" \
-    -v "$snapshot/scripts/settings_api.py:/settings_api.py:ro" \
+    -v "$snapshot/scripts/test-linux-package.py:/smoke/scripts/test-linux-package.py:ro" \
+    -v "$snapshot/scripts/settings_api.py:/smoke/scripts/settings_api.py:ro" \
     --entrypoint /usr/bin/bash "$smoke_image" -lc "$smoke_command"
 
   local image_id toolchain package_hash

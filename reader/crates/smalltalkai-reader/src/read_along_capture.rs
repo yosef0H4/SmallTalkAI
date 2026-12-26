@@ -350,7 +350,16 @@ mod kde_backend;
 
 #[cfg(target_os = "linux")]
 pub(crate) fn focused_app_identity() -> Result<Option<String>> {
-    kde_backend::KdeBackend::observer()?.focused_app_identity()
+    if on_kde() {
+        return kde_backend::KdeBackend::observer()?.focused_app_identity();
+    }
+    let Some(mut windows) = crate::wayland_input::FocusedWindow::observe()? else {
+        return Ok(None);
+    };
+    Ok(windows
+        .current()?
+        .map(|(_, app)| app)
+        .filter(|app| !app.is_empty()))
 }
 
 #[cfg(not(any(windows, target_os = "linux")))]
@@ -700,21 +709,30 @@ mod windows_backend {
     }
 }
 
-/// Read-only focus guard for foreground portal input on the supported KDE host.
+#[cfg(target_os = "linux")]
+fn on_kde() -> bool {
+    std::env::var("XDG_CURRENT_DESKTOP")
+        .unwrap_or_default()
+        .to_lowercase()
+        .contains("kde")
+        || std::env::var_os("KDE_SESSION_VERSION").is_some()
+}
+
+/// Notices when another window takes the keyboard, so typing stops instead of landing there.
 #[cfg(target_os = "linux")]
 pub(crate) struct InputFocus {
     observer: Option<kde_backend::KdeBackend>,
     window: Option<String>,
     x11: Option<(x11rb::rust_connection::RustConnection, u32)>,
+    toplevel: Option<(
+        crate::wayland_input::FocusedWindow,
+        wayland_client::backend::ObjectId,
+    )>,
 }
 #[cfg(target_os = "linux")]
 impl InputFocus {
     pub(crate) fn capture() -> Result<Self> {
-        let kde = std::env::var("XDG_CURRENT_DESKTOP")
-            .unwrap_or_default()
-            .to_lowercase()
-            .contains("kde")
-            || std::env::var_os("KDE_SESSION_VERSION").is_some();
+        let kde = on_kde();
         let mut observer = if kde {
             Some(kde_backend::KdeBackend::observer()?)
         } else {
@@ -741,14 +759,26 @@ impl InputFocus {
         } else {
             None
         };
+        // No focused window there can mean a launcher or panel, which accept text too.
+        let toplevel = if observer.is_none() && x11.is_none() {
+            crate::wayland_input::FocusedWindow::observe()?
+                .map(|mut windows| {
+                    Ok::<_, anyhow::Error>(windows.current()?.map(|(id, _)| (windows, id)))
+                })
+                .transpose()?
+                .flatten()
+        } else {
+            None
+        };
         Ok(Self {
             observer,
             window,
             x11,
+            toplevel,
         })
     }
     pub(crate) fn has_observer(&self) -> bool {
-        self.observer.is_some() || self.x11.is_some()
+        self.observer.is_some() || self.x11.is_some() || self.toplevel.is_some()
     }
     pub(crate) fn check(&mut self) -> Result<()> {
         if let Some((connection, expected)) = &self.x11 {
@@ -756,6 +786,12 @@ impl InputFocus {
             ensure!(
                 connection.get_input_focus()?.reply()?.focus == *expected,
                 "focused window changed; recorded action stopped"
+            );
+        }
+        if let Some((windows, expected)) = &mut self.toplevel {
+            ensure!(
+                windows.current()?.is_some_and(|(id, _)| id == *expected),
+                "focused window changed; input stopped before sending more text"
             );
         }
         if let Some(observer) = &mut self.observer {

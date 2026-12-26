@@ -1,5 +1,8 @@
 //! Local desktop input broker. Never exposed through the HTTP inference API.
-//! All Linux injection uses a compositor-authorized RemoteDesktop EIS session.
+//! The desktop decides the method, not the distribution. The RemoteDesktop portal comes first
+//! (Plasma, GNOME). Where a desktop has none, a virtual keyboard does the same work (Hyprland,
+//! Sway, niri), and XTEST does on X11.
+use crate::{wayland_input::WaylandInput, x11_input::X11Input};
 use anyhow::{bail, ensure, Context, Result};
 use ashpd::desktop::{
     remote_desktop::{DeviceType, RemoteDesktop, SelectDevicesOptions},
@@ -133,10 +136,10 @@ pub fn run(action: Action, current: &dyn Fn() -> bool) -> Result<()> {
     let broker = BROKER.get_or_init(|| {
         let (tx, rx) = mpsc::sync_channel::<Task>(1);
         std::thread::Builder::new()
-            .name("portal-input".into())
+            .name("desktop-input".into())
             .spawn(move || {
-                let mut keyboard: Option<Connection> = None;
-                let mut pointer: Option<Connection> = None;
+                let mut keyboard: Option<Input> = None;
+                let mut pointer: Option<Input> = None;
                 loop {
                     match rx.recv_timeout(Duration::from_millis(50)) {
                         Ok(task) => {
@@ -155,24 +158,28 @@ pub fn run(action: Action, current: &dyn Fn() -> bool) -> Result<()> {
                                 &mut keyboard
                             };
                             let result = (|| {
+                                let focus = crate::read_along_capture::InputFocus::capture();
                                 let mut focus = if matches!(
                                     task.action,
                                     Action::Prepare | Action::PreparePointer
                                 ) {
-                                    None
+                                    focus.ok()
                                 } else {
-                                    Some(crate::read_along_capture::InputFocus::capture()?)
+                                    Some(focus?)
                                 };
                                 ensure!(current(), "input canceled before delivery");
                                 if slot.is_none() {
-                                    *slot = Some(Connection::connect(is_pointer, &current)?);
+                                    *slot = Some(Input::connect(is_pointer, &current)?);
+                                    wait_for_focus(&mut focus, &current);
                                 }
-                                slot.as_mut()
-                                    .unwrap()
-                                    .execute(&task.action, &current, &mut focus)
+                                execute(slot.as_mut().unwrap(), &task.action, &current, &mut focus)
                             })();
-                            // Never replay after an uncertain partial delivery.
-                            if result.is_err() {
+                            // Never replay after an uncertain partial delivery. A desktop that
+                            // cannot type has sent nothing, and asking again would only open the
+                            // permission question again.
+                            if result.as_ref().is_err_and(|error| {
+                                error.to_string() != reader_core::local_ipc::TYPING_UNSUPPORTED
+                            }) {
                                 *slot = None;
                             }
                             let _ = task.reply.send(result);
@@ -191,7 +198,7 @@ pub fn run(action: Action, current: &dyn Fn() -> bool) -> Result<()> {
                     }
                 }
             })
-            .expect("starting portal input broker");
+            .expect("starting desktop input broker");
         tx
     });
     let canceled = Arc::new(AtomicBool::new(false));
@@ -207,7 +214,7 @@ pub fn run(action: Action, current: &dyn Fn() -> bool) -> Result<()> {
         match broker.try_send(task) {
             Ok(()) => break,
             Err(mpsc::TrySendError::Full(pending)) => task = pending,
-            Err(_) => bail!("portal input broker stopped"),
+            Err(_) => bail!("desktop input broker stopped"),
         }
         ensure!(Instant::now() < deadline, "input queue timed out");
         std::thread::sleep(Duration::from_millis(10));
@@ -220,7 +227,7 @@ pub fn run(action: Action, current: &dyn Fn() -> bool) -> Result<()> {
         match rx.recv_timeout(Duration::from_millis(10)) {
             Ok(result) => return result,
             Err(mpsc::RecvTimeoutError::Timeout) => {}
-            Err(_) => bail!("portal input broker stopped"),
+            Err(_) => bail!("desktop input broker stopped"),
         }
     }
 }
@@ -261,16 +268,29 @@ struct Connection {
     active: Vec<Device>,
     sequence: u32,
     clock: Instant,
+    /// The keyboard while a recorded action holds keys on it.
+    recording: Option<Device>,
+    /// Whether the desktop can type text, once that is known.
+    types_text: Option<bool>,
 }
 impl Connection {
     fn connect(pointer: bool, current: &dyn Fn() -> bool) -> Result<Self> {
-        let portal = request(RemoteDesktop::new(), current)?;
         // CreateSession has no consent dialog. Obtain its handle even if this
         // task is canceled meanwhile, so the lease can close it deterministically.
         // Later consent/handshake waits remain immediately cancellable.
-        let session = SessionLease(request(portal.create_session(Default::default()), &|| {
-            true
-        })?);
+        // A desktop without this portal fails here: some answer only to the session itself.
+        let opened = request(RemoteDesktop::new(), current).and_then(|portal| {
+            let session = request(portal.create_session(Default::default()), &|| true)?;
+            Ok((portal, SessionLease(session)))
+        });
+        let (portal, session) = match opened {
+            Ok(opened) => opened,
+            Err(error) => {
+                ensure!(current(), "portal input canceled");
+                tracing::info!(%error, "no RemoteDesktop portal");
+                bail!(reader_core::local_ipc::KEYS_UNSUPPORTED);
+            }
+        };
         let path = reader_core::config::data_dir().join(if pointer {
             "remote-desktop-pointer-token"
         } else {
@@ -349,6 +369,8 @@ impl Connection {
             active: Vec::new(),
             sequence: 0,
             clock: Instant::now(),
+            recording: None,
+            types_text: None,
         })
     }
     fn pump(&mut self) -> Result<()> {
@@ -387,6 +409,28 @@ impl Connection {
             );
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+    /// Desktops with libei before 1.6 offer keys but no text. They never announce that, so this
+    /// looks once all other devices are there, and remembers the answer.
+    fn text_device(&mut self, current: &dyn Fn() -> bool) -> Result<Device> {
+        if self.types_text.is_none() {
+            self.device(Cap::Keyboard, current)?;
+            let deadline = Instant::now() + Duration::from_millis(250);
+            loop {
+                self.sync(current)?;
+                let found = self.active.iter().any(|d| d.has_capability(Cap::Text));
+                if found || Instant::now() >= deadline {
+                    self.types_text = Some(found);
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        ensure!(
+            self.types_text == Some(true),
+            reader_core::local_ipc::TYPING_UNSUPPORTED
+        );
+        self.device(Cap::Text, current)
     }
     fn frame(&self, device: &Device) {
         device.device().frame(
@@ -441,197 +485,379 @@ impl Connection {
         pressed?;
         released
     }
-    fn recorded(
-        &mut self,
-        sequence: &reader_core::recorded_action::RecordedAction,
-        current: &dyn Fn() -> bool,
-        focus: &mut Option<crate::read_along_capture::InputFocus>,
-    ) -> Result<()> {
-        use reader_core::recorded_action::{keycode, replay, Playback};
-        ensure!(
-            focus.as_ref().is_some_and(|focus| focus.has_observer()),
-            "recorded actions require an observable focused window on this desktop"
-        );
-        let device = self.device(Cap::Keyboard, current)?;
-        let keyboard = device
-            .interface::<ei::Keyboard>()
-            .context("keyboard interface unavailable")?;
-        self.sequence = self.sequence.wrapping_add(1);
-        device
-            .device()
-            .start_emulating(self.events.connection().serial(), self.sequence);
-        struct Output<'a> {
-            connection: &'a mut Connection,
-            device: &'a Device,
-            keyboard: &'a ei::Keyboard,
-            current: &'a dyn Fn() -> bool,
-            focus: &'a mut Option<crate::read_along_capture::InputFocus>,
-            started: Instant,
-        }
-        impl Playback for Output<'_> {
-            fn wait_until(&mut self, at_ms: u32) -> Result<()> {
-                loop {
-                    ensure!((self.current)(), "recorded action canceled");
-                    if let Some(focus) = self.focus.as_mut() {
-                        focus.check()?;
-                    }
-                    self.connection.pump()?;
-                    ensure!(
-                        self.connection.active.contains(self.device),
-                        "keyboard device paused or removed"
-                    );
-                    let remaining = Duration::from_millis(u64::from(at_ms))
-                        .saturating_sub(self.started.elapsed());
-                    if remaining.is_zero() {
-                        return Ok(());
-                    }
-                    std::thread::sleep(remaining.min(Duration::from_millis(5)));
-                }
-            }
-            fn key(&mut self, key: &str, down: bool) -> Result<()> {
-                self.keyboard.key(
-                    keycode(key)?,
-                    if down {
-                        ei::keyboard::KeyState::Press
-                    } else {
-                        ei::keyboard::KeyState::Released
-                    },
-                );
-                self.connection.frame(self.device);
-                self.connection.context.flush()?;
-                Ok(())
-            }
-        }
-        let result = replay(
-            sequence,
-            &mut Output {
-                connection: self,
-                device: &device,
-                keyboard: &keyboard,
-                current,
-                focus,
-                started: Instant::now(),
-            },
-        );
-        device
-            .device()
-            .stop_emulating(self.events.connection().serial());
-        let released = self.sync(&|| true);
-        result.and(released)
-    }
-    fn execute(
-        &mut self,
-        action: &Action,
-        current: &dyn Fn() -> bool,
-        focus: &mut Option<crate::read_along_capture::InputFocus>,
-    ) -> Result<()> {
-        if let Some(focus) = focus {
-            focus.check()?;
-        }
-        match action {
-            Action::PreparePointer => {
-                self.device(Cap::PointerAbsolute, current)?;
-                self.device(Cap::Button, current)?;
-                Ok(())
-            }
-            Action::Prepare => {
-                self.device(Cap::Keyboard, current)?;
-                Ok(())
-            }
-            Action::Key { key } => self.keys(&chord(key)?, current),
-            Action::Sequence { sequence } => self.recorded(sequence, current, focus),
-            Action::Text { text, delay_ms } => {
-                let device = self.device(Cap::Text, current).context("Unicode typing requires the compositor's EIS text support; choose a paste action on older desktops")?;
-                let input = device
-                    .interface::<ei::Text>()
-                    .context("EIS text interface unavailable")?;
-                let delay = Duration::from_millis(*delay_ms);
-                let mut units = typing_units(text, delay.is_zero()).peekable();
-                while let Some(unit) = units.next() {
-                    let started = Instant::now();
-                    if let Some(focus) = focus {
-                        focus.check()?;
-                    }
-                    ensure!(
-                        current(),
-                        "typing canceled; text may be partially delivered"
-                    );
-                    if matches!(unit, "\n" | "\t") {
-                        self.keys(&[if unit == "\n" { 28 } else { 15 }], current)?;
-                    } else if unit != "\r" {
-                        self.sequence = self.sequence.wrapping_add(1);
-                        device
-                            .device()
-                            .start_emulating(self.events.connection().serial(), self.sequence);
-                        input.utf8(unit);
-                        self.frame(&device);
-                        device
-                            .device()
-                            .stop_emulating(self.events.connection().serial());
-                        self.sync(current)?;
-                    }
-                    while units.peek().is_some() {
-                        let Some(remaining) = delay.checked_sub(started.elapsed()) else {
-                            break;
-                        };
-                        ensure!(current(), "typing canceled");
-                        self.pump()?;
-                        std::thread::sleep(remaining.min(Duration::from_millis(2)));
-                    }
-                }
-                Ok(())
-            }
-            Action::Click { x, y } => {
-                let device = self.device(Cap::PointerAbsolute, current)?;
-                // EIS regions use compositor logical coordinates, including scale.
-                ensure!(
-                    device
-                        .regions()
-                        .iter()
-                        .any(|r| i64::from(*x) >= i64::from(r.x)
-                            && i64::from(*y) >= i64::from(r.y)
-                            && i64::from(*x) < i64::from(r.x) + i64::from(r.width)
-                            && i64::from(*y) < i64::from(r.y) + i64::from(r.height)),
-                    "click is outside compositor input regions"
-                );
-                let button_device = self.device(Cap::Button, current)?;
-                let pointer = device
-                    .interface::<ei::PointerAbsolute>()
-                    .context("pointer interface unavailable")?;
-                let button = button_device
-                    .interface::<ei::Button>()
-                    .context("button interface unavailable")?;
+    fn key(&mut self, code: u32, down: bool, current: &dyn Fn() -> bool) -> Result<()> {
+        let device = match &self.recording {
+            Some(device) => device.clone(),
+            None => {
+                let device = self.device(Cap::Keyboard, current)?;
                 self.sequence = self.sequence.wrapping_add(1);
                 device
                     .device()
                     .start_emulating(self.events.connection().serial(), self.sequence);
-                pointer.motion_absolute(*x as f32, *y as f32);
-                self.frame(&device);
-                self.sync(current)?;
-                if button_device != device {
-                    button_device
-                        .device()
-                        .start_emulating(self.events.connection().serial(), self.sequence);
-                }
-                button.button(0x110, ei::button::ButtonState::Press);
-                self.frame(&button_device);
-                let pressed = self.sync(current);
-                button.button(0x110, ei::button::ButtonState::Released);
-                self.frame(&button_device);
-                if button_device != device {
-                    button_device
-                        .device()
-                        .stop_emulating(self.events.connection().serial());
-                }
+                self.recording = Some(device.clone());
                 device
-                    .device()
-                    .stop_emulating(self.events.connection().serial());
-                let released = self.sync(&|| true);
-                pressed?;
-                released
             }
+        };
+        ensure!(
+            self.active.contains(&device),
+            "keyboard device paused or removed"
+        );
+        device
+            .interface::<ei::Keyboard>()
+            .context("keyboard interface unavailable")?
+            .key(
+                code,
+                if down {
+                    ei::keyboard::KeyState::Press
+                } else {
+                    ei::keyboard::KeyState::Released
+                },
+            );
+        self.frame(&device);
+        self.context.flush()?;
+        Ok(())
+    }
+    fn finish_keys(&mut self) -> Result<()> {
+        if let Some(device) = self.recording.take() {
+            device
+                .device()
+                .stop_emulating(self.events.connection().serial());
+        }
+        self.sync(&|| true)
+    }
+    fn text(&mut self, unit: &str, current: &dyn Fn() -> bool) -> Result<()> {
+        let device = self.text_device(current)?;
+        let input = device
+            .interface::<ei::Text>()
+            .context("EIS text interface unavailable")?;
+        self.sequence = self.sequence.wrapping_add(1);
+        device
+            .device()
+            .start_emulating(self.events.connection().serial(), self.sequence);
+        input.utf8(unit);
+        self.frame(&device);
+        device
+            .device()
+            .stop_emulating(self.events.connection().serial());
+        self.sync(current)
+    }
+    fn click(&mut self, x: i32, y: i32, current: &dyn Fn() -> bool) -> Result<()> {
+        let device = self.device(Cap::PointerAbsolute, current)?;
+        // EIS regions use compositor logical coordinates, including scale.
+        ensure!(
+            device
+                .regions()
+                .iter()
+                .any(|r| i64::from(x) >= i64::from(r.x)
+                    && i64::from(y) >= i64::from(r.y)
+                    && i64::from(x) < i64::from(r.x) + i64::from(r.width)
+                    && i64::from(y) < i64::from(r.y) + i64::from(r.height)),
+            "click is outside compositor input regions"
+        );
+        let button_device = self.device(Cap::Button, current)?;
+        let pointer = device
+            .interface::<ei::PointerAbsolute>()
+            .context("pointer interface unavailable")?;
+        let button = button_device
+            .interface::<ei::Button>()
+            .context("button interface unavailable")?;
+        self.sequence = self.sequence.wrapping_add(1);
+        device
+            .device()
+            .start_emulating(self.events.connection().serial(), self.sequence);
+        pointer.motion_absolute(x as f32, y as f32);
+        self.frame(&device);
+        self.sync(current)?;
+        if button_device != device {
+            button_device
+                .device()
+                .start_emulating(self.events.connection().serial(), self.sequence);
+        }
+        button.button(0x110, ei::button::ButtonState::Press);
+        self.frame(&button_device);
+        let pressed = self.sync(current);
+        button.button(0x110, ei::button::ButtonState::Released);
+        self.frame(&button_device);
+        if button_device != device {
+            button_device
+                .device()
+                .stop_emulating(self.events.connection().serial());
+        }
+        device
+            .device()
+            .stop_emulating(self.events.connection().serial());
+        let released = self.sync(&|| true);
+        pressed?;
+        released
+    }
+}
+
+/// One way to send input. The rest of this file does not know which one is in use.
+enum Input {
+    Portal(Box<Connection>),
+    Wayland(Box<WaylandInput>),
+    X11(Box<X11Input>),
+}
+impl Input {
+    fn connect(pointer: bool, current: &dyn Fn() -> bool) -> Result<Self> {
+        let (input, name) = match Connection::connect(pointer, current) {
+            Ok(portal) => (Self::Portal(Box::new(portal)), "portal"),
+            // Only a missing portal leads on. A refused permission stays refused.
+            Err(error) if error.to_string() == reader_core::local_ipc::KEYS_UNSUPPORTED => {
+                if let Some(input) = WaylandInput::connect(pointer)? {
+                    (Self::Wayland(Box::new(input)), "virtual device")
+                } else if let Some(input) = X11Input::connect()? {
+                    (Self::X11(Box::new(input)), "X11")
+                } else {
+                    return Err(error);
+                }
+            }
+            Err(error) => return Err(error),
+        };
+        tracing::info!(method = name, pointer, "desktop input ready");
+        Ok(input)
+    }
+    fn pump(&mut self) -> Result<()> {
+        match self {
+            Self::Portal(input) => input.pump(),
+            Self::Wayland(input) => input.pump(),
+            Self::X11(input) => input.pump(),
         }
     }
+    fn prepare(&mut self, pointer: bool, current: &dyn Fn() -> bool) -> Result<()> {
+        if let Self::Portal(input) = self {
+            if pointer {
+                input.device(Cap::PointerAbsolute, current)?;
+                input.device(Cap::Button, current)?;
+            } else {
+                input.device(Cap::Keyboard, current)?;
+            }
+        }
+        Ok(())
+    }
+    /// `held` is what stays down after this event.
+    fn key(
+        &mut self,
+        code: u32,
+        down: bool,
+        held: &[u32],
+        current: &dyn Fn() -> bool,
+    ) -> Result<()> {
+        match self {
+            Self::Portal(input) => input.key(code, down, current),
+            Self::Wayland(input) => input.key(code, down, held),
+            Self::X11(input) => input.key(code, down),
+        }
+    }
+    fn finish_keys(&mut self) -> Result<()> {
+        match self {
+            Self::Portal(input) => input.finish_keys(),
+            _ => self.pump(),
+        }
+    }
+    fn keys(&mut self, codes: &[u32], current: &dyn Fn() -> bool) -> Result<()> {
+        ensure!(current(), "input canceled before key press");
+        if let Self::Portal(input) = self {
+            return input.keys(codes, current);
+        }
+        let mut held = Vec::new();
+        let pressed = codes.iter().try_for_each(|code| {
+            held.push(*code);
+            self.key(*code, true, &held, current)
+        });
+        // A key that is pressed and released in the same instant is lost by some apps.
+        std::thread::sleep(Duration::from_millis(8));
+        // Even a failed command must release every key.
+        let mut released = Ok(());
+        while let Some(code) = held.pop() {
+            released = released.and(self.key(code, false, &held, &|| true));
+        }
+        pressed.and(released)
+    }
+    /// Makes the start of `text` typeable and returns how many bytes that covers.
+    fn prepare_text(&mut self, text: &str) -> Result<usize> {
+        match self {
+            Self::Portal(_) => Ok(text.len()),
+            Self::Wayland(input) => input.prepare_text(text),
+            Self::X11(input) => input.prepare_text(text),
+        }
+    }
+    fn text(&mut self, unit: &str, current: &dyn Fn() -> bool) -> Result<()> {
+        if let Self::Portal(input) = self {
+            return input.text(unit, current);
+        }
+        let mut characters = unit.chars().peekable();
+        while characters.peek().is_some() {
+            ensure!(
+                current(),
+                "typing canceled; text may be partially delivered"
+            );
+            for ch in characters.by_ref().take(BURST) {
+                match self {
+                    Self::Portal(_) => unreachable!("handled above"),
+                    Self::Wayland(input) => input.character(ch)?,
+                    Self::X11(input) => input.character(ch)?,
+                }
+            }
+            self.pump()?;
+            if characters.peek().is_some() {
+                std::thread::sleep(BURST_PAUSE);
+            }
+        }
+        Ok(())
+    }
+    fn click(&mut self, x: i32, y: i32, current: &dyn Fn() -> bool) -> Result<()> {
+        match self {
+            Self::Portal(input) => input.click(x, y, current),
+            Self::Wayland(input) => input.click(x, y),
+            Self::X11(input) => input.click(x, y),
+        }
+    }
+}
+/// Every key is an event that the app must take in. A burst of thousands can close a busy app's
+/// connection to the desktop, so long text goes out in small groups.
+const BURST: usize = 8;
+const BURST_PAUSE: Duration = Duration::from_millis(4);
+
+type Focus = Option<crate::read_along_capture::InputFocus>;
+
+/// A permission question takes the keyboard from the window that the text is for. Give the
+/// desktop a moment to hand it back. When it does not, the check before typing stops the input.
+fn wait_for_focus(focus: &mut Focus, current: &dyn Fn() -> bool) {
+    let Some(focus) = focus else { return };
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while focus.check().is_err() && current() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn recorded(
+    input: &mut Input,
+    sequence: &reader_core::recorded_action::RecordedAction,
+    current: &dyn Fn() -> bool,
+    focus: &mut Focus,
+) -> Result<()> {
+    use reader_core::recorded_action::{keycode, replay, Playback};
+    ensure!(
+        focus.as_ref().is_some_and(|focus| focus.has_observer()),
+        "recorded actions require an observable focused window on this desktop"
+    );
+    struct Output<'a> {
+        input: &'a mut Input,
+        held: Vec<u32>,
+        current: &'a dyn Fn() -> bool,
+        focus: &'a mut Focus,
+        started: Instant,
+    }
+    impl Playback for Output<'_> {
+        fn wait_until(&mut self, at_ms: u32) -> Result<()> {
+            loop {
+                ensure!((self.current)(), "recorded action canceled");
+                if let Some(focus) = self.focus.as_mut() {
+                    focus.check()?;
+                }
+                self.input.pump()?;
+                let remaining =
+                    Duration::from_millis(u64::from(at_ms)).saturating_sub(self.started.elapsed());
+                if remaining.is_zero() {
+                    return Ok(());
+                }
+                std::thread::sleep(remaining.min(Duration::from_millis(5)));
+            }
+        }
+        fn key(&mut self, key: &str, down: bool) -> Result<()> {
+            let code = keycode(key)?;
+            self.held.retain(|held| *held != code);
+            if down {
+                self.held.push(code);
+            }
+            self.input.key(code, down, &self.held, self.current)
+        }
+    }
+    let result = replay(
+        sequence,
+        &mut Output {
+            input: &mut *input,
+            held: Vec::new(),
+            current,
+            focus,
+            started: Instant::now(),
+        },
+    );
+    let released = input.finish_keys();
+    result.and(released)
+}
+fn execute(
+    input: &mut Input,
+    action: &Action,
+    current: &dyn Fn() -> bool,
+    focus: &mut Focus,
+) -> Result<()> {
+    if let Some(focus) = focus {
+        focus.check()?;
+    }
+    match action {
+        Action::PreparePointer => input.prepare(true, current),
+        Action::Prepare => input.prepare(false, current),
+        Action::Key { key } => input.keys(&chord(key)?, current),
+        Action::Sequence { sequence } => recorded(input, sequence, current, focus),
+        Action::Click { x, y } => input.click(*x, *y, current),
+        Action::Text { text, delay_ms } => {
+            ensure!(
+                !matches!(input, Input::Wayland(_)) || WaylandInput::can_type(text),
+                reader_core::local_ipc::TYPING_UNSUPPORTED
+            );
+            let mut rest = text.as_str();
+            while !rest.is_empty() {
+                let (part, next) = rest.split_at(input.prepare_text(rest)?);
+                type_part(
+                    input,
+                    part,
+                    Duration::from_millis(*delay_ms),
+                    current,
+                    focus,
+                )?;
+                rest = next;
+            }
+            Ok(())
+        }
+    }
+}
+fn type_part(
+    input: &mut Input,
+    text: &str,
+    delay: Duration,
+    current: &dyn Fn() -> bool,
+    focus: &mut Focus,
+) -> Result<()> {
+    let mut units = typing_units(text, delay.is_zero()).peekable();
+    while let Some(unit) = units.next() {
+        let started = Instant::now();
+        if let Some(focus) = focus {
+            focus.check()?;
+        }
+        ensure!(
+            current(),
+            "typing canceled; text may be partially delivered"
+        );
+        match unit {
+            "\r" => {}
+            "\n" => input.keys(&[28], current)?,
+            "\t" => input.keys(&[15], current)?,
+            // Other control characters have no key.
+            _ if unit.chars().all(char::is_control) => {}
+            _ => input.text(unit, current)?,
+        }
+        while units.peek().is_some() {
+            let Some(remaining) = delay.checked_sub(started.elapsed()) else {
+                break;
+            };
+            ensure!(current(), "typing canceled");
+            input.pump()?;
+            std::thread::sleep(remaining.min(Duration::from_millis(2)));
+        }
+    }
+    Ok(())
 }
 fn read(context: &ei::Context) -> Result<()> {
     match context.read() {

@@ -166,6 +166,11 @@ class SettingsHost(private val context: Context) {
             "ask_microphone" -> screen.askForMicrophone()
             "enable_keyboard" -> open(Settings.ACTION_INPUT_METHOD_SETTINGS)
             "choose_keyboard" -> ime.showInputMethodPicker()
+            "keyboard_credit" -> open(Intent.ACTION_VIEW, Uri.parse("https://github.com/aquilaelabs/Shebang-DevBoard"))
+            "forget_learned" -> {
+                KeyboardIme.forget(context)
+                return@onMain JSONObject().put("message_id", "win.forgotten")
+            }
             "allow_floating" -> open(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, self)
             "toggle_floating" -> {
                 FloatingReader.toggle(screen)

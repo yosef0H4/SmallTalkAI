@@ -135,15 +135,21 @@ fn capture_lumine(executable: &Path, output: &mut File, current: &impl Fn() -> b
 }
 
 fn portal_capture(current: &impl Fn() -> bool) -> Result<PathBuf> {
-    use ashpd::desktop::screenshot::{AvailableTargets, Screenshot};
+    use ashpd::desktop::screenshot::{AvailableTargets, Screenshot, ScreenshotProxy};
     use futures_lite::future;
     let started = Instant::now();
     let uri = future::block_on(async {
         let request = async {
+            // Asking for an area where it is not offered makes Hyprland's portal refuse the whole
+            // request. Its picker selects an area anyway.
+            let offered = ScreenshotProxy::new().await?.available_targets().await;
+            let area = offered
+                .is_ok_and(|targets| targets.contains(AvailableTargets::AREA))
+                .then_some(AvailableTargets::AREA);
             let response = Screenshot::request()
                 .interactive(true)
                 .modal(true)
-                .target(AvailableTargets::AREA)
+                .target(area)
                 .send()
                 .await?;
             Ok::<_, ashpd::Error>(response.response()?.uri().as_str().to_owned())

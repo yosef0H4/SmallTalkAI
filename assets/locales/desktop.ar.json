@@ -203,6 +203,7 @@
   "reader.model.ocr.unloaded": "{language} · خرج نص الصور من الذاكرة",
   "reader.model.tts.loading_canceled": "{language} · أُلغي تحميل الصوت",
   "reader.model.ocr.loading_canceled": "{language} · أُلغي تحميل نص الصور",
+  "notice.copiedInstead": "نُسخ النص. اضغط Ctrl+V للصقه.",
   "notice.typingStopped": "توقفت الكتابة. راجع النص ثم حاول مرة أخرى.",
   "reader.waitWindow": "ارجع إلى النافذة التي كنت تقرؤها",
   "reader.retrying": "نحاول مرة أخرى ({attempt})",

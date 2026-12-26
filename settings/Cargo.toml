@@ -27,6 +27,10 @@ symphonia = { version = "0.5", default-features = false, features = ["aac", "fla
 
 rune = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75", default-features = false, features = ["autohint", "native-file-dialog", "tt-hinting"] }
 
+# The pictures on the keyboard's buttons, which only the phone's pages show. `look` brings them by itself.
+[target.'cfg(target_os = "android")'.dependencies]
+rune = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75", default-features = false, features = ["icons"] }
+
 [target.'cfg(target_os = "linux")'.dependencies]
 rune = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75", default-features = false, features = ["dbus", "x11"] }
 

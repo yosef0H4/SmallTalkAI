@@ -29,6 +29,8 @@ ICONS = {
     "📋": 0xF328,  # clipboard
     "🎧": 0xF025,  # headphones
     "📖": 0xF518,  # book-open
+    "💬": 0xF4AD,  # comment-dots
+    "🔒": 0xF023,  # lock
 }
 
 

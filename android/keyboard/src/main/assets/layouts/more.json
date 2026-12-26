@@ -1,0 +1,63 @@
+{
+  "name": "more",
+  "mode": "code",
+  "widthUnits": 10,
+  "rows": [
+  { "keys": [
+    {"text": "1", "alternates": ["¹", "½", "¼"]},
+    {"text": "2", "alternates": ["²"]},
+    {"text": "3", "alternates": ["³", "¾"]},
+    {"text": "4"},
+    {"text": "5"},
+    {"text": "6"},
+    {"text": "7"},
+    {"text": "8"},
+    {"text": "9"},
+    {"text": "0", "alternates": ["°", "∅"]}
+  ] },
+  { "keys": [
+    {"text": "~"},
+    {"text": "^"},
+    {"text": "°"},
+    {"text": "•"},
+    {"text": "·"},
+    {"text": "√"},
+    {"text": "π"},
+    {"text": "÷"},
+    {"text": "×"},
+    {"text": "¶"}
+  ] },
+  { "keys": [
+    {"text": "€"},
+    {"text": "£"},
+    {"text": "¥"},
+    {"text": "¢"},
+    {"text": "§"},
+    {"text": "©"},
+    {"text": "®"},
+    {"text": "™"},
+    {"text": "«"},
+    {"text": "»"}
+  ] },
+  { "keys": [
+    {"action": "mode_code", "label": "?123", "width": 1.5, "functional": true},
+    {"text": "¿"},
+    {"text": "¡"},
+    {"text": "…"},
+    {"text": "–"},
+    {"text": "—"},
+    {"text": "≠"},
+    {"text": "≈"},
+    {"action": "backspace", "label": "", "width": 1.5, "repeat": true, "functional": true}
+  ] },
+  { "keys": [
+    {"action": "mode_text", "label": "ABC", "width": 1.25, "functional": true},
+    {"text": ",", "alternates": ["…", "·"]},
+    {"action": "mode_pad", "label": "12\n34", "width": 1, "functional": true},
+    {"action": "space", "label": "", "flex": true},
+    {"text": "/", "alternates": ["÷"]},
+    {"text": ".", "alternates": ["…"]},
+    {"action": "enter", "label": "", "width": 1.25}
+  ] }
+  ]
+}

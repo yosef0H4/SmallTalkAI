@@ -18,6 +18,14 @@ SmallTalkAI is open source and runs on Windows and Linux. Speech and screenshots
 
 Windows uses AutoHotkey for shortcuts and text delivery. You can even stop Caps Lock from toggling caps so it’s free for shortcuts. On Wayland, SmallTalkAI uses the desktop’s Global Shortcuts and Remote Desktop portals.
 
+## Android keyboard
+
+SmallTalkAI for Android is a full keyboard with a talk key that is always there. It types English and Arabic, suggests and corrects words, writes words you swipe, finds emoji by what you call them, and has undo, redo, copy, cut and paste one tap away. A smaller voice-only keyboard comes with it, for people who type with another one. [More about the Android app](android/README.md).
+
+> ### Built on Shebang DevBoard
+>
+> The typing is **[Shebang DevBoard](https://github.com/aquilaelabs/Shebang-DevBoard)** by **Stencil923 (aquilaelabs)**, an open source keyboard under the MIT license. Its touch handling, corrections, swiping and word prediction are the reason this keyboard is good. If you like it, give [their project](https://github.com/aquilaelabs/Shebang-DevBoard) a star.
+
 ## Performance with the defaults
 
 On my Windows PC with a Core i5-12600KF and RTX 5080, the whole app used **119 MiB of RAM idle**, including AutoHotkey. With Vulkan dictation loaded, it settled at **200 MiB**. The app briefly reached about **481 MiB** during a first request.

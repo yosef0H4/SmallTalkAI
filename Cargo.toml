@@ -97,7 +97,7 @@ pangocairo = "0.22"
 smithay-client-toolkit = { version = "0.21", default-features = false, features = ["calloop"] }
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging"] }
-x11rb = { version = "0.14", features = ["xkb"] }
+x11rb = { version = "0.14", features = ["xfixes", "xkb"] }
 
 # `test = false`: a program without tests of its own is not built a second time for `cargo test`.
 [[bin]]

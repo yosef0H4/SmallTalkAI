@@ -226,7 +226,6 @@ def verify_installed_payload(target):
     assert not any(path.name.startswith(("cudart", "cublas", "cudnn", "curand"))
                    for path in target.rglob("*.dll"))
     assert (target / "runtime/action-replay.ahk").is_file()
-    assert (target / "licenses/settings-sans-license.txt").is_file()
     assert (target / "runtime/smalltalkai.ahk").is_file()
     verify_launcher(target)
     executable = target / "runtime/smalltalkai-ctl.exe"

@@ -2,6 +2,11 @@
 
 use std::path::Path;
 
+/// The answer to a request to type text that the desktop or its apps cannot take as keys. Nothing was sent.
+pub const TYPING_UNSUPPORTED: &str = "this text cannot be typed here";
+/// The answer on a desktop that lets no app send keys to another one.
+pub const KEYS_UNSUPPORTED: &str = "this desktop does not let apps press keys";
+
 #[cfg(unix)]
 pub fn address(profile: &Path) -> std::path::PathBuf {
     profile.join("smalltalkai-reader.sock")

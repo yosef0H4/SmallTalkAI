@@ -269,7 +269,9 @@ mod tests {
             .collect();
         for locale in [Locale::En, Locale::Ar] {
             let text = summary(&bindings, locale);
-            assert_eq!(text.lines().count(), 4);
+            // Three on a line. Windows leaves out the one that shows this list.
+            let listed = ACTIONS.len() - usize::from(cfg!(windows));
+            assert_eq!(text.lines().count(), listed.div_ceil(3));
             assert!(!text.contains("Record") && !text.contains("Cancel"));
             assert!(text.contains("↪️"));
             assert_eq!(text.contains("⌨️"), !cfg!(windows));

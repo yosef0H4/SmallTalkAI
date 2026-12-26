@@ -2,6 +2,8 @@ use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
 #[cfg(target_os = "linux")]
 use reader_core::wait;
+#[cfg(target_os = "linux")]
+use smalltalkai::common::hyprland;
 use smalltalkai::common::service_command::Switch;
 use smalltalkai::common::shell_protocol::{
     DeliveryPhase, NoticeLevel, ServiceEvent, ShellCommand, ShellResponse,
@@ -330,10 +332,11 @@ fn daemon(config: Option<PathBuf>) -> Result<()> {
     })
     .context("installing signal handler")?;
     #[cfg(target_os = "linux")]
+    start_login_observer(AppConfig::config_path());
+    #[cfg(target_os = "linux")]
     let cache_supervisor_stop =
         start_clipboard_cache_supervisor(config.unwrap_or_else(AppConfig::config_path));
 
-    #[cfg(target_os = "linux")]
     #[cfg(target_os = "linux")]
     let exit = wait::exit_of(&child.0);
     let status = loop {
@@ -400,7 +403,9 @@ fn start_clipboard_cache_supervisor(config_path: PathBuf) -> Arc<AtomicBool> {
                 break;
             }
             let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some();
+            // X11 answers a paste quickly enough without keeping the clipboard ready.
             let enabled = wayland
+                && !reader_core::clipboard_route::through_x11()
                 && AppConfig::load_from(&config_path)
                     .is_ok_and(|config| config.output.preserve_clipboard);
             if child
@@ -543,6 +548,33 @@ fn start_clipboard_notice_observer(config_path: PathBuf) {
     });
 }
 
+/// Keeps the login service in step with "Start with my computer" in Settings.
+#[cfg(target_os = "linux")]
+fn start_login_observer(config_path: PathBuf) {
+    std::thread::spawn(move || {
+        let mut settings = wait::FileWatch::new(&[&config_path]);
+        // Off is only acted on once it is chosen here, so that a service which was turned on
+        // with systemctl stays on.
+        let mut known = false;
+        loop {
+            if let Ok(config) = AppConfig::load_from(&config_path) {
+                let wanted = config.general.start_at_login;
+                if wanted != known {
+                    known = wanted;
+                    let action = if wanted { "enable" } else { "disable" };
+                    let done = command_output(ProcessCommand::new("systemctl").args([
+                        "--user",
+                        action,
+                        "smalltalkai-linux.service",
+                    ]));
+                    eprintln!("[{APP}] start at login: {action} ok={}", done.is_some());
+                }
+            }
+            settings.wait(&[], None);
+        }
+    });
+}
+
 #[cfg(target_os = "linux")]
 fn grow_clipboard_cache_backoff(delay: Duration) -> Duration {
     (delay * 2).min(Duration::from_secs(30))
@@ -666,6 +698,7 @@ fn refresh_graphical_environment() {
                 | "WAYLAND_DISPLAY"
                 | "XDG_SESSION_TYPE"
                 | "XDG_CURRENT_DESKTOP"
+                | "HYPRLAND_INSTANCE_SIGNATURE"
                 | "DBUS_SESSION_BUS_ADDRESS"
         ) && !value.is_empty()
         {
@@ -1436,11 +1469,46 @@ fn configure_shortcuts() -> Result<()> {
 #[cfg(target_os = "linux")]
 #[derive(Debug)]
 enum PortalEvent {
+    Restarted,
     Activated(String),
     Deactivated(String),
     Changed(Vec<(String, String)>),
     Closed,
     Request,
+    Compositor,
+    Settings,
+}
+
+/// The portal's own way to write keys: `Meta+Shift+Z` is `LOGO+SHIFT+z`.
+#[cfg(target_os = "linux")]
+fn portal_trigger(chord: &str) -> Option<String> {
+    let parts: Vec<_> = chord.split('+').map(str::trim).collect();
+    let (key, modifiers) = parts.split_last()?;
+    let mut trigger = Vec::new();
+    for modifier in modifiers {
+        trigger.push(match modifier.to_ascii_lowercase().as_str() {
+            "meta" | "super" | "win" => "LOGO",
+            "ctrl" | "control" => "CTRL",
+            "alt" => "ALT",
+            "shift" => "SHIFT",
+            _ => return None,
+        });
+    }
+    let key = match key.to_ascii_lowercase().as_str() {
+        "" | "none" | "capslock" => return None,
+        "enter" | "return" => "Return".to_owned(),
+        "esc" | "escape" => "Escape".to_owned(),
+        "pageup" | "pgup" => "Page_Up".to_owned(),
+        "pagedown" | "pgdown" | "pgdn" => "Page_Down".to_owned(),
+        "tab" | "insert" | "delete" | "home" | "end" | "left" | "right" | "up" | "down" => {
+            key[..1].to_ascii_uppercase() + &key[1..].to_ascii_lowercase()
+        }
+        "backspace" => "BackSpace".to_owned(),
+        name if name.len() > 1 && name.starts_with('f') => name.to_ascii_uppercase(),
+        name => name.to_owned(),
+    };
+    trigger.push(&key);
+    Some(trigger.join("+"))
 }
 
 #[cfg(target_os = "linux")]
@@ -1449,36 +1517,89 @@ async fn portal_shortcuts_loop() -> Result<()> {
         BindShortcutsOptions, ConfigureShortcutsOptions, GlobalShortcuts, NewShortcut,
     };
     use ashpd::desktop::CreateSessionOptions;
+    use ashpd::zbus;
     use futures_lite::FutureExt;
     use futures_util::{FutureExt as FuturesUtilFutureExt, StreamExt};
 
-    ashpd::register_host_app(PORTAL_APP_ID.parse()?).await?;
+    match ashpd::register_host_app(PORTAL_APP_ID.parse()?).await {
+        // Portals before 1.19 have no register and look at the service's name instead.
+        Ok(()) | Err(ashpd::Error::PortalNotFound(_)) => {}
+        // Since 1.22 a connection can only register once, and this runs again for every change
+        // of the shortcuts. The first registration still holds.
+        Err(error) if error.to_string().contains("already associated") => {}
+        Err(error) => return Err(error.into()),
+    }
     let portal = GlobalShortcuts::new().await?;
+    // A portal that stops or crashes forgets the session without closing it. So does the
+    // desktop's own part of it, which has a name of its own.
+    let restarted = portal.receive_owner_changed().await?;
+    let restarted = StreamExt::map(restarted, |_| ());
+    let parts = zbus::MatchRule::builder()
+        .msg_type(zbus::message::Type::Signal)
+        .sender("org.freedesktop.DBus")
+        .interface("org.freedesktop.DBus")
+        .member("NameOwnerChanged")
+        .arg0ns("org.freedesktop.impl.portal")
+        .build()?;
+    let parts = zbus::MessageStream::for_match_rule(parts, portal.connection(), None).await?;
+    let parts = StreamExt::filter_map(parts, |message| {
+        let stopped = message.is_ok_and(|message| {
+            let names = message.body();
+            let names = names.deserialize::<(&str, &str, &str)>();
+            names.is_ok_and(|(_, old, new)| !old.is_empty() && new.is_empty())
+        });
+        std::future::ready(stopped.then_some(()))
+    });
+    let mut restarted = futures_util::stream::select(restarted, parts);
     let session = portal
         .create_session(CreateSessionOptions::default())
         .await?;
     let locale = saved_ui_locale();
+    let config = AppConfig::load()?;
+    let label = |action: &smalltalkai::shortcuts::Shortcut| {
+        smalltalkai::localization::translate(locale, action.label, &[])
+    };
+    let chord = |id: &str| {
+        smalltalkai::shortcuts::configured(&config, Some(&config.reading.shortcuts))
+            .find(|(configured, chord)| *configured == id && !hotkey_is_none(chord))
+            .map(|(_, chord)| chord.to_owned())
+    };
     let shortcuts: Vec<_> = smalltalkai::shortcuts::ACTIONS
         .iter()
         .map(|action| {
-            NewShortcut::new(
-                action.id,
-                smalltalkai::localization::translate(locale, action.label, &[]),
-            )
+            // The desktop still decides, but without a suggestion every action starts unassigned.
+            let suggested = chord(action.id).and_then(|chord| portal_trigger(&chord));
+            NewShortcut::new(action.id, label(action)).preferred_trigger(suggested.as_deref())
         })
         .collect();
     let request = portal
         .bind_shortcuts(&session, &shortcuts, None, BindShortcutsOptions::default())
         .await?;
     let bound = request.response()?;
-    write_shortcut_state(
-        bound
-            .shortcuts()
+    let mut hyprland = if hyprland::running() {
+        let wanted = smalltalkai::shortcuts::ACTIONS
             .iter()
-            .map(|item| (item.id().to_owned(), item.trigger_description().to_owned()))
-            .collect(),
-    )?;
-    let requested = AppConfig::load()?.general.linux_hotkey_backend;
+            .filter_map(|action| {
+                let chord = hyprland::Chord::parse(&chord(action.id)?)?;
+                Some((action.id.to_owned(), label(action), chord))
+            })
+            .collect();
+        let events = hyprland::Events::connect()?;
+        let mut keys = hyprland::Shortcuts::bind(PORTAL_APP_ID, wanted)?;
+        write_shortcut_state(keys.apply()?)?;
+        Some((keys, events))
+    } else {
+        write_shortcut_state(
+            bound
+                .shortcuts()
+                .iter()
+                .map(|item| (item.id().to_owned(), item.trigger_description().to_owned()))
+                .collect(),
+        )?;
+        None
+    };
+    let mut settings = wait::FileWatch::new(&[&AppConfig::config_path()]);
+    let requested = config.general.linux_hotkey_backend;
     write_hotkey_backend_state(requested, LinuxHotkeyBackend::Portal, "active", None)?;
     let mut activated = portal.receive_activated().await?;
     let mut deactivated = portal.receive_deactivated().await?;
@@ -1528,11 +1649,39 @@ async fn portal_shortcuts_loop() -> Result<()> {
             }
             PortalEvent::Request
         };
+        // Only Hyprland takes its keys from Settings. Other desktops keep their own.
+        let own_keys = async {
+            let Some((_, events)) = &hyprland else {
+                return std::future::pending().await;
+            };
+            let news = async {
+                match async_io::Async::new_nonblocking(&events.stream) {
+                    Ok(stream) => drop(stream.readable().await),
+                    Err(_) => drop(async_io::Timer::after(Duration::from_secs(1)).await),
+                }
+                PortalEvent::Compositor
+            };
+            let saved = async {
+                match settings
+                    .descriptor()
+                    .and_then(|descriptor| async_io::Async::new_nonblocking(descriptor).ok())
+                {
+                    Some(descriptor) => drop(descriptor.readable().await),
+                    None => drop(async_io::Timer::after(Duration::from_secs(1)).await),
+                }
+                PortalEvent::Settings
+            };
+            news.or(saved).await
+        };
         let event = activation
             .or(deactivation)
             .or(shortcut_change)
             .or(session_closed)
+            .or(FuturesUtilFutureExt::map(restarted.next(), |_| {
+                PortalEvent::Restarted
+            }))
             .or(request)
+            .or(own_keys)
             .await;
         match event {
             PortalEvent::Activated(id) => {
@@ -1545,8 +1694,29 @@ async fn portal_shortcuts_loop() -> Result<()> {
             PortalEvent::Deactivated(id) => {
                 dispatch_shortcut_deactivation(id);
             }
-            PortalEvent::Changed(shortcuts) => write_shortcut_state(shortcuts)?,
-            PortalEvent::Closed => {
+            PortalEvent::Changed(shortcuts) if hyprland.is_none() => {
+                write_shortcut_state(shortcuts)?
+            }
+            PortalEvent::Changed(_) => {}
+            PortalEvent::Compositor => {
+                if let Some((keys, events)) = &mut hyprland {
+                    if events.reloaded()? {
+                        eprintln!("[{APP}] Hyprland loaded its configuration again; binding keys");
+                        write_shortcut_state(keys.apply()?)?;
+                    }
+                }
+            }
+            PortalEvent::Settings => {
+                settings.changed();
+                // A half-written file says nothing yet. The next write wakes this again.
+                if AppConfig::load().is_ok_and(|next| {
+                    next.general != config.general
+                        || next.reading.shortcuts != config.reading.shortcuts
+                }) {
+                    return Ok(());
+                }
+            }
+            ended @ (PortalEvent::Closed | PortalEvent::Restarted) => {
                 // Dropping the sender abandons a held retry when its portal
                 // session disappears; it must not paste after reconnecting.
                 retry_shortcut_gate()
@@ -1555,6 +1725,10 @@ async fn portal_shortcuts_loop() -> Result<()> {
                     .pending
                     .take();
                 let _ = write_shortcut_state(Vec::new());
+                if matches!(ended, PortalEvent::Restarted) {
+                    eprintln!("[{APP}] the desktop portal restarted; asking for the keys again");
+                    return Ok(());
+                }
                 bail!("GlobalShortcuts portal session closed");
             }
             PortalEvent::Request => {
@@ -2297,17 +2471,15 @@ fn deliver_text(text: &str, force_shift_insert: bool, session_id: u64) -> Result
             read_session().is_ok_and(|state| delivery_session_is_current(&state, session_id))
         })?;
     }
-    let identity = if config.output.delivery_mode == TextDeliveryMode::SmartPaste
-        && !config.output.smart_paste_rules.is_empty()
-    {
-        focused_app_identity()
-    } else {
-        None
-    };
+    let asks = config.output.delivery_mode == TextDeliveryMode::SmartPaste
+        && !config.output.smart_paste_rules.is_empty();
+    let identity = asks.then(focused_app_identity).flatten();
     eprintln!(
         "[{APP}] delivery stage=target-ready elapsed_ms={}",
         started.elapsed().as_millis()
     );
+    // GNOME does not say which app has the focus. This key pastes in terminals and elsewhere.
+    let force_shift_insert = force_shift_insert || (asks && identity.is_none());
     let mode = config.output.delivery_for_app(identity.as_deref());
     delivery_progress(
         session_id,
@@ -2334,12 +2506,43 @@ fn deliver_text(text: &str, force_shift_insert: bool, session_id: u64) -> Result
             config.output.paced_typing_enabled,
             config.output.typing_speed_wpm,
         );
-        type_text(text, delay, &is_current).inspect_err(|_| {
-            if is_current() {
-                shell_notice("notice.typingStopped", true);
+        match type_text(text, delay, &is_current) {
+            Ok(()) => return Ok("typed"),
+            // Nothing was sent. Pasting reaches the same place, and gives the clipboard back.
+            Err(error) if error.to_string() == reader_core::local_ipc::TYPING_UNSUPPORTED => {
+                eprintln!("[{APP}] {error}; pasting instead");
+                let identity = focused_app_identity();
+                let mode = match config.output.paste_for_app(identity.as_deref()) {
+                    TextDeliveryMode::Type => TextDeliveryMode::PasteCtrlV,
+                    mode => mode,
+                };
+                let _clipboard_lock = acquire_clipboard_lock(&is_current)?;
+                delivery_progress(session_id, DeliveryPhase::Pasting);
+                return paste_text(
+                    text,
+                    paste_key_for_mode(mode, force_shift_insert || identity.is_none()),
+                    &is_current,
+                    config.output.preserve_clipboard,
+                    session_id,
+                );
             }
-        })?;
-        return Ok("typed");
+            Err(error) if error.to_string() == reader_core::local_ipc::KEYS_UNSUPPORTED => {
+                let _clipboard_lock = acquire_clipboard_lock(&is_current)?;
+                return copy_instead(text, &is_current);
+            }
+            Err(error) => {
+                if is_current() {
+                    shell_notice("notice.typingStopped", true);
+                }
+                return Err(error);
+            }
+        }
+    }
+    if let Err(error) = prepare_input(&is_current) {
+        if error.to_string() == reader_core::local_ipc::KEYS_UNSUPPORTED {
+            return copy_instead(text, &is_current);
+        }
+        return Err(error);
     }
     paste_text(
         text,
@@ -2352,7 +2555,9 @@ fn deliver_text(text: &str, force_shift_insert: bool, session_id: u64) -> Result
 
 #[cfg(target_os = "linux")]
 fn clipboard_transaction_owner(primary: bool) -> Result<()> {
-    #[cfg(target_os = "linux")]
+    if reader_core::clipboard_route::through_x11() {
+        return smalltalkai::common::private_clipboard::serve_paste(primary);
+    }
     if !primary
         && smalltalkai::common::wayland_clipboard::proxy_stdio(primary, &clipboard_cache_socket())?
     {
@@ -2505,7 +2710,7 @@ impl Drop for ClipboardTransaction {
     }
 }
 
-fn preserving_wayland_paste(
+fn preserving_paste(
     text: &str,
     key: PasteKey,
     is_current: &impl Fn() -> bool,
@@ -2597,7 +2802,11 @@ fn acquire_clipboard_lock(is_current: &impl Fn() -> bool) -> Result<fs::File> {
 
 fn clipboard_tools() -> Result<smalltalkai::common::clipboard::ClipboardTools> {
     use smalltalkai::common::clipboard::{ClipboardKind, ClipboardTools};
-    if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+    #[cfg(target_os = "linux")]
+    let wayland = !reader_core::clipboard_route::through_x11();
+    #[cfg(not(target_os = "linux"))]
+    let wayland = false;
+    if wayland {
         if let (Some(publisher), Some(reader)) =
             (which_like("wl-copy", ""), which_like("wl-paste", ""))
         {
@@ -2639,13 +2848,9 @@ fn paste_text(
     preserve_clipboard: bool,
     session_id: u64,
 ) -> Result<&'static str> {
-    if preserve_clipboard && std::env::var_os("WAYLAND_DISPLAY").is_some() {
-        return preserving_wayland_paste(text, key, is_current, session_id)
-            .inspect_err(|_| shell_notice("notice.clipboardPreserveUnavailable", true));
-    }
     if preserve_clipboard {
-        shell_notice("notice.clipboardPreserveUnavailable", true);
-        bail!("preserving paste unavailable; original clipboard kept for Retry");
+        return preserving_paste(text, key, is_current, session_id)
+            .inspect_err(|_| shell_notice("notice.clipboardPreserveUnavailable", true));
     }
     let publish = |primary| publish_clipboard(text, primary, is_current);
     let clipboard = publish(false)?;
@@ -2701,7 +2906,7 @@ fn paste_key_for_mode(mode: TextDeliveryMode, force_shift_insert: bool) -> Paste
 
 fn focused_app_identity() -> Option<String> {
     #[cfg(target_os = "linux")]
-    if let Ok(Some(identity)) = smalltalkai::reader::kde_focused_app_identity() {
+    if let Ok(Some(identity)) = smalltalkai::reader::focused_app_identity() {
         return Some(identity);
     }
     find_native_paste_helper()
@@ -2734,6 +2939,18 @@ fn typing_delay_ms(paced: bool, words_per_minute: u64) -> u64 {
     } else {
         0
     }
+}
+
+/// The last resort, so that the text is never lost: the user presses the paste keys.
+fn copy_instead(text: &str, current: &impl Fn() -> bool) -> Result<&'static str> {
+    publish_clipboard(text, false, current)?.detach();
+    shell_notice("notice.copiedInstead", true);
+    Ok("copied; this desktop does not let apps press keys")
+}
+
+/// Asks for the permission to send keys, where one is needed, before the clipboard changes.
+fn prepare_input(current: &impl Fn() -> bool) -> Result<()> {
+    smalltalkai::reader::desktop_input(serde_json::json!({"kind":"prepare"}), current)
 }
 
 fn type_text(text: &str, delay_ms: u64, current: &impl Fn() -> bool) -> Result<()> {
@@ -2986,23 +3203,24 @@ mod tests {
                 _ => panic!("unexpected tray item"),
             })
             .collect();
-        assert_eq!(labels.len(), 11);
         assert_eq!(
             &labels[1..],
             &[
                 "|",
-                "Read screen",
-                "Start read-along",
-                "Copy screen text",
-                "Abort",
+                "Read from screen",
+                "Read page by page",
+                "Copy text from screen",
+                "Stop everything",
+                "|",
+                "Turn subtitles on or off",
                 "|",
                 "Settings",
-                "Unload all models",
+                "Free up memory",
                 "|",
                 "Exit SmallTalkAI"
             ]
         );
-        assert!(matches!(labels[0], "Start recording" | "Stop recording"));
+        assert!(matches!(labels[0], "Start talking" | "Stop talking"));
     }
     #[cfg(target_os = "linux")]
     #[test]
@@ -3205,7 +3423,7 @@ root.after(150,ready);root.mainloop()
         let english = LinuxTray { locale: Locale::En };
         let arabic = LinuxTray { locale: Locale::Ar };
         assert!(english.tool_tip().description.contains("Right-click"));
-        assert!(arabic.tool_tip().description.contains("انقر"));
+        assert!(arabic.tool_tip().description.contains("اضغط"));
         assert_eq!(english.text_direction(), ksni::TextDirection::LeftToRight);
         assert_eq!(arabic.text_direction(), ksni::TextDirection::RightToLeft);
         assert!(arabic.menu().into_iter().any(|item| match item {

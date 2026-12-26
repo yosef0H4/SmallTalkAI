@@ -175,10 +175,30 @@
             </intent-filter>
         </activity>
 
+        <!-- The full keyboard, and below it the one that only listens, for people who type with another keyboard. -->
+        <service
+            android:name=".KeyboardIme"
+            android:exported="true"
+            android:label="@string/keyboard"
+            android:permission="android.permission.BIND_INPUT_METHOD">
+            <intent-filter>
+                <action android:name="android.view.InputMethod" />
+            </intent-filter>
+            <meta-data android:name="android.view.im" android:resource="@xml/keyboard" />
+        </service>
+        <!-- Pictures from the clipboard history, handed to the app they are pasted into. -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="ai.smalltalk.android.clips"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/clip_images" />
+        </provider>
+
         <service
             android:name=".DictationIme"
             android:exported="true"
-            android:label="SmallTalkAI dictation"
+            android:label="@string/voice_keyboard"
             android:permission="android.permission.BIND_INPUT_METHOD">
             <intent-filter>
                 <action android:name="android.view.InputMethod" />

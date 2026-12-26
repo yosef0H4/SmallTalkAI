@@ -29,20 +29,82 @@ class Prefs(private val context: Context) {
     val microphone get() = section("audio").text("preferred_device_id")
     val gain get() = section("audio").optDouble("gain", 1.0).toFloat()
     val stopGraceMs get() = section("audio").optLong("stop_grace_ms", 250)
-    /** "auto", "light" or "dark". */
+    /** "auto", "light", "dark" or "oled". */
     val theme get() = section("general").text("ui_theme").ifEmpty { "auto" }
     /** "auto", "en" or "ar". */
     val uiLanguage get() = section("general").text("ui_language").ifEmpty { "auto" }
 
     var autoStart: Boolean get() = android.getBoolean("auto_start"); set(v) { set("auto_start", v) }
     var autoReturn: Boolean get() = android.getBoolean("auto_return"); set(v) { set("auto_return", v) }
-    /** "both", "toggle" or "hold". */
-    var talkMode: String get() = android.getString("talk_mode"); set(v) { set("talk_mode", v) }
     /** The side the keys are on: "left", "right", or "full" for the whole width. */
     var hand: String get() = android.getString("hand"); set(v) { set("hand", v) }
     var haptics: Boolean get() = android.getBoolean("haptics"); set(v) { set("haptics", v) }
-    var moveByWords: Boolean get() = android.getBoolean("move_words"); set(v) { set("move_words", v) }
-    var deleteWords: Boolean get() = android.getBoolean("delete_words"); set(v) { set("delete_words", v) }
+    /** The full keyboard. */
+    var numberRow: Boolean get() = android.getBoolean("number_row"); set(v) { set("number_row", v) }
+    /** The tools above the keys. */
+    var toolsRow: Boolean get() = android.getBoolean("tools_row"); set(v) { set("tools_row", v) }
+    /** The buttons of the top row, in order. */
+    val topBar: List<String> get() = android.getJSONArray("top_bar").let { all -> (0 until all.length()).map(all::getString) }
+    val easternDigits get() = android.getBoolean("eastern_digits")
+    val autocorrect get() = android.getBoolean("autocorrect")
+    var suggestions: Boolean get() = android.getBoolean("suggestions"); set(v) { set("suggestions", v) }
+    val glide get() = android.getBoolean("glide")
+    val clipboardHistory get() = android.getBoolean("clipboard_history")
+    val keyPopups get() = android.getBoolean("key_popups")
+    val keySound get() = android.getBoolean("key_sound")
+    val nextWords get() = android.getBoolean("next_words")
+    val spaceAfterWord get() = android.getBoolean("space_after_word")
+    val autoCaps get() = android.getBoolean("auto_caps")
+    val doubleSpace get() = android.getBoolean("double_space")
+    val learnWords get() = android.getBoolean("learn_words")
+    val keySymbols get() = android.getBoolean("key_symbols")
+    val emojiKey get() = android.getBoolean("emoji_key")
+    val ctrlKey get() = android.getBoolean("ctrl_key")
+    val arrowKeys get() = android.getBoolean("arrow_keys")
+    val slideWords get() = android.getBoolean("slide_words")
+    /** How much of the width the full keyboard has in one-handed mode, in percent. */
+    var handWidth: Int get() = android.getInt("hand_width").coerceIn(60, 95); set(v) { set("hand_width", v) }
+    /** In milliseconds. */
+    val holdDelay get() = when (android.getString("hold_delay")) { "short" -> 220L; "long" -> 500L; else -> 320L }
+    val keyScale get() = when (android.getString("key_height")) { "low" -> 0.86f; "tall" -> 1.14f; else -> 1f }
+
+    /** The alphabets of the full keyboard: those chosen, or those of the phone and its other keyboards. */
+    val typing: List<String> get() = when (val chosen = android.getString("typing_language")) {
+        "both" -> listOf("en", "ar")
+        "auto" -> if ("ar" in languages) listOf("en", "ar") else listOf("en")
+        else -> listOf(chosen)
+    }
+    /** The alphabet that was used last. */
+    var typingLanguage: String
+        get() = state.getString("typing", null)?.takeIf { it in typing } ?: typing.first()
+        set(v) = state.edit().putString("typing", v).apply()
+
+    /** Both alphabets, or only the one that shows. */
+    fun typeBoth(on: Boolean) = set("typing_language", if (on) "both" else typingLanguage)
+    /** The full keyboard's alphabet is the language that is spoken, unless Settings names one or it is not spoken at all. */
+    fun speak(typed: String) {
+        if (fixedLanguage == null && typed in languages) language = typed
+    }
+
+    /** Older versions saved the computer's default, a space after every dictation. Both keyboards put one where it is needed. */
+    fun dropTrailingSpace() {
+        if (state.getBoolean("no_trailing_space", false)) return
+        if (trailingSpace) runCatching { Native.ask("set", JSONObject().put("output.trailing_space", false)) }.onFailure { return }
+        state.edit().putBoolean("no_trailing_space", true).apply()
+        file.reload(force = true)
+    }
+
+    /** The first versions of the full keyboard saved these, which now stand in the menu or on other keys. */
+    fun calmKeyboard() {
+        if (state.getBoolean("calm_keyboard", false)) return
+        runCatching {
+            Native.ask("set", JSONObject().put("android.number_row", false).put("android.tools_row", false)
+                .put("android.emoji_key", false).put("android.ctrl_key", true))
+        }.onFailure { return }
+        state.edit().putBoolean("calm_keyboard", true).apply()
+        file.reload(force = true)
+    }
+
     val watchdogEnabled get() = speech.getJSONObject("watchdog").getBoolean("enabled")
     val patience get() = speech.getJSONObject("watchdog").getInt("patience_percent")
 

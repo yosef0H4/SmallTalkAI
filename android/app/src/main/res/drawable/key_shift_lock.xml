@@ -1,0 +1,7 @@
+<!-- Drawn in android/tools/icons.py. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
+    <group>
+        <path android:fillColor="#ffffff" android:pathData="M12 2.5L3 11.5H8V16h8v-4.5h5zM8 18.5h8v2.5H8z" />
+    </group>
+</vector>

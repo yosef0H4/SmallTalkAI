@@ -1,6 +1,6 @@
 Name:           smalltalkai
 Version:        0.3.1
-Release:        74%{?dist}
+Release:        75%{?dist}
 %global __provides_exclude_from ^/usr/lib/smalltalkai/.*\.so.*$
 # These dependencies ship inside each bundled runtime.
 %global __requires_exclude ^lib(onnxruntime|sherpa-onnx-c-api|ggml|ggml-base|ggml-cpu|ggml-vulkan|openblas|blas|gfortran|quadmath)[.]so([.][0-9]+)?[(]
@@ -75,7 +75,6 @@ cp -a %{_sourcedir}/stage/. %{buildroot}/
 %license /usr/share/licenses/smalltalkai/OFL-JetBrainsMono.txt
 %license /usr/share/licenses/smalltalkai/OFL-NotoSansArabic.txt
 %license /usr/share/licenses/smalltalkai/OFL-FontAwesomeFree.txt
-%license /usr/share/licenses/smalltalkai/settings-sans-license.txt
 %license /usr/share/licenses/smalltalkai/LICENSE-CC-BY-SA-3.0.txt
 %license /usr/share/licenses/smalltalkai/fastText-ATTRIBUTION.md
 

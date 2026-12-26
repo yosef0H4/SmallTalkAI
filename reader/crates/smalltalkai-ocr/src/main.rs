@@ -16,6 +16,7 @@ use tracing_subscriber::EnvFilter;
 
 mod arabic_pipeline;
 mod fold;
+mod lines;
 mod webgpu;
 
 enum LocalPipeline {
@@ -24,14 +25,18 @@ enum LocalPipeline {
 }
 
 impl LocalPipeline {
-    fn predict(&self, image: &image::DynamicImage) -> Result<Vec<String>> {
+    fn predict(&self, image: &image::DynamicImage) -> Result<Vec<lines::Piece>> {
         match self {
             Self::Arabic(pipeline) => pipeline.predict(image.to_rgb8()),
             Self::Standard(pipeline) => Ok(pipeline
                 .predict([image.to_rgb8()].as_slice())
                 .map_err(|error| anyhow::anyhow!("PaddleOCR inference failed: {error}"))?
                 .iter()
-                .flat_map(|result| result.all_text().into_iter().map(str::to_owned))
+                .flat_map(|result| &result.text_regions)
+                .filter_map(|region| {
+                    let text = region.text.as_ref()?;
+                    Some(lines::Piece::new(text.to_string(), &region.bounding_box))
+                })
                 .collect()),
         }
     }
@@ -112,6 +117,9 @@ fn check_image(path: &Path, max_pixels: u64) -> Result<(Vec<u8>, image::DynamicI
     let image = reader.decode().context("decoding selected crop")?;
     Ok((bytes, image))
 }
+
+/// Pixels in a selection of a few lines on an ordinary screen.
+const SMALL_PICTURE: u64 = 512 * 512;
 
 struct OcrEngine {
     pipeline: LocalPipeline,
@@ -285,7 +293,17 @@ fn native_ocr(
         *cache = Some(load_ocr(args)?);
     }
     let engine = cache.as_mut().unwrap();
-    let results = engine.pipeline.predict(image)?;
+    // Small letters are read far better at twice the size. Larger pictures gain nothing.
+    let enlarged = (image.width() as u64 * image.height() as u64 <= SMALL_PICTURE).then(|| {
+        image.resize_exact(
+            image.width() * 2,
+            image.height() * 2,
+            image::imageops::FilterType::CatmullRom,
+        )
+    });
+    let mut pieces = engine
+        .pipeline
+        .predict(enlarged.as_ref().unwrap_or(image))?;
     if engine.cuda && !engine.proven {
         anyhow::ensure!(
             reader_core::cuda::onnx_cuda_verified(),
@@ -294,17 +312,12 @@ fn native_ocr(
         engine.proven = true;
         eprintln!("PaddleOCR CUDA verified: provider loaded and worker owns GPU allocation");
     }
-    let text = results
-        .iter()
-        .map(|text| {
-            if engine.reverse_arabic {
-                arabic_decoder::logical_text(text)
-            } else {
-                text.to_owned()
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
+    if engine.reverse_arabic {
+        for piece in &mut pieces {
+            piece.text = arabic_decoder::logical_text(&piece.text);
+        }
+    }
+    let text = lines::join(pieces);
     if text.trim().is_empty() {
         bail!("no readable text found in the selected region")
     }

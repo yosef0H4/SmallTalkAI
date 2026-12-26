@@ -1,17 +1,22 @@
-//! On a computer each dialog is a window of its own: it can be moved, and Settings behind it
-//! still works. On a phone, and in pictures, it is drawn over the page. A list that opens in a
+//! On Windows each dialog is a window of its own: it can be moved, and Settings behind it still
+//! works. Elsewhere, and in pictures, it is drawn over the page: Linux desktops decide the size of
+//! a window themselves, and both KDE and Hyprland cut off the buttons of a dialog. A list that opens in a
 //! dialog is a window too, as it can be longer than the dialog.
-use crate::kit::{direction, set_room, take_popup};
-use crate::platform::phone;
+use crate::kit::{direction, set_narrow, set_room, take_popup};
 use crate::state::{App, Dialog};
 use crate::still::{col, el};
 use rune::{CloseResponse, Cx, El, SharedWindowSpec, Titlebar, Tx, WindowHandle, WindowOptions};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::mem::{discriminant, Discriminant};
 use std::sync::OnceLock;
 
 static MAIN: OnceLock<WindowHandle> = OnceLock::new();
-thread_local! { static LISTING: Cell<bool> = const { Cell::new(false) }; }
+thread_local! {
+    static LISTING: Cell<bool> = const { Cell::new(false) };
+    /// How tall each dialog was, so it opens at that height the next time.
+    static HEIGHTS: RefCell<HashMap<Discriminant<Dialog>, f32>> = RefCell::default();
+}
 
 pub struct List {
     id: String,
@@ -21,15 +26,13 @@ pub struct List {
 pub fn listing() -> bool {
     LISTING.with(Cell::get)
 }
-/// Only here a window can be put at a place on the screen: Wayland does not allow it.
-const LISTS: bool = cfg!(windows);
 
 pub struct Open {
     kind: Discriminant<Dialog>,
     handle: WindowHandle,
 }
 pub fn separate() -> bool {
-    !phone() && !rune::is_headless()
+    cfg!(windows) && !rune::is_headless()
 }
 pub fn set_main(handle: &WindowHandle) {
     let _ = MAIN.set(handle.clone());
@@ -55,16 +58,18 @@ pub fn sync(s: &mut App, tx: &mut Tx) {
         return;
     };
     let width = dialog.width() * s.zoom.get();
+    let height = HEIGHTS.with(|all| all.borrow().get(&kind).copied().unwrap_or(240.0));
     // Two windows cannot have the same key, and the one before may still be closing.
     s.windows += 1;
     let mut spec = SharedWindowSpec::new(
         format!("dialog:{}", s.windows),
         "SmallTalkAI",
-        (width, 240.0),
+        (width, height * s.zoom.get()),
         view,
     );
+    let mut options = WindowOptions::default().resizable(false);
     if let Some(main) = MAIN.get() {
-        spec = spec.options(WindowOptions::default().transient_for(main.clone()));
+        options = options.transient_for(main.clone());
         if let Some(at) = main.placement() {
             let (x, y) = at.logical_position();
             let (w, _) = at.logical_content_size();
@@ -72,8 +77,10 @@ pub fn sync(s: &mut App, tx: &mut Tx) {
         }
     }
     let handle = tx.open_shared_window(
-        spec.titlebar(Titlebar::new(28.0).controls(false).own_frame(true))
-            .fit_content_height()
+        // `fit` gives it the size of the dialog. Rune's own least size is wider than some of them.
+        spec.options(options)
+            .min_size((20.0, 20.0))
+            .titlebar(Titlebar::new(28.0).controls(false).own_frame(true))
             .on_key(crate::on_key)
             .on_focus(|s, focused, _| {
                 if !focused && s.list.is_none() {
@@ -87,8 +94,9 @@ pub fn sync(s: &mut App, tx: &mut Tx) {
             })
             .on_open_failed(|s, _, _| s.dialog = None)
             .on_close_request(|s, tx| {
+                // `sync` closes the window, after giving the keyboard back.
                 s.close_dialog(tx);
-                CloseResponse::Close
+                CloseResponse::Defer
             }),
     );
     s.window = Some(Open { kind, handle });
@@ -138,12 +146,19 @@ fn open_list(s: &mut App, tx: &mut Tx) {
         }
     })
     .on_created(move |window| own(&window, &owner))
+    .on_close_request(|s, _| {
+        s.open = None;
+        CloseResponse::Defer
+    })
     .on_open_failed(|s, _, _| s.open = None);
     let handle = tx.open_shared_window(spec);
     s.list = Some(List { id, handle });
 }
 fn close_list(s: &mut App) {
     if let Some(list) = s.list.take() {
+        if let Some(dialog) = &s.window {
+            hand_back(&list.handle, &dialog.handle);
+        }
         list.handle.close();
         s.list_closed = Some((list.id, std::time::Instant::now()));
     }
@@ -152,7 +167,10 @@ fn list_view(s: &App, cx: &mut Cx<App>) -> El {
     cx.zoom(s.zoom.get());
     let (w, _) = cx.window_size();
     set_room(400.0);
+    set_narrow(false);
     s.popup_width.set(w);
+    #[cfg(all(windows, feature = "look"))]
+    crate::window_check::filled(true, cx.layout_size("popup"));
     LISTING.with(|cell| cell.set(true));
     let dialog = crate::pages::dialog(s);
     LISTING.with(|cell| cell.set(false));
@@ -167,23 +185,49 @@ fn list_view(s: &App, cx: &mut Cx<App>) -> El {
 pub fn close(s: &mut App) {
     close_list(s);
     if let Some(open) = s.window.take() {
+        if let Some(main) = MAIN.get() {
+            hand_back(&open.handle, main);
+        }
         open.handle.close();
     }
 }
 
+/// Makes the window as large as the dialog in it. Rune can fit the height by itself, but gets it
+/// wrong when everything is drawn larger.
+fn fit(s: &App, cx: &mut Cx<App>) {
+    let (Some(dialog), Some([_, height])) = (&s.dialog, cx.layout_size("dialog")) else {
+        return;
+    };
+    HEIGHTS.with(|all| all.borrow_mut().insert(discriminant(dialog), height));
+    let zoom = s.zoom.get();
+    let (w, h) = cx.window_size();
+    let wanted = (dialog.width() * zoom, height * zoom);
+    if (wanted.0 - w * zoom).abs() > 0.9 || (wanted.1 - h * zoom).abs() > 0.9 {
+        s.post.send(move |s, _| {
+            if let Some(open) = &s.window {
+                open.handle.resize_instant(wanted);
+            }
+        });
+    }
+}
 fn view(s: &App, cx: &mut Cx<App>) -> El {
     cx.zoom(s.zoom.get());
     crate::prepare(s, cx);
-    let (w, h) = cx.window_size();
-    set_room(if LISTS { 400.0 } else { h });
+    // Settings behind it may be as narrow as a phone. The dialog has its own width.
+    set_narrow(false);
+    let (w, _) = cx.window_size();
+    set_room(400.0);
+    #[cfg(all(windows, feature = "look"))]
+    {
+        crate::window_check::filled(false, cx.layout_size("dialog"));
+        crate::window_check::begin();
+    }
+    fit(s, cx);
     let Some(dialog) = crate::pages::dialog(s) else {
         return el();
     };
     let list = take_popup();
     let body = col().w(w).dir(direction()).child(dialog);
-    if !LISTS {
-        return body.children(list).instant_changes();
-    }
     if list.is_some() && s.list.is_none() && s.popup_at.get().is_some() {
         s.post.send(open_list);
     }
@@ -201,6 +245,20 @@ fn id(window: &WindowHandle) -> isize {
         })
         .unwrap_or_default()
 }
+/// For `window_check`: the window of the dialog, or of the list in it, and the scale of its screen.
+#[cfg(all(windows, feature = "look"))]
+pub fn measured(s: &App, list: bool) -> Option<(isize, f64)> {
+    let handle = if list {
+        &s.list.as_ref()?.handle
+    } else {
+        &s.window.as_ref()?.handle
+    };
+    Some((id(handle), handle.scale()?))
+}
+#[cfg(all(windows, feature = "look"))]
+pub fn main_id() -> isize {
+    MAIN.get().map_or(0, id)
+}
 #[cfg(windows)]
 fn own(window: &WindowHandle, owner: &WindowHandle) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{SetWindowLongPtrW, GWLP_HWNDPARENT};
@@ -212,6 +270,23 @@ fn own(window: &WindowHandle, owner: &WindowHandle) {
 }
 #[cfg(not(windows))]
 fn own(_: &WindowHandle, _: &WindowHandle) {}
+
+/// Gives the keyboard to `owner` before `window` closes. Windows goes back to the window that was
+/// used just before, and after a list has closed that is one of another app. Someone who is
+/// already in another app stays there.
+#[cfg(windows)]
+fn hand_back(window: &WindowHandle, owner: &WindowHandle) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, SetForegroundWindow};
+    let (window, owner) = (id(window), id(owner));
+    // SAFETY: only asks which window has the keyboard, and passes it on; a window that is gone gives an error.
+    unsafe {
+        if window != 0 && owner != 0 && GetForegroundWindow() as isize == window {
+            SetForegroundWindow(owner as _);
+        }
+    }
+}
+#[cfg(not(windows))]
+fn hand_back(_: &WindowHandle, _: &WindowHandle) {}
 
 /// Where the drawn part of a window starts on the screen. Windows counts an invisible edge too.
 #[cfg(windows)]

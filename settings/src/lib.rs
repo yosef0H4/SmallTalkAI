@@ -1,5 +1,6 @@
 //! The SmallTalkAI Settings window.
 pub mod arrivals;
+pub mod key_icons;
 pub mod kit;
 #[cfg(not(target_os = "android"))]
 mod media;
@@ -10,6 +11,8 @@ mod state;
 pub mod still;
 mod subtitles;
 mod window;
+#[cfg(all(windows, feature = "look"))]
+mod window_check;
 mod words;
 
 use kit::*;
@@ -120,12 +123,13 @@ fn zoom((width, height): (f32, f32)) -> f32 {
 }
 /// Sets the colours, and how wide an open list is.
 fn prepare(s: &App, cx: &mut Cx<App>) {
-    let dark = match s.str("general.ui_theme") {
-        "dark" => true,
-        "light" => false,
-        _ => cx.system_dark(),
-    };
-    set_theme(if dark { DARK } else { LIGHT });
+    set_theme(match s.str("general.ui_theme") {
+        "dark" => DARK,
+        "oled" => OLED,
+        "light" => LIGHT,
+        _ if cx.system_dark() => DARK,
+        _ => LIGHT,
+    });
     if let Some([width, _]) = s.open.as_deref().and_then(|id| cx.layout_size(id)) {
         s.popup_width.set(width);
     }
@@ -409,6 +413,8 @@ fn found(s: &App) -> El {
                 .focus_ring(1.0, -1.0, th.off)
                 .on_press(move |s: &mut App| {
                     s.go(page, Some(tab));
+                    // It may be one of those that are folded away.
+                    s.select("more", "open");
                     if narrow() {
                         s.edit("find").replace_text("");
                     }
@@ -606,6 +612,7 @@ macro_rules! scenes {
         ("page-keys", |s: &mut App| { s.page = 2; s.tabs[2] = 1; s.dialog = Some(Dialog::PageKeys { events: Vec::new() }); }),
         ("combo", |s: &mut App| { s.dialog = None; s.page = 1; s.open = Some("output.delivery_mode".into()); }),
         ("list-top", |s: &mut App| { s.dialog = None; s.page = 3; s.open = Some("subtitles.source".into()); }),
+        ("keyboard-more", |s: &mut App| { s.dialog = None; s.page = 0; s.tabs[0] = 2; s.select("more", "open"); s.select("top-bar", "emoji"); }),
         ("search", |s: &mut App| { s.dialog = None; s.edit("find").replace_text("key"); }),
         ("reset-all", |s: &mut App| { s.dialog = Some(Dialog::Confirm { title: words::t("win.factory_reset"), body: words::t("system.factory_reset_confirm"), yes: words::t("win.factory_reset_yes"), act: Act::FactoryReset }); }),
     ] };

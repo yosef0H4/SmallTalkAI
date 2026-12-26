@@ -7,6 +7,9 @@ use std::process::{Command, Stdio};
 const APP_ID: &str = "io.github.yosef0H4.smalltalkai";
 const DESKTOP_FILE: &str = "io.github.yosef0H4.smalltalkai.desktop";
 
+/// How the command of an entry written here ends.
+const GENERATED: &str = "smalltalkai-readerctl\" read-selection";
+
 pub async fn register() -> Result<()> {
     ensure_host_desktop_entry()?;
     ashpd::register_host_app(APP_ID.parse()?)
@@ -29,19 +32,26 @@ fn ensure_desktop_entry(
 ) -> Result<()> {
     let apps = data_home.join("applications");
     let path = apps.join(DESKTOP_FILE);
-    if path.exists()
-        || system_data_dirs
-            .into_iter()
-            .any(|dir| dir.is_absolute() && dir.join("applications").join(DESKTOP_FILE).is_file())
-    {
+    let installed = system_data_dirs
+        .into_iter()
+        .any(|dir| dir.is_absolute() && dir.join("applications").join(DESKTOP_FILE).is_file());
+    if installed {
+        // One written below, before the package was installed, would hide the packaged one: the
+        // menu would then read the selected text instead of opening the app.
+        if std::fs::read_to_string(&path).is_ok_and(|entry| entry.contains(GENERATED)) {
+            std::fs::remove_file(&path)?;
+        }
+        return Ok(());
+    }
+    if path.exists() {
         return Ok(());
     }
 
     std::fs::create_dir_all(&apps)?;
     let ctl = super::sibling("smalltalkai-readerctl")?;
     let desktop = format!(
-        "[Desktop Entry]\nType=Application\nName=SmallTalkAI\nComment=Local dictation, read aloud, and screen text\nExec=\"{}\" read-selection\nIcon=smalltalkai\nTerminal=false\nCategories=Utility;Accessibility;\n",
-        ctl.display()
+        "[Desktop Entry]\nType=Application\nName=SmallTalkAI\nComment=Local dictation, read aloud, and screen text\nExec=\"{}{GENERATED}\nIcon=smalltalkai\nTerminal=false\nCategories=Utility;Accessibility;\n",
+        ctl.with_file_name("").display()
     );
     std::fs::write(path, desktop)?;
     let _ = Command::new("update-desktop-database")
@@ -71,6 +81,27 @@ mod tests {
         assert_eq!(APP_ID, desktop_id);
         assert!(body.lines().any(|line| line == "Name=SmallTalkAI"));
         assert!(body.lines().any(|line| line == "Icon=smalltalkai"));
+    }
+
+    #[test]
+    fn an_entry_from_a_development_build_makes_way_for_the_package() {
+        let temp = tempfile::tempdir().unwrap();
+        let (data_home, system) = (temp.path().join("local"), temp.path().join("system"));
+        let own = data_home.join("applications").join(DESKTOP_FILE);
+        std::fs::create_dir_all(system.join("applications")).unwrap();
+        ensure_desktop_entry(&data_home, []).unwrap();
+        assert!(std::fs::read_to_string(&own)
+            .unwrap()
+            .contains("/smalltalkai-readerctl\" read-selection\nIcon"));
+
+        std::fs::write(system.join("applications").join(DESKTOP_FILE), "").unwrap();
+        ensure_desktop_entry(&data_home, [system.clone()]).unwrap();
+        assert!(!own.exists());
+
+        // One the user made stays.
+        std::fs::write(&own, "Exec=smalltalkai launch --mine\n").unwrap();
+        ensure_desktop_entry(&data_home, [system]).unwrap();
+        assert!(own.exists());
     }
 
     #[test]

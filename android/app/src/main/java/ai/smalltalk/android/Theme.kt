@@ -9,7 +9,7 @@ import android.graphics.PixelFormat
 import android.graphics.drawable.Drawable
 import android.view.View
 
-/** The colors of the desktop's windows, light and dark. There is one blue, for titles, sliders, voice bars and whatever is selected. */
+/** The colors of the desktop's windows, light, dark and black. There is one blue, for titles, sliders, voice bars and whatever is selected. */
 data class Palette(
     val dark: Boolean, val face: Int, val hi: Int, val lt: Int, val sh: Int, val dk: Int,
     val field: Int, val ink: Int, val off: Int, val blue: Int, val thumb: Int,
@@ -26,6 +26,9 @@ data class Palette(
     /** Headings, and marks that belong to the text. */
     val heading get() = if (dark) thumb else blue
 
+    /** Ctrl, and what it does. */
+    val hint get() = if (dark) 0xFF8FC0F2.toInt() else blue
+
     companion object {
         private fun c(hex: Long) = (0xFF000000 or hex).toInt()
         val light = Palette(false, face = c(0xDAD6D0), hi = c(0xFFFEFA), lt = c(0xE9E6E1), sh = c(0x8E8A8C), dk = c(0x1D1C26),
@@ -35,9 +38,15 @@ data class Palette(
             field = c(0x1F1E2A), ink = c(0xF7F3EA), off = c(0x8E8B9A), blue = c(0x3B7AB8), thumb = c(0xA9C6E6),
             tip = c(0x383746), tipEdge = c(0x6D6B80), redInk = c(0xF0A0A6))
 
+        /** For screens that turn black pixels off. The outer edges are light, or a key would have none below it. */
+        val oled = Palette(true, face = c(0x000000), hi = c(0x5C5A70), lt = c(0x1C1B24), sh = c(0x121118), dk = c(0x34323F),
+            field = c(0x000000), ink = c(0xF7F3EA), off = c(0x8E8B9A), blue = c(0x2F669E), thumb = c(0xA9C6E6),
+            tip = c(0x1C1B24), tipEdge = c(0x5C5A70), redInk = c(0xF0A0A6))
+
         fun of(context: Context, prefs: Prefs): Palette = when (prefs.theme) {
             "light" -> light
             "dark" -> dark
+            "oled" -> oled
             else -> if (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES) dark else light
         }
     }

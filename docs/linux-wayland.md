@@ -9,7 +9,7 @@ AutoHotkey shell with a Rust Linux shell.
 - **Shared shortcut fields remain in JSON.** Settings displays them read-only on Linux;
   the desktop/compositor owns the actual bindings.
 - **Shared Settings UI.** Run `smalltalkai-linux settings`; it launches the same
-  disposable browser editor used on Windows.
+  native Settings window used on Windows.
 - **Same Parakeet backend model.** `smalltalkai-infer` loads the Parakeet C API
   from `parakeet.dll` on Windows or `libparakeet.so` / `parakeet.so` on Linux.
 - **Same RAM-saving design.** Only the disposable inference worker loads the
@@ -23,10 +23,10 @@ AutoHotkey shell with a Rust Linux shell.
   shows the same fallback/restored overlay notices as Windows.
   Linux device labels include the ALSA PCM name so duplicate hardware/plugin
   entries remain distinguishable.
-- **Portal-only input.** The local reader controller owns a reusable XDG
-  RemoteDesktop EIS broker for typing, paste/copy shortcuts and read-along
-  keys/clicks. The OpenWhispr-derived helper retains read-only app/selection
-  observation and portal shortcuts; it cannot inject through XTest or uinput.
+- **One input path, chosen by what the desktop offers.** The local reader
+  controller sends typing, paste/copy shortcuts and read-along keys/clicks. See
+  [Sending text](#sending-text). The OpenWhispr-derived helper retains read-only
+  app/selection observation and portal shortcuts; it never sends input.
 
 ## Installation
 
@@ -46,10 +46,7 @@ Cargo build outputs are for isolated tests only. See the installation guide for
 DNF/Pacman installation; do not launch the desktop app from a build directory.
 
 The optional read-only app/selection helper needs X11, GIO and AT-SPI
-headers. Clipboard transport uses wl-clipboard on Wayland. Automatic input
-requires a RemoteDesktop portal with ConnectToEIS; Unicode typing additionally
-requires the compositor's EIS text capability. If unavailable, choose a paste
-action or Clipboard rather than an alternative input backend.
+headers. Clipboard transport uses wl-clipboard on Wayland.
 
 ## Runtime layout
 
@@ -95,6 +92,21 @@ dialog. Desktop-managed shortcuts open the detected desktop settings instead.
 If no compatible settings application is detected in that mode, the command
 prints the manual commands below.
 
+### Hyprland and Omarchy
+
+Hyprland's portal registers the names of shortcuts but never gives them keys. The
+app binds the keys itself over Hyprland's socket while it runs, and binds them
+again after a configuration reload. Your Hyprland files are not changed. A key
+that is already in use is never taken: Alt, Ctrl or Shift is added to the
+suggested key instead, so Cancel is `Super+Alt+X` on Omarchy.
+
+### When the portal restarts
+
+An update or a crash can restart the desktop portal while the app runs. The app
+notices this and asks for its shortcuts again, so nothing has to be reopened.
+
+### Other desktops
+
 Print the commands:
 
 ```bash
@@ -122,29 +134,55 @@ Stop daemon:      smalltalkai shutdown
 Recommended first shortcut: `Super+Alt+Space` for toggle. Caps Lock and true
 hold-to-record are intentionally not required for the Linux MVP.
 
+## Sending text
+
+The app asks for each way in this order and uses the first one the desktop has.
+It never decides by the name of the distribution.
+
+| Way | Desktops | Permission |
+|---|---|---|
+| RemoteDesktop portal with EIS | KDE Plasma, GNOME | Asked once, then remembered |
+| Wayland virtual keyboard and pointer | Hyprland, Sway and other wlroots-style desktops | None |
+| XTEST | X11 | None |
+| Copy to the clipboard, with a notice | Anything else | None |
+
+The next way is tried only when the desktop does not have the one before. A
+portal permission that was refused stays refused: the app does not go around it.
+
+**Type** sends the characters themselves:
+
+- Through the portal it needs EIS text, which came with libei 1.6. Without it, as
+  on Fedora 44, the text is pasted and the clipboard is put back.
+- The virtual keyboard gets a layout holding the characters of the text, so any
+  language works. Text with emoji is pasted, as Chromium cannot take them as keys.
+
+Typing honors pacing, stops when canceled, and stops when another window comes to
+the front. It does not replay uncertain partial text.
+
+**Pasting** keeps the clipboard: it is put back once the window has read the text.
+On X11 this goes through the X11 clipboard. So does GNOME, which lets only the
+focused window use the Wayland clipboard but keeps both in step. GNOME also does
+not say which app has the focus, so there the app presses Shift+Insert, which
+pastes in terminals and in other windows.
+
 ## Paste behavior
 
 Settings offers actions: Type, Smart Paste, Ctrl+V, Ctrl+Shift+V, Shift+Insert
 and Clipboard. Legacy backend names in JSON are accepted and normalized to
-`auto`; the delivery cycle deduplicates by action. All injected Linux input
-uses the local reader controller's XDG RemoteDesktop EIS broker. Hotkey
-registration, screenshot capture, clipboard transport and read-only selection
-access remain separate operations.
+`auto`; the delivery cycle deduplicates by action. Hotkey registration,
+screenshot capture, clipboard transport and read-only selection access remain
+separate operations.
 
-The compositor grants keyboard control once and may restore it using the
+The compositor grants portal keyboard control once and may restore it using the
 private rotating restore token. Pointer control is requested only for a click
-action. Revoked grants can require consent again. A denied or unsupported
-portal never switches to another injector. Remote HTTP inference endpoints
+action. Revoked grants can require consent again. Remote HTTP inference endpoints
 cannot access the local input broker.
 
-Type sends Unicode through EIS text, honors pacing, stops when canceled and
-checks foreground-window identity on KDE. It does not replay uncertain partial
-text. The compositor's text-input support determines compatibility with each
-application. Page-turn shortcuts use physical key events, with modifiers joined
-by `+`, for example `Ctrl+PageDown`. Portal input always acts on the foreground
-window; read-along waits for its selected window to return instead of changing
-focus. Clicks use compositor logical input regions and fail when coordinates
-cannot be safely mapped.
+Page-turn shortcuts use physical key events, with modifiers joined by `+`, for
+example `Ctrl+PageDown`. Input always acts on the foreground window; read-along
+waits for its selected window to return instead of changing focus. Clicks use
+compositor logical input regions and fail when coordinates cannot be safely
+mapped.
 
 Smart Paste looks up the focused application in **Smart Paste rules**. The
 terminal defaults send Ctrl+Shift+V. Exact app IDs take priority over `*name*`
@@ -154,7 +192,7 @@ the group reset button to restore the defaults. Rules apply only while Smart
 Paste is selected. Type uses the configured typing speed.
 
 With **Keep clipboard clean** enabled, Wayland clipboard transactions save all
-formats in memory, publish dictation privately, and send the selected portal
+formats in memory, publish dictation privately, and send the selected paste
 shortcut. They restore the original formats after a completed text transfer and
 a quiet period; Shift+Insert also preserves PRIMARY. New copies cancel restore.
 Failed backup or unconfirmed transfer keeps the original clipboard and leaves
@@ -170,7 +208,7 @@ Settings, unload the speech model, or close SmallTalkAI. Closing shuts down the
 capture service cleanly, so systemd's `Restart=on-failure` does not reopen it.
 
 With clipboard preservation disabled, publish the text and send the configured
-portal shortcut. A failed shortcut leaves the text available for manual paste.
+paste shortcut. A failed shortcut leaves the text available for manual paste.
 
 For terminals, use:
 

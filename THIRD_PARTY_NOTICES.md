@@ -9,6 +9,10 @@ and eSpeak NG licenses. Windows and Linux packages include the official Parakeet
 Vulkan and Sherpa-ONNX CPU shared-library releases.
 [ONNX Runtime license and third-party notices](https://github.com/microsoft/onnxruntime/tree/v1.31.1)
 
+## Android keyboard
+
+The Android keyboard is built on **[Shebang DevBoard](https://github.com/aquilaelabs/Shebang-DevBoard)** by Stencil923 (aquilaelabs), Copyright (c) 2026 Stencil923, under the MIT license in [`android/keyboard/LICENSE`](android/keyboard/LICENSE). Its word lists and models, and the Arabic and emoji data added to it, have [notices of their own](android/keyboard/THIRD_PARTY_NOTICES.md).
+
 ## Optional packaged runtime components
 
 - AutoHotkey v2 runtime (GPL-2.0), an unmodified separate program that runs the tray and shortcut scripts, when included in a packaged build.
@@ -73,8 +77,6 @@ SOFTWARE.
 # Bundled fonts
 
 JetBrains Mono is used for waveform glyphs; Noto Sans Arabic is used for Arabic UI text. Both are licensed under SIL Open Font License 1.1. The font license texts are in `assets/fonts/LICENSE-JetBrainsMono.txt` and `assets/fonts/LICENSE-NotoSansArabic.txt`, and Windows packages include them in `licenses/`. Noto Sans Arabic's Regular face and browser WOFF2 are derived from the upstream variable face at weight 400.
-
-The English Settings typeface, SmallTalkAI Paper Sans, is a subset of Adobe Source Sans 3. The SIL Open Font License 1.1 and Adobe copyright notice ship with the font in `web/settings/public/settings-sans-license.txt` and in distribution packages.
 
 SmallTalkAI Overlay Icons is a renamed 12-glyph subset of Font Awesome Free Solid 6.7.2 (Copyright 2024 Fonticons, Inc.). The Linux tooltip uses it for the microphone and shortcut symbols. The SIL Open Font License 1.1 and upstream notices ship in `assets/fonts/LICENSE-FontAwesomeFree.txt` and in Linux distribution packages.
 

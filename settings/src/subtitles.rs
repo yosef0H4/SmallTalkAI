@@ -77,7 +77,7 @@ pub fn page(s: &App) -> El {
             )]),
             section(s, "win.subs_lock", "", lock(s)),
             section(s, "win.subs_listen", "speaker", listen(s, &source)),
-            section(s, "win.subs_model", "chip", model(s, &file)),
+            models::link(s, "subs"),
         ],
     )
 }
@@ -156,24 +156,6 @@ fn lock(s: &App) -> Vec<El> {
             move |s, _| s.set("subtitles.locked", json!(!locked)),
         )]),
     ]
-}
-/// Which model writes them. Choosing one is on the Models page, like for everything else.
-fn model(s: &App, file: &str) -> Vec<El> {
-    let (name, place) = models::subtitles_summary(s);
-    let mut parts = vec![
-        note(name),
-        faint(place),
-        bar([button(
-            s,
-            "subs-models",
-            &t("win.subs_choose"),
-            "",
-            true,
-            |s, _| s.go(4, Some(3)),
-        )]),
-    ];
-    parts.extend(models::get_row(s, file));
-    parts
 }
 
 const STYLES: [(&str, &str); 4] = [

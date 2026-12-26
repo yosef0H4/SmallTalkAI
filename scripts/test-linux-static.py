@@ -92,7 +92,7 @@ for path in ['src/bin/smalltalkai_linux.rs', 'reader/crates/smalltalkai-reader/s
             errors.append(f"{path} retains a legacy input executable")
 need("scripts/test-linux-clean-clipboard.py", 'test_retry', 'application/x-smalltalkai-test', 'UTF8_STRING', 'empty retry cancelled work')
 need("src/common/wayland_clipboard.rs", 'x-kde-passwordManagerHint', 'read_finished', 'state.cancelled.contains(&(epoch, true))', 'MAX_TOTAL', 'clipboard changed during backup', 'read_backups', 'BACKUP_LIMIT', 'BACKUP_STALL_LIMIT', 'pending formats:', 'serve_cache_daemon', 'proxy_stdio', 'read_bounded_line', 'SO_PEERCRED', 'cached_offer')
-need("src/bin/smalltalkai_linux.rs", 'preserving_wayland_paste', 'ClipboardTransaction', 'notice.clipboardPreserveUnavailable', 'retry_feedback_does_not_claim_clipboard_fallback_was_pasted', 'wayland_clipboard::BACKUP_LIMIT')
+need("src/bin/smalltalkai_linux.rs", 'preserving_paste', 'ClipboardTransaction', 'notice.clipboardPreserveUnavailable', 'retry_feedback_does_not_claim_clipboard_fallback_was_pasted', 'wayland_clipboard::BACKUP_LIMIT')
 need("src/bin/smalltalkai_linux.rs", "wait_record_release", "record_release_gate", "start_clipboard_notice_observer", "clipboard_buffer_notices", "paste stage=waiting-for-read")
 need("src/common/wayland_clipboard.rs", "CachePhase", "publish_event", "status.events.len() == 32", "next.events = std::mem::take", "instance: std::process::id()")
 need("scripts/test-linux-unicode-input.py", '--virtual', 'DBUS_SESSION_BUS_ADDRESS', 'application/x-smalltalkai-e2e', 'image/png', 'clipboard_cache_regression', '--cache-only', 'ready_latency_limit')
@@ -136,7 +136,7 @@ need("src/config.rs", 'fn home(shared:', '.join("smalltalkai")', 'SMALLTALKAI_HO
 need("packaging/linux/smalltalkai-linux.service", 'ExecStart=/usr/bin/smalltalkai daemon', 'WantedBy=graphical-session.target')
 package_build = need("packaging/linux/container-build.sh", '--locked', 'linux-installation', 'assets/catalog/downloads.json', '-p smalltalkai-reader', 'atspi_', 'g_dbus_', 'XTestFakeKeyEvent', 'scripts/prepare-linux-package-source.py')
 need("packaging/linux/container-build.sh", 'fixtures/parakeet-smoke.wav', 'fixtures/asr/arabic-sa.wav')
-need("scripts/test-full.sh", 'python scripts/test-linux-package-source.py')
+need("scripts/check.py", 'scripts/test-linux-package-source.py')
 if '--bins' in package_build or 'smalltalkai_mock_infer' in package_build:
     errors.append("Linux packages must explicitly select production binaries")
 need("scripts/test-linux-package.py", 'bundled-runtimes', 'smalltalkai/config.json', 'data/smalltalkai/models', 'Settings(env')
@@ -156,6 +156,13 @@ need("scripts/test-inference-end-context.py", 'expected_last_word', 'struct.pack
 
 need("src/assets.rs", "Sha256", "Unsafe archive path", "Download cancelled", "Activating verified asset")
 need("src/reader.rs", "SMALLTALKAI_EMBEDDED_READER", "SMALLTALKAI_READER_DATA")
+
+# rpmbuild stops at a listed file that nothing installs, after an hour of building.
+spec = need("packaging/linux/fedora/smalltalkai.spec", "%files")
+staging = need("packaging/linux/container-build.sh", "install ")
+for path in re.findall(r"^%license (\S+)$", spec, re.MULTILINE):
+    if path.rsplit("/", 1)[1] not in staging:
+        errors.append(f"the Fedora package lists {path}, but the build never installs it")
 
 if errors:
     for error in errors:

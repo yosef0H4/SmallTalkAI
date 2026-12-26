@@ -1179,31 +1179,36 @@ mod delivery_tests {
         asset.id = "stalled".into();
         asset.url = format!("http://{}/stalled", listener.local_addr().unwrap());
         let (release, wait) = std::sync::mpsc::channel();
+        let (stalled, reached) = std::sync::mpsc::channel();
         let server = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
             let mut request = [0; 4096];
             let _ = stream.read(&mut request);
             let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1000000\r\n\r\n");
+            let _ = stalled.send(());
             let _ = wait.recv_timeout(Duration::from_secs(3));
         });
         let manager = Arc::new(Job::default());
         let cancellation = manager.clone();
         let cancel = std::thread::spawn(move || {
+            // Cancelled any sooner, the download may never reach the server.
+            reached.recv().unwrap();
             std::thread::sleep(Duration::from_millis(100));
             cancellation.cancelled.store(true, Ordering::Release);
+            std::time::Instant::now()
         });
         let root = tempfile::tempdir().unwrap();
-        let start = std::time::Instant::now();
         assert!(manager
             .install_one_at(&asset, root.path())
             .unwrap_err()
             .to_string()
             .contains("cancelled"));
-        assert!(start.elapsed() < Duration::from_secs(1));
+        let stopped = std::time::Instant::now();
         assert_eq!(fs::read_dir(root.path()).unwrap().count(), 0);
         let _ = release.send(());
         server.join().unwrap();
-        cancel.join().unwrap();
+        let cancelled = cancel.join().unwrap();
+        assert!(stopped.duration_since(cancelled) < Duration::from_secs(1));
     }
     #[test]
     fn cancelled_extraction_does_not_publish_content() {

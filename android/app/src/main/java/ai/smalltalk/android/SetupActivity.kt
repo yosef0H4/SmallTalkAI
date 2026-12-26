@@ -27,8 +27,8 @@ class SetupActivity : RuneActivity() {
         tidy()
     }
 
-    /** The window's own grey until Rust has drawn it, instead of black. */
-    override fun createSplashView() = View(this).apply { setBackgroundColor(getColor(R.color.face)) }
+    /** The window's own colour until Rust has drawn it. */
+    override fun createSplashView() = View(this).apply { setBackgroundColor(Palette.of(this@SetupActivity, Prefs(this@SetupActivity)).face) }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
@@ -102,6 +102,7 @@ class SetupActivity : RuneActivity() {
     }
 
     private fun receive(intent: Intent) {
+        if (intent.action == KEYBOARD) Native.bring("keyboard", "", "", 2)
         if (intent.action == READER) Native.bring("show", "", "", 2)
         if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
         val streams = when (intent.action) {
@@ -188,6 +189,8 @@ class SetupActivity : RuneActivity() {
         /** Whether the window is on screen, so finished work shows there instead of in a notification. */
         var visible = false
             private set
+        /** Opens the keyboard's page. */
+        const val KEYBOARD = "ai.smalltalk.android.KEYBOARD"
         const val READER = "ai.smalltalk.android.READER"
         private const val LARGEST = 1 shl 20
         // Rune keeps the numbers from 1000 up for itself.

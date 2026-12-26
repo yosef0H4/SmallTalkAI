@@ -40,3 +40,6 @@ android {
     }
 }
 
+dependencies {
+    implementation(project(":keyboard"))
+}

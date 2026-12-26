@@ -60,7 +60,9 @@ class SlideText(val text: String, val base: Int, val start: Int, letters: Boolea
 
     private val stops: IntArray = sortedSetOf(0, start, text.length).apply {
         if (letters) {
-            val each = BreakIterator.getCharacterInstance().apply { setText(text) }
+            val each = BreakIterator.getCharacterInstance()
+            // Not in an apply block, where "text" would be the iterator's own.
+            each.setText(text)
             var at = each.first()
             while (at != BreakIterator.DONE) { add(at); at = each.next() }
         } else for (i in 1 until text.length) {

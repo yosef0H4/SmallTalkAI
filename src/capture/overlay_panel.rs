@@ -5,7 +5,7 @@
 //! Everything here works on plain numbers and pixel slices, so it runs in tests
 //! without a window.
 
-use super::overlay_model::{is_shortcut_row, NoticeLevel, OverlayView, BAR_COUNT};
+use super::overlay_model::{is_shortcut_row, Look, NoticeLevel, OverlayView, BAR_COUNT};
 use crate::localization::Locale;
 
 pub struct Palette {
@@ -32,11 +32,19 @@ const DARK: Palette = Palette {
     error: 0xc9545c,
 };
 
-pub fn palette(dark: bool) -> &'static Palette {
-    if dark {
-        &DARK
-    } else {
-        &LIGHT
+const OLED: Palette = Palette {
+    background: 0x000000,
+    ink: 0xf7f3ea,
+    outline: 0x4a4858,
+    bars: 0xa9c6e6,
+    error: 0xc9545c,
+};
+
+pub fn palette(look: Look) -> &'static Palette {
+    match look {
+        Look::Light => &LIGHT,
+        Look::Dark => &DARK,
+        Look::Oled => &OLED,
     }
 }
 
@@ -114,7 +122,7 @@ pub struct Panel {
     pub width: i32,
     pub height: i32,
     pub dpi: u32,
-    pub dark: bool,
+    pub look: Look,
     pub right_to_left: bool,
     pub bars: Option<Rect>,
     pub icons: Vec<(Icon, Rect)>,
@@ -140,7 +148,7 @@ pub fn layout(
         width: 0,
         panel: Panel {
             dpi,
-            dark: view.dark,
+            look: view.look,
             right_to_left: view.locale == Locale::Ar,
             ..Default::default()
         },
@@ -381,7 +389,7 @@ impl Canvas<'_> {
 
     /// Background, outline and icons. Text and bars go on top.
     pub fn paint_frame(&mut self, panel: &Panel) {
-        let palette = palette(panel.dark);
+        let palette = palette(panel.look);
         let line = hairline(panel.dpi);
         let (width, height) = (panel.width, panel.height);
         self.fill(
@@ -412,7 +420,7 @@ impl Canvas<'_> {
     /// Redraws only the bars' own rectangle.
     pub fn paint_bars(&mut self, panel: &Panel, waveform: u32) {
         let Some(area) = panel.bars else { return };
-        let palette = palette(panel.dark);
+        let palette = palette(panel.look);
         self.fill(area, palette.background);
         let width = px(BAR_WIDTH, panel.dpi);
         for index in 0..BAR_COUNT {
@@ -643,9 +651,9 @@ mod tests {
         for dpi in [96, 120, 144, 192, 288] {
             for locale in [Locale::En, Locale::Ar] {
                 for level in [NoticeLevel::Info, NoticeLevel::Warning, NoticeLevel::Error] {
-                    for dark in [false, true] {
+                    for look in Look::ALL {
                         let mut view = recording(Some((level, "Microphone changed")), locale);
-                        view.dark = dark;
+                        view.look = look;
                         view.indicators = " AI Screen".into();
                         view.transcript = "Chunk 1 · words ".repeat(12);
                         view.add_shortcuts("🔴 \u{2066}[F9]\u{2069}\t❌ \u{2066}[F10]\u{2069}");
@@ -668,7 +676,7 @@ mod tests {
                             assert!(rect.x > 0 && rect.right() < panel.width);
                             assert!(rect.y > 0 && rect.bottom() < panel.height);
                         }
-                        let blue = palette(dark).bars;
+                        let blue = palette(look).bars;
                         assert!(count(&panel, 0, blue) > 0, "silence keeps low bars");
                         assert!(
                             count(&panel, pack_waveform(1.0), blue) > count(&panel, 0, blue) * 4

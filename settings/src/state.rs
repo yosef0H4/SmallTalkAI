@@ -326,6 +326,10 @@ impl App {
         if rune::is_headless() {
             return;
         }
+        #[cfg(all(windows, feature = "look"))]
+        if let Ok(what) = std::env::var("SMALLTALKAI_CHECK_WINDOWS") {
+            crate::window_check::start(self.post.clone(), &what);
+        }
         crate::arrivals::open(self.post.clone());
         let post = self.post.clone();
         smalltalkai::common::settings_watch::spawn(AppConfig::config_path(), move || {

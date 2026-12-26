@@ -1,0 +1,70 @@
+{
+  "name": "text_arabic",
+  "mode": "text",
+  "widthUnits": 11,
+  "composing": true,
+  "numberRow": { "keys": [
+    {"text": "1", "alternates": ["¹", "½", "⅓", "¼"], "width": 1.1},
+    {"text": "2", "alternates": ["²", "⅔"], "width": 1.1},
+    {"text": "3", "alternates": ["³", "¾"], "width": 1.1},
+    {"text": "4", "alternates": ["⁴"], "width": 1.1},
+    {"text": "5", "alternates": ["⁵"], "width": 1.1},
+    {"text": "6", "alternates": ["⁶"], "width": 1.1},
+    {"text": "7", "alternates": ["⁷"], "width": 1.1},
+    {"text": "8", "alternates": ["⁸"], "width": 1.1},
+    {"text": "9", "alternates": ["⁹"], "width": 1.1},
+    {"text": "0", "alternates": ["⁰", "ⁿ", "∅"], "width": 1.1}
+  ] },
+  "rows": [
+  { "keys": [
+    {"text": "ض", "alternates": ["1", "%"]},
+    {"text": "ص", "alternates": ["2", "\\"]},
+    {"text": "ث", "alternates": ["3", "|"]},
+    {"text": "ق", "alternates": ["4", "=", "ڨ"]},
+    {"text": "ف", "alternates": ["5", "[", "ڤ"]},
+    {"text": "غ", "alternates": ["6", "]"]},
+    {"text": "ع", "alternates": ["7", "<"]},
+    {"text": "ه", "alternates": ["8", ">", "ة"]},
+    {"text": "خ", "alternates": ["9", "{"]},
+    {"text": "ح", "alternates": ["0", "}"]},
+    {"text": "ج", "alternates": ["~", "چ"]}
+  ] },
+  { "keys": [
+    {"text": "ش", "alternates": ["@"]},
+    {"text": "س", "alternates": ["#"]},
+    {"text": "ي", "alternates": ["ئ", "ى", "&"]},
+    {"text": "ب", "alternates": ["_", "پ"]},
+    {"text": "ل", "alternates": ["لا", "لأ", "لإ", "لآ"]},
+    {"text": "ا", "alternates": ["أ", "إ", "آ", "ٱ"]},
+    {"text": "ت", "alternates": ["-", "–", "—"]},
+    {"text": "ن", "alternates": ["+"]},
+    {"text": "م", "alternates": ["("]},
+    {"text": "ك", "alternates": [")", "گ"]},
+    {"text": "ط", "alternates": ["^"]}
+  ] },
+  { "keys": [
+    {"text": "ذ", "alternates": ["*"]},
+    {"text": "ء", "alternates": ["ئ", "ؤ"]},
+    {"text": "ؤ"},
+    {"text": "ر", "alternates": ["\""]},
+    {"text": "ى", "alternates": ["ئ"]},
+    {"text": "ة"},
+    {"text": "و", "alternates": ["ؤ"]},
+    {"text": "ز", "alternates": ["'", "ژ"]},
+    {"text": "ظ", "alternates": [":"]},
+    {"text": "د", "alternates": ["!"]},
+    {"action": "backspace", "label": "", "width": 1, "repeat": true, "functional": true}
+  ] },
+  { "keys": [
+    {"action": "mode_code", "label": "?123", "width": 1.375, "functional": true},
+    {"action": "emoji", "label": "", "hide": ["email", "url"], "functional": true, "width": 1.1},
+    {"action": "language", "label": "", "functional": true, "width": 1.1},
+    {"text": "،", "hide": ["email", "url"], "alternates": ["؟", "!", "؛", ":", "-", ",", "\""], "width": 1.1},
+    {"text": "/", "only": ["url"], "alternates": ["-", "_", "~", ":"], "width": 1.1},
+    {"text": "@", "only": ["email", "url"], "alternates": ["_", "-", "+", ",", "&", "#", "%"], "width": 1.1},
+    {"action": "space", "label": "", "flex": true, "width": 1.1},
+    {"text": ".", "alternates": ["ً", "َ", "ُ", "ِ", "ّ", "ْ", "ٌ", "ٍ", "ـ", "؟", "!", "؛", ":", "…", "(", ")", "\""], "width": 1.1},
+    {"action": "enter", "label": "", "width": 1.375}
+  ] }
+  ]
+}

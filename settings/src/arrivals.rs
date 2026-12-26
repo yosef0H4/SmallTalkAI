@@ -7,6 +7,8 @@ use std::sync::{Mutex, PoisonError};
 pub enum Arrival {
     /// The first page, for somebody who wants to see the text.
     Show,
+    /// The keyboard's page, from its settings key.
+    Keyboard,
     Opening,
     /// `aloud` is `None` when the setting for opened files decides.
     Text {
@@ -46,6 +48,7 @@ fn receive(s: &mut App) {
     for arrival in waiting {
         match arrival {
             Arrival::Show => s.go(0, Some(0)),
+            Arrival::Keyboard => s.go(0, Some(2)),
             Arrival::Opening => {
                 s.go(0, Some(0));
                 s.busy.insert("open");

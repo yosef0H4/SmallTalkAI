@@ -1,6 +1,6 @@
 //! The Models page: which model each feature uses, and the list of models to choose from.
 use crate::kit::*;
-use crate::pages::{area_box, fill, named, options, rule};
+use crate::pages::{area_box, fill, named, options, rule, section};
 use crate::platform::{phone, shown};
 use crate::state::{at, App, Dialog};
 use crate::still::{col, row};
@@ -510,12 +510,7 @@ fn chosen(s: &App, feature: &'static str) -> El {
         ways.push(("auto_detect", "win.by_text"));
     }
     ways.push(("follow_keyboard", "win.by_keyboard"));
-    let title = t(match feature {
-        "stt" => "win.dictation_model",
-        "tts" => "win.voices",
-        "subs" => "win.subs_model",
-        _ => "win.image_model",
-    });
+    let title = t(title(feature));
     let path = if feature == "stt" {
         "speech.selection_mode".to_owned()
     } else {
@@ -1050,9 +1045,55 @@ fn choose(s: &mut App, feature: &'static str, model: &Value) {
 pub fn is_installed(s: &App, file: &str) -> bool {
     model(s, file).is_some_and(|model| model["installed"] == true)
 }
-/// The subtitles model by name, and where it runs.
-pub fn subtitles_summary(s: &App) -> (String, String) {
-    summary(s, "subs", None)
+/// The box other pages have for a model they use: its name, where it runs, and the way to the
+/// Models page, which is the only place to choose one.
+pub fn link(s: &App, feature: &'static str) -> El {
+    let (art, tab) = match feature {
+        "stt" => ("chip", 0),
+        "tts" => ("speaker", 1),
+        "ocr" => ("screen", 2),
+        _ => ("chip", 3),
+    };
+    let rows = rows(s, feature);
+    let mut parts = Vec::new();
+    for one in &rows {
+        let (name, place) = summary(s, feature, one.as_deref());
+        parts.push(note(match one {
+            Some(code) => format!("{}: {name}", language(code)),
+            None => name,
+        }));
+        // With a model for each language, the names are enough here.
+        if one.is_none() && !place.is_empty() {
+            parts.push(faint(place));
+        }
+    }
+    if rows.is_empty() {
+        parts.push(note(t("win.not_chosen")));
+    }
+    parts.push(bar([button(
+        s,
+        &format!("models:{feature}"),
+        &t("win.to_models"),
+        "",
+        true,
+        move |s, _| s.go(4, Some(tab)),
+    )]));
+    if let [None] = rows[..] {
+        let one = binding(s, feature, None);
+        let online = one["remote"]["enabled"] == true || (feature == "ocr" && online_images(s));
+        if let (false, Some(id)) = (online, one["model"].as_str()) {
+            parts.extend(get_row(s, feature, id));
+        }
+    }
+    section(s, title(feature), art, parts)
+}
+fn title(feature: &str) -> &'static str {
+    match feature {
+        "stt" => "win.dictation_model",
+        "tts" => "win.voices",
+        "subs" => "win.subs_model",
+        _ => "win.image_model",
+    }
 }
 /// Which of the places it can run at the subtitles model uses.
 fn subtitles_place(s: &App, file: &str) -> String {
@@ -1071,7 +1112,7 @@ fn subtitles_place(s: &App, file: &str) -> String {
         .unwrap_or_default()
 }
 /// Download, or how far it is. Nothing once the model is here.
-pub fn get_row(s: &App, file: &str) -> Option<El> {
+fn get_row(s: &App, feature: &'static str, file: &str) -> Option<El> {
     let model = model(s, file)?.clone();
     if let Some((share, phase)) = downloading(s, &model) {
         let id = file.to_owned();
@@ -1084,7 +1125,7 @@ pub fn get_row(s: &App, file: &str) -> Option<El> {
                 &t("win.cancel"),
                 "",
                 true,
-                move |s, _| cancel(s, "stt", &id),
+                move |s, _| cancel(s, feature, &id),
             ),
         ]));
     }
@@ -1099,11 +1140,11 @@ pub fn get_row(s: &App, file: &str) -> Option<El> {
     Some(bar([
         button(
             s,
-            "model-get",
+            &format!("model-get:{feature}"),
             &t("win.download"),
             "down16",
             true,
-            move |s, _| download(s, "stt", &model),
+            move |s, _| download(s, feature, &model),
         ),
         faint(words),
     ]))
@@ -2242,6 +2283,7 @@ pub fn welcome(s: &App) -> El {
         ("auto", "win.same_as_system"),
         ("light", "win.light"),
         ("dark", "win.dark"),
+        ("oled", "win.oled"),
     ]);
     let languages = vec![
         choice("auto", t("win.same_as_system")),

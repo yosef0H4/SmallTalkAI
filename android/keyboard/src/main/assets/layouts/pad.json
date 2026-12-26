@@ -1,0 +1,35 @@
+{
+  "name": "pad",
+  "mode": "code",
+  "widthUnits": 10,
+  "rows": [
+  { "keys": [
+    {"text": "+", "alternates": ["±"], "width": 1.55, "functional": true},
+    {"text": "1", "alternates": ["¹", "½", "¼"], "width": 2.3},
+    {"text": "2", "alternates": ["²"], "width": 2.3},
+    {"text": "3", "alternates": ["³", "¾"], "width": 2.3},
+    {"action": "backspace", "label": "", "width": 1.55, "repeat": true, "functional": true}
+  ] },
+  { "keys": [
+    {"text": "-", "alternates": ["–", "—", "·"], "width": 1.55, "functional": true},
+    {"text": "4", "width": 2.3},
+    {"text": "5", "width": 2.3},
+    {"text": "6", "width": 2.3},
+    {"action": "space", "label": "", "width": 1.55, "functional": true}
+  ] },
+  { "keys": [
+    {"text": "*", "alternates": ["×", "•", "★"], "width": 1.55, "functional": true},
+    {"text": "7", "width": 2.3},
+    {"text": "8", "width": 2.3},
+    {"text": "9", "width": 2.3},
+    {"text": "/", "alternates": ["÷"], "width": 1.55, "functional": true}
+  ] },
+  { "keys": [
+    {"action": "mode_text", "label": "ABC", "width": 1.55, "functional": true},
+    {"text": ",", "alternates": ["…", "·"], "width": 2.3},
+    {"text": "0", "alternates": ["°", "∅"], "width": 2.3},
+    {"text": ".", "alternates": ["…"], "width": 2.3},
+    {"action": "enter", "label": "", "width": 1.55}
+  ] }
+  ]
+}

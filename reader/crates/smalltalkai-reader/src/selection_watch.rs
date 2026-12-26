@@ -28,7 +28,7 @@ pub enum SelectionWatch {
 
 impl SelectionWatch {
     pub fn start() -> Result<Self> {
-        if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        if !reader_core::clipboard_route::through_x11() {
             let connection = Connection::connect_to_env()?;
             let (globals, mut queue) = registry_queue_init::<State>(&connection)?;
             let handle = queue.handle();

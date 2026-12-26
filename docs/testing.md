@@ -219,6 +219,12 @@ smalltalkai-settings --snap out.png --scene SCENE --size 900x640 --scale 1
 `SMALLTALKAI_LOOK_AS=android` or `linux` shows it as it looks there. Check light and
 dark, English and Arabic, and the phone size 412x860.
 
+On Windows, `python scripts/test-settings-windows.py` opens every dialog and every list in one as
+real windows, on a desktop nobody sees, in English, in Arabic and enlarged. It finds empty strips,
+contents that are cut off and windows outside the screen. `--focus` checks that closing them goes
+back to Settings; it uses the screen for some seconds, so `check.py` leaves it out. Add a new
+dialog to `dialogs()` in `settings/src/window_check.rs`.
+
 Provider tests use a local server and must never use a saved API key. For an opt-in
 check against the provider in the ignored local `.env`, run
 `python scripts/test-cleanup-live.py`. It prints each answer for review, and is not part of
@@ -362,7 +368,7 @@ The Linux language regression also checks silent skipped starts, real shell togg
 
 ### Retry and clean clipboard delivery
 
-Historical X11 direct-insertion coverage (retired with portal-only injection): `scripts/test-linux-paste.py`. Use `test-portal-input-e2e.py` for current input. The original suite ran after building `smalltalkai-linux` and running `python scripts/build-smalltalkai-paste.py`. The wrapper invokes `test-linux-clean-clipboard.py` under an isolated X server and accessibility bus, never the user's desktop; the helper must not be run standalone. In addition to delayed paste consumption, these check real Unicode direct insertion while preserving a custom binary clipboard format; large X11 INCR transfers and history-exclusion hints; yielding to user copies; and the real retry CLI against an authenticated capture fixture. Retry must use exact cached final text in the current editor, never retransform it, never start recording/inference, never persist the cache, and leave ongoing work alone when no cache exists. Option-off must leave an ordinary copy with no exclusion hint.
+Historical X11 direct-insertion coverage (retired when input moved to the reader controller): `scripts/test-linux-paste.py`. Use `test-portal-input-e2e.py` for current input. The original suite ran after building `smalltalkai-linux` and running `python scripts/build-smalltalkai-paste.py`. The wrapper invokes `test-linux-clean-clipboard.py` under an isolated X server and accessibility bus, never the user's desktop; the helper must not be run standalone. In addition to delayed paste consumption, these check real Unicode direct insertion while preserving a custom binary clipboard format; large X11 INCR transfers and history-exclusion hints; yielding to user copies; and the real retry CLI against an authenticated capture fixture. Retry must use exact cached final text in the current editor, never retransform it, never start recording/inference, never persist the cache, and leave ongoing work alone when no cache exists. Option-off must leave an ordinary copy with no exclusion hint.
 
 The retry fixture holds Meta/Ctrl on that private display and requires the CLI to wait, then insert exactly once after release. It asserts progress, submission, empty-cache and failure notices. Rust tests also cover arming on press, quick release, duplicate press/release events, and accepting the next deliberate retry. The wrapper removes inherited Wayland/accessibility connections and uses a private runtime directory and D-Bus session. Render the English/Arabic retry notices with `overlay-e2e --offscreen`; live KDE portal timing still requires a user desktop pass.
 
@@ -474,7 +480,7 @@ For a rendered dialogue box, run the desktop harness with `--game-dialogue --ful
 
 For actual OpenAI interoperability, run `python scripts/test-openai-server-e2e.py` in an environment with the official `openai` SDK and Cairo. It uses installed local model assets with private headless host/client profiles, never OpenAI cloud. It checks SDK authentication/discovery, real WAV TTS, image OCR through chat completions and Responses, multipart STT, warm reuse, app-client TTS/OCR/STT with local fallback disabled, disconnected STT fallback, idle process exit and reload. Server/client logs stay in its printed private temporary directory.
 
-### Portal-only Linux input and privacy regression
+### Portal input and privacy regression on Linux
 
 ```sh
 python scripts/test-portal-input-e2e.py

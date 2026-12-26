@@ -49,6 +49,9 @@ Every parseable file is normalized immediately: exact current fields with valid 
 standalone pronoun “I” (also “I’m”, “I’ll”) stays capitalized. Settings shows it under
 Lowercase and disables it while Lowercase is off.
 
+`output.trailing_space` is on by default on a computer and off on Android, whose keyboards already
+put a space where the text needs one.
+
 `speech.selection_mode` is `single_model` (Use one model) or `follow_keyboard`.
 Fresh installations follow the keyboard, with no assigned models.
 Follow keyboard uses `language_models`, mapping language IDs such as `en`, `ar`,

@@ -13,4 +13,4 @@ dependencyResolutionManagement {
     }
 }
 rootProject.name = "SmallTalkAI"
-include(":app")
+include(":app", ":keyboard")

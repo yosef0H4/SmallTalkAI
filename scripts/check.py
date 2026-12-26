@@ -21,10 +21,10 @@ QUICK = [["cargo", "fmt", "--all", "--check"], [*PY, "scripts/verify-static.py"]
 TESTS = ["cargo", "test", "--workspace", "--all-targets", "--no-fail-fast"]
 CLIPPY = ["cargo", "clippy", "--workspace", "--all-targets", "--all-features", "--", "-D", "warnings"]
 PROGRAMS = ["cargo", "build", "-p", "smalltalkai", "-p", "smalltalkai-settings", "--bin", "smalltalkai-settings",
-            "--bin", "smalltalkai-capture", "--bin", "smalltalkai-ctl"]
+            "--bin", "smalltalkai-capture", "--bin", "smalltalkai-ctl", "--features", "smalltalkai-settings/look"]
 # Each has its own profile folder and port, so they can run together.
 REAL = [[*PY, "scripts/test-settings-selection-api.py"], [*PY, "scripts/test-cleanup-settings-e2e.py"], [*PY, "tools/ipc-poc/test_poc.py"]]
-REAL += [[*PY, "scripts/test-windows-package-source.py"]] if sys.platform == "win32" else [
+REAL += [[*PY, "scripts/test-windows-package-source.py"], [*PY, "scripts/test-settings-windows.py"]] if sys.platform == "win32" else [
     [*PY, "scripts/test-linux-static.py"], [*PY, "scripts/test-linux-package-source.py"]]
 
 

@@ -2,8 +2,8 @@
 
 The Linux release builds produce two x86_64 packages:
 
-- Fedora 44: `smalltalkai-0.3.1-48.fc44.x86_64.rpm`
-- Arch Linux / Omarchy: `smalltalkai-0.3.1-39-x86_64.pkg.tar.zst`
+- Fedora 44: `smalltalkai-0.3.1-75.fc44.x86_64.rpm`
+- Arch Linux / Omarchy: `smalltalkai-0.3.1-41-x86_64.pkg.tar.zst`
 
 These packages include the app, Settings, reading/OCR workers, paste helper and Arabic fonts.
 Native runtimes and models are optional downloads in Settings → Models.
@@ -21,11 +21,11 @@ From the directory containing your downloaded package:
 
 ```sh
 # Fedora 44
-sudo dnf install ./smalltalkai-0.3.1-48.fc44.x86_64.rpm
+sudo dnf install ./smalltalkai-0.3.1-75.fc44.x86_64.rpm
 
 # Arch / Omarchy (update the system first, as usual for Arch packages)
 sudo pacman -Syu
-sudo pacman -U ./smalltalkai-0.3.1-39-x86_64.pkg.tar.zst
+sudo pacman -U ./smalltalkai-0.3.1-41-x86_64.pkg.tar.zst
 ```
 
 After installing or upgrading, reload the user service definitions from your
@@ -44,8 +44,13 @@ Previously approved shortcuts may be restored without another permission dialog.
 Typing, paste/copy shortcuts and read-along advancement separately use the XDG
 RemoteDesktop portal. Its private restore tokens remember approved sessions
 until revoked by the compositor. The Dictation page selects actions, not injection
-tools. Type needs EIS text support; portal paste remains an option on desktops
-without that capability.
+tools. Where the desktop cannot type text for an app, as on Fedora 44, Type pastes
+instead and puts your clipboard back.
+
+Hyprland, which Omarchy uses, has no RemoteDesktop portal. There the app uses the
+desktop's virtual keyboard, and no permission is asked. It also binds its own
+shortcuts while it runs, without changing your Hyprland files.
+See [Linux and Wayland](linux-wayland.md#sending-text).
 
 New installations start without a selected model or downloaded runtime. Open
 Settings → Models to install the required runtime and model, then select
@@ -54,8 +59,9 @@ them in Settings → Models. Then try a short recording in an ordinary text edit
 ## Start at login and quit for the current session
 
 The package leaves automatic startup off until you enable it for your account.
-Run this once as your regular user to start SmallTalkAI in the tray at each
-graphical login:
+Turn on **Start with my computer** in Settings while SmallTalkAI is running to
+start it in the tray at each graphical login. The same from a terminal, as your
+regular user:
 
 ```sh
 systemctl --user enable smalltalkai-linux.service

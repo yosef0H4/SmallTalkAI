@@ -3,7 +3,7 @@
 Usage: python android/tools/icons.py
 
 Each icon is a few lines on a 24 by 24 grid, in one colour. They become vector drawables, so they
-are smooth at every size and Android can tint them.
+are smooth at every size and Android can tint them. Settings gets those of the top row, to show it as it is.
 """
 from pathlib import Path
 
@@ -42,11 +42,37 @@ GLYPHS = {
     "pause": ["fill:M6 4h4v16H6zM14 4h4v16h-4z"],
     "previous": ["fill:M20 4v16L8 12z", "M5 4v16"],
     "share": ["M8 9H5v12h14V9h-3", "M12 15V3", "M8 6.5L12 2.8l4 3.7"],
+    "emoji": ["M12 3a9 9 0 1 0 0.01 0z", "M8 14.5c2 2.7 6 2.7 8 0", "fill:M8 8.5h2v2.5H8zM14 8.5h2v2.5h-2z"],
+    "clipboard": ["M8 5H4v16h7M16 5h4v5", "M8 3h8v4H8z", "M17 12a4.5 4.5 0 1 0 0.01 0z", "M17 14.2v2.5h2"],
+    "key": ["M7.5 8a4 4 0 1 0 0.01 0z", "M11.5 12H21v4M17 12v3"],
+    "pin": ["M8 3h8M9.5 3v7L6 14h12l-3.5-4V3", "M12 14v7"],
+    "menu": ["fill:M4 10.5h3v3H4zM10.5 10.5h3v3h-3zM17 10.5h3v3h-3z"],
+    "size": ["M4 10V4h6M4 4l7 7", "M20 14v6h-6M20 20l-7-7"],
+    "recent": ["M12 3.5a8.5 8.5 0 1 0 0.01 0z", "M12 7.5V12l3.5 2"],
+    "people": ["M8 12V6.5a1.3 1.3 0 0 1 2.6 0V11V4.8a1.3 1.3 0 0 1 2.6 0V11V6a1.3 1.3 0 0 1 2.6 0v6V8.8a1.3 1.3 0 0 1 2.6 0V15a6 6 0 0 1-6 6c-3 0-4.5-1.5-6-4l-2.3-4a1.3 1.3 0 0 1 2.2-1.4z"],
+    "animals": ["M12 12c-2.5 0-5 3-5 5.2c0 3 3 2 5 2s5 1 5-2c0-2.2-2.5-5.2-5-5.2z", "M5.5 9.5v2M9.5 5.5v2.5M14.5 5.5v2.5M18.5 9.5v2"],
+    "food": ["M4 10a8 5.5 0 0 1 16 0z", "M3.5 13.5h17", "M4.5 17h15v1a2 2 0 0 1-2 2h-11a2 2 0 0 1-2-2z"],
+    "travel": ["M4 17v-5l2-5.5h12l2 5.5v5z", "M4 12h16", "M6 17v2.5M18 17v2.5M7.5 14.5h1M15.5 14.5h1"],
+    "activities": ["M12 3.5a8.5 8.5 0 1 0 0.01 0z", "M12 8.5l3.5 2.5l-1.3 4h-4.4l-1.3-4z", "M12 3.5v5M4 10l4.5 1M20 10l-4.5 1M7 19l2.8-4M17 19l-2.8-4"],
+    "objects": ["M9 17c0-2.5-3-3.5-3-7.5a6 6 0 0 1 12 0c0 4-3 5-3 7.5z", "M9.5 20.5h5"],
+    "symbols": ["M12 20C5 15 3.5 12 3.5 8.8a4.3 4.3 0 0 1 8.5-1.3a4.3 4.3 0 0 1 8.5 1.3C20.5 12 19 15 12 20z"],
+    "flags": ["M5 21V4h13l-2.5 4.5L18 13H5"],
+    "go_back": ["M20 12H5", "M11 6l-6 6l6 6"],
+    "shift_on": ["fill:M12 3.5L3 12.5H8V17h8v-4.5h5z"],
+    "shift_lock": ["fill:M12 2.5L3 11.5H8V16h8v-4.5h5zM8 18.5h8v2.5H8z"],
     "download": ["M12 3v12", "M7 10.5l5 5l5-5", "M4 20h16"],
 }
 
 # These are other icons turned around.
 MIRRORED = {"redo": "undo", "hand_right": "hand_left", "skip": "previous"}
+
+# The buttons of the top row that are pictures (`android.top_bar`), and their icons.
+BUTTONS = {
+    "talk": "record", "repeat": "repeat", "emoji": "emoji", "clipboard": "clipboard", "hand_left": "hand_left",
+    "hand_right": "hand_right", "settings": "settings", "undo": "undo", "redo": "redo", "select_all": "select",
+    "cut": "cut", "copy": "copy", "paste": "paste",
+}
+SETTINGS = Path(__file__).resolve().parents[2] / "settings/src/key_icons.rs"
 
 
 def path(line: str) -> str:
@@ -69,7 +95,32 @@ def write_glyph(name: str) -> None:
 ''', encoding="utf-8", newline="\n")
 
 
+def svg(name: str) -> str:
+    def shape(line: str) -> str:
+        if line.startswith("fill:"):
+            return f'<path d="{line[5:]}" fill="currentColor"/>'
+        return f'<path d="{line}" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="square"/>'
+    body = "".join(map(shape, GLYPHS[MIRRORED.get(name, name)]))
+    return f'<g transform="translate(24 0) scale(-1 1)">{body}</g>' if name in MIRRORED else body
+
+
+def write_settings() -> None:
+    icons = "".join(f"""    Icon {{
+        name: "{button}",
+        view: 24.0,
+        body: r#"{svg(name)}"#,
+    }},
+""" for button, name in BUTTONS.items())
+    SETTINGS.write_text(f"""//! Made by android/tools/icons.py: the pictures on the buttons above the letters.
+use rune::Icon;
+
+pub static KEY_ICONS: &[Icon] = &[
+{icons}];
+""", encoding="utf-8", newline="\n")
+
+
 if __name__ == "__main__":
+    write_settings()
     for old in (RES / "drawable").glob("key_*.xml"):
         old.unlink()
     for each in (*GLYPHS, *MIRRORED):

@@ -1,0 +1,14 @@
+{
+  "name": "voice",
+  "mode": "voice",
+  "rows": [
+  { "height": 1.1, "keys": [
+    {"action": "previous", "label": "", "width": 1.25, "functional": true},
+    {"action": "ctrl", "label": "Ctrl", "width": 1.25, "functional": true},
+    {"action": "shift", "label": "", "width": 1.25, "functional": true},
+    {"action": "space", "label": "", "flex": true},
+    {"action": "backspace", "label": "", "width": 1.5, "repeat": true, "functional": true},
+    {"action": "enter", "label": "", "width": 1.5}
+  ] }
+  ]
+}

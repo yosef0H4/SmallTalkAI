@@ -1,4 +1,5 @@
 //! Every page, tab and dialog except the model lists.
+use crate::key_icons::KEY_ICONS;
 use crate::kit::*;
 #[cfg(not(target_os = "android"))]
 use crate::media;
@@ -32,13 +33,35 @@ pub const PAGES: [Page; 6] = [
                 "win.keyboard",
                 keyboard_page,
                 &[
-                    "android.talk_mode",
                     "android.auto_start",
                     "android.auto_return",
-                    "android.move_words",
-                    "android.delete_words",
                     "android.haptics",
                     "android.languages",
+                    "android.typing_language",
+                    "android.hand",
+                    "android.hand_width",
+                    "android.key_height",
+                    "android.number_row",
+                    "android.top_bar",
+                    "android.tools_row",
+                    "android.eastern_digits",
+                    "android.autocorrect",
+                    "android.suggestions",
+                    "android.glide",
+                    "android.clipboard_history",
+                    "android.key_popups",
+                    "android.key_sound",
+                    "android.hold_delay",
+                    "android.auto_caps",
+                    "android.double_space",
+                    "android.next_words",
+                    "android.space_after_word",
+                    "android.learn_words",
+                    "android.key_symbols",
+                    "android.emoji_key",
+                    "android.ctrl_key",
+                    "android.arrow_keys",
+                    "android.slide_words",
                 ],
             ),
             (
@@ -229,12 +252,37 @@ const NAMES: &[(usize, usize, &[&str])] = &[
         0,
         2,
         &[
-            "win.talk_mode",
             "win.auto_start",
             "win.auto_return",
-            "win.move_words",
-            "win.delete_words",
             "win.haptics",
+            "win.typing",
+            "win.typing_look",
+            "win.top_bar",
+            "win.voice_only",
+            "win.typing_language",
+            "win.hand",
+            "win.key_height",
+            "win.number_row",
+            "win.tools_row",
+            "win.eastern_digits",
+            "win.autocorrect",
+            "win.suggestions",
+            "win.glide",
+            "win.clipboard_history",
+            "win.key_popups",
+            "win.key_sound",
+            "win.hold_delay",
+            "win.auto_caps",
+            "win.double_space",
+            "win.next_words",
+            "win.space_after_word",
+            "win.learn_words",
+            "win.key_symbols",
+            "win.emoji_key",
+            "win.ctrl_key",
+            "win.arrow_keys",
+            "win.slide_words",
+            "win.forget_learned",
         ],
     ),
     (
@@ -435,15 +483,53 @@ const AREAS: &[(&str, &[&str])] = &[
         ],
     ),
     (
-        "win.keys",
+        "win.typing",
         &[
-            "android.talk_mode",
-            "android.auto_start",
-            "android.auto_return",
-            "android.move_words",
-            "android.delete_words",
+            "android.suggestions",
+            "android.autocorrect",
+            "android.glide",
+            "android.clipboard_history",
             "android.haptics",
         ],
+    ),
+    (
+        "win.typing_look",
+        &[
+            "android.typing_language",
+            "android.hand",
+            "android.key_height",
+            "android.number_row",
+        ],
+    ),
+    (
+        "win.more_typing",
+        &[
+            "android.next_words",
+            "android.space_after_word",
+            "android.auto_caps",
+            "android.double_space",
+        ],
+    ),
+    (
+        "win.more_keys",
+        &[
+            "android.hold_delay",
+            "android.ctrl_key",
+            "android.emoji_key",
+            "android.arrow_keys",
+            "android.tools_row",
+            "android.slide_words",
+            "android.key_symbols",
+            "android.key_popups",
+            "android.key_sound",
+            "android.eastern_digits",
+        ],
+    ),
+    ("win.typing_learn", &["android.learn_words"]),
+    ("win.top_bar", &["android.top_bar"]),
+    (
+        "win.voice_only",
+        &["android.auto_start", "android.auto_return"],
     ),
     ("win.keyboard_languages", &["android.languages"]),
     (
@@ -1141,70 +1227,375 @@ fn step(
     }
     line
 }
+/// What most people look for, and the rest only when they ask for it.
 fn keyboard_page(s: &App) -> El {
     let phone = &s.state["phone"];
-    let hold = s.str("android.talk_mode") == "hold";
-    flow(
+    let ready = |name: &str| phone[name] == true;
+    let more = s.selected("more") == "open";
+    let mut parts = Vec::new();
+    if !(ready("microphone") && ready("keyboard")) {
+        parts.push(section(
+            s,
+            "win.start",
+            "info",
+            [
+                step(
+                    s,
+                    "ask-mic",
+                    ready("microphone"),
+                    ["win.mic_ready", "win.mic_missing"],
+                    ["", "win.allow"],
+                    ["", "ask_microphone"],
+                ),
+                step(
+                    s,
+                    "ask-keyboard",
+                    ready("keyboard"),
+                    ["win.keyboard_ready", "win.keyboard_missing"],
+                    ["win.switch_keyboard", "win.turn_on"],
+                    ["choose_keyboard", "enable_keyboard"],
+                ),
+            ],
+        ));
+    }
+    parts.extend([
+        section(s, "win.top_bar", "", top_bar(s)),
+        section(
+            s,
+            "win.typing",
+            "",
+            [
+                toggle(s, "android.suggestions", "win.suggestions", true),
+                toggle(s, "android.autocorrect", "win.autocorrect", true),
+                toggle(s, "android.glide", "win.glide", true),
+                toggle(
+                    s,
+                    "android.clipboard_history",
+                    "win.clipboard_history",
+                    true,
+                ),
+                toggle(s, "android.haptics", "win.haptics", true),
+            ],
+        ),
+        section(s, "win.typing_look", "", typing_keys(s)),
+        section(
+            s,
+            "win.voice_only",
+            "",
+            [
+                note(t("win.voice_only_help")),
+                toggle(s, "android.auto_start", "win.auto_start", true),
+                toggle(s, "android.auto_return", "win.auto_return", true),
+            ],
+        ),
+        bar([button(
+            s,
+            "keyboard-more",
+            &t(if more {
+                "win.keyboard_less"
+            } else {
+                "win.keyboard_more"
+            }),
+            "",
+            true,
+            move |s: &mut App, _| s.select("more", if more { "" } else { "open" }),
+        )]),
+    ]);
+    if more {
+        parts.extend(more_keyboard(s));
+    }
+    parts.push(section(
         s,
+        "win.keyboard_credit",
+        "info",
         [
-            section(
+            note(t("win.keyboard_credit_text")),
+            bar([command(
                 s,
-                "win.start",
-                "info",
-                [
-                    step(
-                        s,
-                        "ask-mic",
-                        phone["microphone"] == true,
-                        ["win.mic_ready", "win.mic_missing"],
-                        ["", "win.allow"],
-                        ["", "ask_microphone"],
-                    ),
-                    step(
-                        s,
-                        "ask-keyboard",
-                        phone["keyboard"] == true,
-                        ["win.keyboard_ready", "win.keyboard_missing"],
-                        ["win.switch_keyboard", "win.turn_on"],
-                        ["choose_keyboard", "enable_keyboard"],
-                    ),
-                ],
-            ),
-            section(
-                s,
-                "win.keys",
-                "keys",
-                [
-                    named(
-                        "win.talk_mode",
-                        true,
-                        pick(
-                            s,
-                            "android.talk_mode",
-                            "win.talk_mode",
-                            &[
-                                ("both", "win.talk_both"),
-                                ("toggle", "win.talk_tap"),
-                                ("hold", "win.talk_hold"),
-                            ],
-                            true,
-                        ),
-                    ),
-                    toggle(s, "android.auto_start", "win.auto_start", !hold),
-                    toggle(s, "android.auto_return", "win.auto_return", true),
-                    toggle(s, "android.move_words", "win.move_words", true),
-                    toggle(s, "android.delete_words", "win.delete_words", true),
-                    toggle(s, "android.haptics", "win.haptics", true),
-                ],
-            ),
-            section(
-                s,
-                "win.keyboard_languages",
-                "info",
-                [models::keyboard_languages(s)],
-            ),
+                "keyboard-credit",
+                "win.keyboard_credit_open",
+                "",
+                true,
+                "platform-action",
+                "keyboard_credit",
+            )]),
         ],
-    )
+    ));
+    flow(s, parts)
+}
+fn more_keyboard(s: &App) -> [El; 4] {
+    let suggests = *s.get("android.suggestions") == json!(true);
+    [
+        section(
+            s,
+            "win.more_typing",
+            "",
+            [
+                toggle(s, "android.next_words", "win.next_words", suggests),
+                toggle(
+                    s,
+                    "android.space_after_word",
+                    "win.space_after_word",
+                    suggests,
+                ),
+                toggle(s, "android.auto_caps", "win.auto_caps", true),
+                toggle(s, "android.double_space", "win.double_space", true),
+            ],
+        ),
+        section(
+            s,
+            "win.more_keys",
+            "",
+            [
+                named(
+                    "win.hold_delay",
+                    true,
+                    pick(
+                        s,
+                        "android.hold_delay",
+                        "win.hold_delay",
+                        &[
+                            ("short", "win.hold_short"),
+                            ("normal", "win.hold_normal"),
+                            ("long", "win.hold_long"),
+                        ],
+                        true,
+                    ),
+                ),
+                toggle(s, "android.ctrl_key", "win.ctrl_key", true),
+                toggle(s, "android.emoji_key", "win.emoji_key", true),
+                toggle(s, "android.arrow_keys", "win.arrow_keys", true),
+                toggle(s, "android.tools_row", "win.tools_row", true),
+                toggle(s, "android.slide_words", "win.slide_words", true),
+                toggle(s, "android.key_symbols", "win.key_symbols", true),
+                toggle(s, "android.key_popups", "win.key_popups", true),
+                toggle(s, "android.key_sound", "win.key_sound", true),
+                toggle(s, "android.eastern_digits", "win.eastern_digits", true),
+            ],
+        ),
+        section(
+            s,
+            "win.typing_learn",
+            "",
+            [
+                toggle(s, "android.learn_words", "win.learn_words", true),
+                faint(t("win.learn_hint")),
+                bar([command(
+                    s,
+                    "forget-learned",
+                    "win.forget_learned",
+                    "",
+                    true,
+                    "platform-action",
+                    "forget_learned",
+                )]),
+            ],
+        ),
+        section(
+            s,
+            "win.keyboard_languages",
+            "",
+            [models::keyboard_languages(s)],
+        ),
+    ]
+}
+/// What can stand in the row above the letters.
+const TOP_BUTTONS: &[(&str, &str)] = &[
+    ("talk", "win.bar_talk"),
+    ("repeat", "win.bar_repeat"),
+    ("emoji", "win.bar_emoji"),
+    ("clipboard", "win.bar_clipboard"),
+    ("language", "win.bar_language"),
+    ("hand_left", "win.bar_hand_left"),
+    ("hand_right", "win.bar_hand_right"),
+    ("settings", "win.bar_settings"),
+    ("undo", "win.bar_undo"),
+    ("redo", "win.bar_redo"),
+    ("select_all", "win.bar_select_all"),
+    ("cut", "win.bar_cut"),
+    ("copy", "win.bar_copy"),
+    ("paste", "win.bar_paste"),
+    ("escape", "win.bar_escape"),
+    ("tab", "win.bar_tab"),
+    ("ctrl", "win.bar_ctrl"),
+    ("alt", "win.bar_alt"),
+    ("shift", "win.bar_shift"),
+    ("left", "win.bar_left"),
+    ("right", "win.bar_right"),
+    ("up", "win.bar_up"),
+    ("down", "win.bar_down"),
+    ("home", "win.bar_home"),
+    ("end", "win.bar_end"),
+];
+/// The list with `name` there or not, or one place further on.
+fn put_button(mut list: Vec<String>, name: &str, on: bool) -> Vec<String> {
+    list.retain(|item| item != name);
+    if on {
+        list.push(name.to_owned());
+    }
+    list
+}
+fn move_button(mut list: Vec<String>, name: &str, later: bool) -> Vec<String> {
+    if let Some(at) = list.iter().position(|item| item == name) {
+        let to = if later { at + 1 } else { at.wrapping_sub(1) };
+        if to < list.len() {
+            list.swap(at, to);
+        }
+    }
+    list
+}
+/// What is written on a button without a picture.
+fn cap_words(name: &str) -> String {
+    match name {
+        "talk" => t("win.bar_talk"),
+        "language" => "ع".into(),
+        "escape" => "Esc".into(),
+        "left" => "←".into(),
+        "right" => "→".into(),
+        "up" => "↑".into(),
+        "down" => "↓".into(),
+        // Tab, Ctrl, Alt, Shift, Home and End.
+        other => other[..1].to_uppercase() + &other[1..],
+    }
+}
+/// The row as it is on the keyboard, to press what should move or go, and below it what can be added.
+fn top_bar(s: &App) -> Vec<El> {
+    const PATH: &str = "android.top_bar";
+    const LIST: &str = "top-bar";
+    let now: Vec<String> = s
+        .get(PATH)
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|name| name.as_str().map(str::to_owned))
+        .collect();
+    let chosen = TOP_BUTTONS
+        .iter()
+        .find(|button| button.0 == s.selected(LIST) && now.iter().any(|name| name == button.0));
+    let cap = |&(name, words): &(&'static str, &'static str), on: bool| {
+        let kept = now.clone();
+        let there = now.iter().any(|item| item == name);
+        keycap(
+            s,
+            &format!("top-bar:{name}"),
+            (&cap_words(name), &t(words)),
+            KEY_ICONS.iter().find(|icon| icon.name == name),
+            (name == "talk", on),
+            move |s: &mut App, _| {
+                if !there {
+                    s.set(PATH, json!(put_button(kept.clone(), name, true)));
+                }
+                s.select(LIST, if on { "" } else { name });
+            },
+        )
+    };
+    // The keyboard goes from left to right in every language.
+    let keys = |caps: Vec<El>| {
+        row()
+            .w_full()
+            .dir(rune::Direction::Ltr)
+            .flex_wrap()
+            .gap(4.0)
+            .children(caps)
+    };
+    let shown = now
+        .iter()
+        .filter_map(|name| TOP_BUTTONS.iter().find(|button| button.0 == name))
+        .map(|button| cap(button, chosen == Some(button)))
+        .collect();
+    let others: Vec<El> = TOP_BUTTONS
+        .iter()
+        .filter(|button| !now.iter().any(|name| name == button.0))
+        .map(|button| cap(button, false))
+        .collect();
+    let mut out = vec![col()
+        .w_full()
+        .padding(7.0)
+        .child(bevel(Edge::Sunken, theme().field))
+        .child(keys(shown))];
+    if let Some(&(name, words)) = chosen {
+        let step = |id: &str, label: &str, art: &str, later: bool| {
+            let kept = now.clone();
+            let next = move_button(now.clone(), name, later);
+            keycap(
+                s,
+                id,
+                (art, &format!("{}: {}", t(label), t(words))),
+                None,
+                (false, false),
+                move |s: &mut App, _| {
+                    if next != kept {
+                        s.set(PATH, json!(next));
+                    }
+                },
+            )
+        };
+        let kept = now.clone();
+        out.push(note(t(words)));
+        out.push(
+            row()
+                .w_full()
+                .dir(rune::Direction::Ltr)
+                .gap(6.0)
+                .items_center()
+                .child(step("top-bar-earlier", "win.move_earlier", "◀", false))
+                .child(step("top-bar-later", "win.move_later", "▶", true))
+                .child(button(
+                    s,
+                    "top-bar-remove",
+                    &t("win.bar_take_off"),
+                    "",
+                    true,
+                    move |s: &mut App, _| {
+                        s.set(PATH, json!(put_button(kept.clone(), name, false)));
+                        s.select(LIST, "");
+                    },
+                )),
+        );
+    } else {
+        out.push(faint(t("win.top_bar_hint")));
+    }
+    if !others.is_empty() {
+        out.push(caption("win.bar_add"));
+        out.push(keys(others));
+    }
+    out
+}
+fn typing_keys(s: &App) -> Vec<El> {
+    let choose = |path: &'static str, name: &str, list: &[(&str, &str)]| {
+        named(name, true, pick(s, path, name, list, true))
+    };
+    vec![
+        choose(
+            "android.typing_language",
+            "win.typing_language",
+            &[
+                ("auto", "win.typing_auto"),
+                ("both", "win.typing_both"),
+                ("en", "win.typing_en"),
+                ("ar", "win.typing_ar"),
+            ],
+        ),
+        choose(
+            "android.hand",
+            "win.hand",
+            &[
+                ("full", "win.hand_full"),
+                ("left", "win.hand_left"),
+                ("right", "win.hand_right"),
+            ],
+        ),
+        choose(
+            "android.key_height",
+            "win.key_height",
+            &[
+                ("low", "win.height_low"),
+                ("normal", "win.height_normal"),
+                ("tall", "win.height_tall"),
+            ],
+        ),
+        toggle(s, "android.number_row", "win.number_row", true),
+    ]
 }
 fn floating_page(s: &App) -> El {
     let phone = &s.state["phone"];
@@ -1216,49 +1607,56 @@ fn floating_page(s: &App) -> El {
     ];
     flow(
         s,
-        [section(
-            s,
-            "win.floating",
-            "screen",
-            [
-                note(t("win.floating_help")),
-                step(
-                    s,
-                    "floating",
-                    allowed,
-                    [show[0], "win.floating_missing"],
-                    [show[1], "win.allow"],
-                    ["toggle_floating", "allow_floating"],
-                ),
-                faint(t("win.floating_restricted")).hidden(allowed),
-                bar([command(
-                    s,
-                    "app-info",
-                    "win.app_info",
-                    "",
-                    true,
-                    "platform-action",
-                    "app_info",
-                )])
-                .hidden(allowed),
-                toggle(s, "android.float_copies", "win.float_copies", allowed),
-                named(
-                    "win.float_shots",
-                    allowed,
-                    pick(
+        [
+            section(
+                s,
+                "win.floating",
+                "screen",
+                [
+                    note(t("win.floating_help")),
+                    step(
                         s,
-                        "android.float_shots",
-                        "win.float_shots",
-                        &[
-                            ("off", "win.off"),
-                            ("read", "win.shots_read"),
-                            ("copy", "win.shots_copy"),
-                        ],
+                        "floating",
                         allowed,
+                        [show[0], "win.floating_missing"],
+                        [show[1], "win.allow"],
+                        ["toggle_floating", "allow_floating"],
                     ),
-                ),
-            ],
-        )],
+                    faint(t("win.floating_restricted")).hidden(allowed),
+                    bar([command(
+                        s,
+                        "app-info",
+                        "win.app_info",
+                        "",
+                        true,
+                        "platform-action",
+                        "app_info",
+                    )])
+                    .hidden(allowed),
+                    toggle(s, "android.float_copies", "win.float_copies", allowed),
+                    named(
+                        "win.float_shots",
+                        allowed,
+                        pick(
+                            s,
+                            "android.float_shots",
+                            "win.float_shots",
+                            &[
+                                ("off", "win.off"),
+                                ("read", "win.shots_read"),
+                                ("copy", "win.shots_copy"),
+                            ],
+                            allowed,
+                        ),
+                    ),
+                ],
+            ),
+            half(
+                ["win.voices", "win.image_model"],
+                models::link(s, "tts"),
+                models::link(s, "ocr"),
+            ),
+        ],
     )
 }
 
@@ -1268,20 +1666,32 @@ fn look_page(s: &App) -> El {
         ("auto", "win.same_as_system"),
         ("light", "win.light"),
         ("dark", "win.dark"),
+        ("oled", "win.oled"),
     ];
-    let pickers = row()
-        .w_full()
-        .justify_center()
-        .gap(24.0)
-        .children(themes.map(|(value, name)| {
-            radio(
-                s,
-                &format!("theme:{value}"),
-                &t(name),
-                theme_now == value,
-                move |s, _| s.set("general.ui_theme", json!(value)),
-            )
-        }));
+    let picker = |(value, name): (&'static str, &str)| {
+        radio(
+            s,
+            &format!("theme:{value}"),
+            &t(name),
+            theme_now == value,
+            move |s, _| s.set("general.ui_theme", json!(value)),
+        )
+    };
+    // The four of them are wider than some phones.
+    let pickers = if narrow() {
+        let pair = |at: usize| {
+            col()
+                .gap(6.0)
+                .children([picker(themes[at]), picker(themes[at + 1])])
+        };
+        row().w_full().gap(32.0).child(pair(0)).child(pair(2))
+    } else {
+        row()
+            .w_full()
+            .justify_center()
+            .gap(24.0)
+            .children(themes.map(picker))
+    };
     let keyboard = [
         caption("win.language"),
         combo(
@@ -1362,7 +1772,13 @@ fn monitor() -> El {
         .child(screen(0.0, 0.0, 250.0, 176.0).child(bevel(Edge::Raised, th.face)))
         .child(screen(14.0, 14.0, 222.0, 148.0).child(bevel(
             Edge::Sunken,
-            if th.dark { hx(0x17161F) } else { hx(0x9DB4D0) },
+            if th.face == OLED.face {
+                th.face
+            } else if th.dark {
+                hx(0x17161F)
+            } else {
+                hx(0x9DB4D0)
+            },
         )))
         .child(screen(38.0, 34.0, 174.0, 106.0).child(bevel(Edge::Raised, th.face)))
         .child(screen(41.0, 37.0, 168.0, 14.0).fill(th.blue))
@@ -1432,6 +1848,7 @@ fn dictation_page(s: &App) -> El {
     flow(
         s,
         [
+            models::link(s, "stt"),
             section(
                 s,
                 "win.microphone",
@@ -1946,6 +2363,11 @@ fn read_page(s: &App) -> El {
                         ),
                     ]),
                 ],
+            ),
+            half(
+                ["win.voices", "win.image_model"],
+                models::link(s, "tts"),
+                models::link(s, "ocr"),
             ),
             section(
                 s,
@@ -2972,6 +3394,31 @@ mod tests {
                 f64::from(percent_now)
             );
         }
+    }
+    /// Every button can be chosen, and the usual ones are among them.
+    #[test]
+    fn the_top_row_offers_every_button() {
+        use smalltalkai::config::TopButton;
+        for (name, _) in TOP_BUTTONS {
+            serde_json::from_value::<TopButton>(json!(name)).unwrap();
+        }
+        for usual in TopButton::USUAL {
+            let name = json!(usual);
+            assert!(TOP_BUTTONS.iter().any(|button| name == button.0));
+        }
+    }
+    #[test]
+    fn buttons_are_added_removed_and_moved() {
+        let list = || ["emoji", "talk", "tab"].map(str::to_owned).to_vec();
+        assert_eq!(put_button(list(), "talk", false), ["emoji", "tab"]);
+        assert_eq!(
+            put_button(list(), "undo", true),
+            ["emoji", "talk", "tab", "undo"]
+        );
+        assert_eq!(move_button(list(), "talk", false), ["talk", "emoji", "tab"]);
+        assert_eq!(move_button(list(), "talk", true), ["emoji", "tab", "talk"]);
+        assert_eq!(move_button(list(), "emoji", false), list());
+        assert_eq!(move_button(list(), "tab", true), list());
     }
     #[test]
     fn search_finds_settings_in_both_languages() {

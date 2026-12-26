@@ -756,6 +756,7 @@ fn parse_ui_theme(value: &str) -> Result<UiTheme> {
     match value {
         "light" => Ok(UiTheme::Light),
         "dark" => Ok(UiTheme::Dark),
+        "oled" => Ok(UiTheme::Oled),
         "auto" => Ok(UiTheme::Auto),
         _ => anyhow::bail!("invalid ui_theme: {value}"),
     }

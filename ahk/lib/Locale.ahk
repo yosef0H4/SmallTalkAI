@@ -1,5 +1,5 @@
 ; Generated from assets/locales and assets/tray-menu.json. Run python scripts/locales.py.
-; catalog-sha256: 06f9676eca3f79bfc6627f6999ba3e0698b16997de56a092a25d98e3f078b4f9
+; catalog-sha256: a1dc5fb77aeb95144eccd411d30b1149f3a240267c1547dc376ca0b9f669b2b2
 UiSetLanguage(language := "auto") {
     global SmallTalkAIUiLocale
     if language = "auto"
@@ -213,6 +213,7 @@ UiText(id, args := unset) {
         "reader.model.ocr.unloaded", "{language} text from pictures removed from memory",
         "reader.model.tts.loading_canceled", "{language} voice canceled",
         "reader.model.ocr.loading_canceled", "{language} text from pictures canceled",
+        "notice.copiedInstead", "Copied. Press Ctrl+V to paste it.",
         "notice.typingStopped", "Typing stopped. Check your text, then try again.",
         "reader.waitWindow", "Go back to the window you were reading",
         "reader.retrying", "Trying again ({attempt})",
@@ -445,6 +446,7 @@ UiText(id, args := unset) {
         "reader.model.ocr.unloaded", "{language} · خرج نص الصور من الذاكرة",
         "reader.model.tts.loading_canceled", "{language} · أُلغي تحميل الصوت",
         "reader.model.ocr.loading_canceled", "{language} · أُلغي تحميل نص الصور",
+        "notice.copiedInstead", "نُسخ النص. اضغط Ctrl+V للصقه.",
         "notice.typingStopped", "توقفت الكتابة. راجع النص ثم حاول مرة أخرى.",
         "reader.waitWindow", "ارجع إلى النافذة التي كنت تقرؤها",
         "reader.retrying", "نحاول مرة أخرى ({attempt})",

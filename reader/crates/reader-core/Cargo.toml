@@ -27,4 +27,5 @@ windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Securi
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
+wayland-client = "0.31"
 cpal = { version = "0.18.2", features = ["pipewire", "pulseaudio"], optional = true }

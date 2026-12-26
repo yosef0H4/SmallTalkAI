@@ -59,7 +59,8 @@ windows_menu = ",\n".join(
 
 digest = hashlib.sha256()
 for path in (LOCALES / "desktop.en.json", LOCALES / "desktop.ar.json", MENU):
-    digest.update(path.read_bytes())
+    # A Windows checkout has other line endings, and the text is still the same.
+    digest.update(path.read_bytes().replace(b"\r", b""))
 
 content = f"""; Generated from assets/locales and assets/tray-menu.json. Run python scripts/locales.py.
 ; catalog-sha256: {digest.hexdigest()}

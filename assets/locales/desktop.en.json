@@ -203,6 +203,7 @@
   "reader.model.ocr.unloaded": "{language} text from pictures removed from memory",
   "reader.model.tts.loading_canceled": "{language} voice canceled",
   "reader.model.ocr.loading_canceled": "{language} text from pictures canceled",
+  "notice.copiedInstead": "Copied. Press Ctrl+V to paste it.",
   "notice.typingStopped": "Typing stopped. Check your text, then try again.",
   "reader.waitWindow": "Go back to the window you were reading",
   "reader.retrying": "Trying again ({attempt})",

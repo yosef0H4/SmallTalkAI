@@ -435,11 +435,11 @@ impl Surface {
             return None;
         }
         self.bitmap.canvas().paint_frame(&panel);
-        let ink = palette(panel.dark).ink;
+        let ink = palette(panel.look).ink;
         for item in &panel.text {
             // GDI draws emoji in one colour; the record dot keeps its red.
             let (text, color) = match item.text.as_str() {
-                "🔴" => ("⚫", palette(panel.dark).error),
+                "🔴" => ("⚫", palette(panel.look).error),
                 text => (text, ink),
             };
             // COLORREF is 0x00BBGGRR.

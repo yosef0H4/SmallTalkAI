@@ -2,6 +2,19 @@ use crate::common::dictation_waveform::{bar_index, centered_levels, glyphs, MAX_
 use crate::localization::{translate, Locale};
 use std::time::{Duration, Instant};
 
+/// The colours that are drawn, once `Auto` has been settled.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Look {
+    #[default]
+    Light,
+    Dark,
+    Oled,
+}
+
+impl Look {
+    pub const ALL: [Self; 3] = [Self::Light, Self::Dark, Self::Oled];
+}
+
 pub const BAR_COUNT: usize = 10;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -181,9 +194,14 @@ impl OverlayContent {
         self.theme == crate::config::UiTheme::Auto
     }
 
-    pub(super) fn dark_theme(&self) -> bool {
+    pub(super) fn look(&self) -> Look {
         use crate::config::UiTheme;
-        self.theme == UiTheme::Dark || (self.theme == UiTheme::Auto && self.system_dark)
+        match self.theme {
+            UiTheme::Auto if self.system_dark => Look::Dark,
+            UiTheme::Auto | UiTheme::Light => Look::Light,
+            UiTheme::Dark => Look::Dark,
+            UiTheme::Oled => Look::Oled,
+        }
     }
 
     /// Everything the tooltip shows now, apart from the live bar heights.
@@ -196,7 +214,7 @@ impl OverlayContent {
             self.indicators,
             self.locale,
         );
-        view.dark = self.dark_theme();
+        view.look = self.look();
         if let Some((number, text)) = &self.recording_transcript {
             view.transcript = translate(
                 self.locale,
@@ -234,7 +252,7 @@ pub struct OverlayView {
     pub transcript: String,
     pub shortcuts: String,
     pub locale: Locale,
-    pub dark: bool,
+    pub look: Look,
 }
 
 impl OverlayView {
@@ -261,7 +279,7 @@ impl OverlayView {
             transcript: String::new(),
             shortcuts: String::new(),
             locale,
-            dark: false,
+            look: Look::default(),
         }
     }
 
@@ -515,12 +533,13 @@ mod tests {
         for dark in [false, true] {
             content.apply(OverlayCommand::SystemDark(dark), now);
             for (theme, expected) in [
-                (UiTheme::Light, false),
-                (UiTheme::Dark, true),
-                (UiTheme::Auto, dark),
+                (UiTheme::Light, Look::Light),
+                (UiTheme::Dark, Look::Dark),
+                (UiTheme::Oled, Look::Oled),
+                (UiTheme::Auto, if dark { Look::Dark } else { Look::Light }),
             ] {
                 content.apply(OverlayCommand::SetTheme(theme), now);
-                assert_eq!(content.dark_theme(), expected);
+                assert_eq!(content.look(), expected);
             }
         }
     }

@@ -18,6 +18,10 @@ mod repeat;
 mod request_lifetime;
 #[cfg(target_os = "linux")]
 mod selection_watch;
+#[cfg(target_os = "linux")]
+mod wayland_input;
+#[cfg(target_os = "linux")]
+mod x11_input;
 
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
@@ -540,7 +544,7 @@ fn clipboard_command_bytes(mut command: Command, limit: usize) -> Result<Vec<u8>
 
 #[cfg(target_os = "linux")]
 fn read_clipboard_snapshot(private: bool) -> Result<ClipboardSnapshot> {
-    let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some();
+    let wayland = !reader_core::clipboard_route::through_x11();
     let types = if wayland {
         let mut command = Command::new("wl-paste");
         command.arg("--list-types");
@@ -780,7 +784,7 @@ fn read_clipboard_snapshot(_private: bool) -> Result<ClipboardSnapshot> {
 
 #[cfg(target_os = "linux")]
 fn start_clipboard_listener(app: App, epoch: u64) -> Result<()> {
-    if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+    if !reader_core::clipboard_route::through_x11() {
         let executable = sibling("smalltalkai-readerctl")?;
         let mut child = Command::new("wl-paste")
             .arg("--watch")
@@ -9508,10 +9512,6 @@ fn copy_region_inner(
                             },
                         );
                     }
-                    app.set_notice(
-                        "Repeat is unavailable for this screen capture on this desktop".into(),
-                        Duration::from_secs(5),
-                    );
                     region_capture::capture_region(&image, current)?;
                 }
             }
@@ -9544,10 +9544,6 @@ fn copy_region_inner(
                             },
                         );
                     }
-                    app.set_notice(
-                        "Repeat is unavailable for this screen capture on this desktop".into(),
-                        Duration::from_secs(5),
-                    );
                     let selector =
                         directory.join(format!("region-selector-{}.ps1", Uuid::new_v4()));
                     std::fs::write(
@@ -9797,10 +9793,6 @@ fn read_region_hotkey_inner(app: &App, generation: u64, repeat_revision: u64) ->
                 reason: "this desktop cannot bind a screenshot region to a specific window".into(),
             },
         );
-        app.set_notice(
-            "Repeat is unavailable for this screen capture on this desktop".into(),
-            Duration::from_secs(5),
-        );
         let dir = data_dir().join("capture");
         std::fs::create_dir_all(&dir)?;
         #[cfg(unix)]
@@ -9868,10 +9860,6 @@ fn read_region_hotkey_inner(app: &App, generation: u64, repeat_revision: u64) ->
             repeat::RepeatPayload::Unavailable {
                 reason: "this desktop cannot bind a screenshot region to a specific window".into(),
             },
-        );
-        app.set_notice(
-            "Repeat is unavailable for this screen capture on this desktop".into(),
-            Duration::from_secs(5),
         );
         let selector = directory.join("region-selector.ps1");
         std::fs::write(
@@ -10321,7 +10309,7 @@ fn install_active_app_helper() -> Result<PathBuf> {
 
 #[cfg(target_os = "linux")]
 fn read_desktop_clipboard(app: &App, generation: u64) -> Result<String> {
-    let command = if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+    let command = if !reader_core::clipboard_route::through_x11() {
         let mut command = Command::new("wl-paste");
         command.args(["--no-newline", "--type", "text/plain;charset=utf-8"]);
         command
@@ -11052,7 +11040,7 @@ fn query_keyboard_language() -> Result<String> {
 }
 fn copy_ocr_text(text: &str) -> Result<()> {
     #[cfg(target_os = "linux")]
-    let mut command = if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+    let mut command = if !reader_core::clipboard_route::through_x11() {
         let mut c = Command::new("wl-copy");
         c.args(["--type", "text/plain;charset=utf-8"]);
         c

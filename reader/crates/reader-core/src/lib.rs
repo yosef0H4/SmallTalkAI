@@ -1,6 +1,8 @@
 //! Dependency-light contracts shared by the controller and disposable workers.
 //! Desktop binaries can opt into shared audio-device routing. The base
 //! contracts have no audio, OCR, HTTP client, or model runtime dependencies.
+#[cfg(target_os = "linux")]
+pub mod clipboard_route;
 pub mod config;
 pub mod cuda;
 pub mod generation;

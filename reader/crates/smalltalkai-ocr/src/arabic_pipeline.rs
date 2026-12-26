@@ -21,6 +21,8 @@ use oar_ocr::predictors::{TextDetectionPredictor, TextRecognitionPredictor};
 use oar_ocr::processors::sort_quad_boxes;
 use reader_core::paddle::PaddleProfile;
 
+use crate::lines::Piece;
+
 const HEIGHT: u32 = 48;
 const MIN_WIDTH: u32 = 320;
 const MAX_WIDTH: u32 = 3200;
@@ -78,7 +80,7 @@ impl ArabicPipeline {
 
     /// Retain standard detection order and bound recognition to two attempts per line.
     /// Arabic text direction is handled by the caller's existing postprocessor.
-    pub fn predict(&self, image: RgbImage) -> Result<Vec<String>> {
+    pub fn predict(&self, image: RgbImage) -> Result<Vec<Piece>> {
         let image = Arc::new(image);
         let detected = self
             .detection
@@ -163,8 +165,9 @@ impl ArabicPipeline {
                     .texts
                     .into_iter()
                     .zip(output.scores)
-                    .filter(|(_, score)| *score >= MIN_CONFIDENCE)
-                    .map(|(text, _)| text),
+                    .zip(chunk)
+                    .filter(|((_, score), _)| *score >= MIN_CONFIDENCE)
+                    .map(|((text, _), area)| Piece::new(text, area)),
             );
         }
         Ok(texts)

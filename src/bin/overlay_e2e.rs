@@ -240,8 +240,9 @@ fn render_states(directory: &std::path::Path) {
         if full {
             view.add_shortcuts(&shortcuts(locale));
         }
-        for (theme, dark) in [("light", false), ("dark", true)] {
-            view.dark = dark;
+        use smalltalkai::capture::overlay::overlay_model::Look;
+        for (theme, look) in ["light", "dark", "oled"].into_iter().zip(Look::ALL) {
+            view.look = look;
             for dpi in [96, 144, 192] {
                 let image = PreviewImage::render(&view, dpi, pack_waveform(level))
                     .expect("render tooltip state");

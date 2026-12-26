@@ -11,6 +11,7 @@ import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
+import android.view.LayoutInflater
 import android.view.View
 import android.view.WindowInsetsController
 import android.view.inputmethod.EditorInfo
@@ -65,6 +66,14 @@ open class KeyboardIme : DevBoardService(), Dictation.Host {
         val language = Prefs(base).uiLanguage
         super.attachBaseContext(if (language == "auto") base
             else base.createConfigurationContext(Configuration().apply { setLocale(Locale.forLanguageTag(language)) }))
+    }
+
+    /**
+     * Android builds its own buttons under the keys with this. They look for the keyboard in the context they are made
+     * with, and "hide the keyboard" does nothing when they find only the one with the language above.
+     */
+    override fun getSystemService(name: String): Any? = super.getSystemService(name).let {
+        if (it is LayoutInflater) it.cloneInContext(this) else it
     }
 
     override fun onCreate() {

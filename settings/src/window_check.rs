@@ -156,6 +156,21 @@ fn front(window: isize) -> bool {
     std::thread::sleep(Duration::from_millis(80));
     is()
 }
+/// The screen a window is on, without the taskbar.
+fn room(window: isize) -> RECT {
+    let mut screen = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: reads the size of the screen the window is on.
+    unsafe {
+        GetMonitorInfoW(
+            MonitorFromWindow(window as HWND, MONITOR_DEFAULTTONEAREST),
+            &mut screen,
+        )
+    };
+    screen.rcWork
+}
 fn problems(look: Look) -> Vec<String> {
     let mut found = Vec::new();
     let (extra_w, extra_h) = (look.size.0 - look.drawn.0, look.size.1 - look.drawn.1);
@@ -165,19 +180,8 @@ fn problems(look: Look) -> Vec<String> {
     if extra_w < -2 || extra_h < -2 {
         found.push(format!("is cut off: {look:?}"));
     }
-    let mut screen = MONITORINFO {
-        cbSize: size_of::<MONITORINFO>() as u32,
-        ..Default::default()
-    };
-    // SAFETY: reads the size of the screen the window is on.
-    unsafe {
-        GetMonitorInfoW(
-            MonitorFromWindow(look.window as HWND, MONITOR_DEFAULTTONEAREST),
-            &mut screen,
-        )
-    };
     let (room, right, bottom) = (
-        screen.rcWork,
+        room(look.window),
         look.at.0 + look.size.0,
         look.at.1 + look.size.1,
     );
@@ -255,7 +259,8 @@ fn gone(post: &Post) -> bool {
 fn check_sizes(post: &Post, large: bool) -> usize {
     let main = main_window(post);
     if large {
-        // Everything is drawn larger in a larger window.
+        // Everything is drawn larger in a larger window. None is larger than its screen.
+        let room = room(main);
         // SAFETY: only changes the size of our own window.
         unsafe {
             SetWindowPos(
@@ -263,8 +268,8 @@ fn check_sizes(post: &Post, large: bool) -> usize {
                 std::ptr::null_mut(),
                 0,
                 0,
-                2000,
-                1400,
+                (room.right - room.left).min(2000),
+                (room.bottom - room.top).min(1400),
                 SWP_NOZORDER | SWP_NOACTIVATE,
             )
         };

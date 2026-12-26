@@ -1,6 +1,7 @@
 use crate::common::shell_protocol::{
     ClientMessage, ServerMessage, ShellCommand, ShellResponse, SHELL_PROTOCOL_VERSION,
 };
+use crate::subtitles::board::CAPTIONS;
 use anyhow::{Context, Result};
 use crossbeam_channel::{bounded, Receiver, Sender};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -126,6 +127,18 @@ fn handle_client(
             } => (request_id, command),
             _ => anyhow::bail!("expected a command after handshake"),
         };
+        // Answered here, so a caption never waits for the recording and the other way around.
+        if let ShellCommand::Captions { after, wait_ms } = command {
+            let response = CAPTIONS.wait(after, Duration::from_millis(wait_ms));
+            write_json_line(
+                &mut stream,
+                &ServerMessage::Response {
+                    request_id,
+                    response,
+                },
+            )?;
+            continue;
+        }
         let (reply_tx, reply_rx) = bounded(1);
         let (response_written_tx, response_written_rx) = bounded(1);
         control_tx

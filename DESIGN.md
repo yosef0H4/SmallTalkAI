@@ -7,7 +7,7 @@ description: A calm Windows 95 for dictation, reading and subtitles.
 
 The look of Windows 95, refined: grey raised controls, sunken fields, etched groups and small pixel icons. It should feel familiar and be quick to read, never like a costume.
 
-The colours and controls live in `settings/src/kit.rs`; use them instead of drawing new ones. The tooltip is `src/capture/overlay_panel.rs`, and the Android keyboard uses `Theme.kt` with the same colours.
+The colours live in `src/common/colors.rs` and the controls in `settings/src/kit.rs`; use them instead of drawing new ones. The tooltip is `src/capture/overlay_panel.rs`, and the Android keyboard uses `Theme.kt` with the same colours, which a test compares.
 
 ## Rules
 

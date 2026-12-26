@@ -1,4 +1,5 @@
 pub mod clipboard;
+pub mod colors;
 pub mod dictation_waveform;
 #[cfg(target_os = "linux")]
 pub mod hyprland;
@@ -9,6 +10,7 @@ pub mod settings_watch;
 pub mod shell_protocol;
 pub mod stuck_deadline;
 pub mod text_transform;
+pub mod wav;
 
 #[cfg(target_os = "linux")]
 pub mod private_clipboard;

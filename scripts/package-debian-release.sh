@@ -12,7 +12,7 @@ test -x resources/bin/smalltalkai-paste
 cargo build --release --locked --jobs "${CARGO_BUILD_JOBS:-2}" --workspace --bins
 app="$stage/usr/lib/smalltalkai"
 mkdir -p "$app" "$stage/usr/bin" "$stage/DEBIAN"
-for binary in smalltalkai-linux smalltalkai-capture smalltalkai-infer smalltalkai-ctl smalltalkai-settings smalltalkai-reader smalltalkai-readerctl smalltalkai-tts smalltalkai-ocr smalltalkai-reader-hud; do
+for binary in smalltalkai-linux smalltalkai-capture smalltalkai-infer smalltalkai-ctl smalltalkai-settings smalltalkai-reader smalltalkai-readerctl smalltalkai-tts smalltalkai-ocr smalltalkai-reader-hud smalltalkai-vr; do
   install -m755 "${CARGO_TARGET_DIR:-target}/release/$binary" "$app/$binary"
 done
 "$app/smalltalkai-ctl" assets stage-bundled "$app/bundled-runtimes"
@@ -31,6 +31,7 @@ for file in fixtures/parakeet-smoke.wav fixtures/asr/arabic-sa.wav; do
 done
 for file in downloads.json; do install -m644 "assets/catalog/$file" "$app/"; done
 install -m644 assets/language/lid.176.ftz "$app/"
+for file in android/keyboard/src/main/assets/dict/*; do install -Dm644 "$file" "$app/words/$(basename "$file")"; done
 printf 'Installed runtime root; models use the per-user data directory.\n' > "$app/linux-installation"
 for file in packaging/linux/*.desktop; do install -Dm644 "$file" "$stage/usr/share/applications/$(basename "$file")"; done
 install -d "$stage/usr/share/icons/hicolor"
@@ -39,6 +40,8 @@ install -Dm644 packaging/linux/smalltalkai-linux.service "$stage/usr/lib/systemd
 install -Dm644 packaging/linux/smalltalkai-server.service "$stage/usr/lib/systemd/user/smalltalkai-server.service"
 install -Dm644 LICENSE "$stage/usr/share/doc/smalltalkai/copyright"
 install -m644 THIRD_PARTY_NOTICES.md assets/language/ATTRIBUTION.md assets/language/LICENSE-CC-BY-SA-3.0.txt assets/fonts/LICENSE-*.txt "$stage/usr/share/doc/smalltalkai/"
+install -m644 android/keyboard/THIRD_PARTY_NOTICES.md "$stage/usr/share/doc/smalltalkai/Keyboard-NOTICES.md"
+install -m644 android/keyboard/LICENSE "$stage/usr/share/doc/smalltalkai/Keyboard-LICENSE.txt"
 cat > "$stage/DEBIAN/control" <<EOF
 Package: smalltalkai
 Version: $version

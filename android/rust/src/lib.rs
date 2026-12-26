@@ -197,10 +197,6 @@ pub extern "system" fn Java_ai_smalltalk_android_Native_load(
     *engine = None;
     let runtime_path = Path::new(&library_dir);
     let model_path = Path::new(&model);
-    let filename = model_path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or_default();
     let threads = usize::try_from(threads).ok().filter(|&threads| threads > 0);
     let load_crispasr = || {
         CrispAsr::load(runtime_path, model_path, use_gpu != 0, &language, threads)
@@ -219,7 +215,7 @@ pub extern "system" fn Java_ai_smalltalk_android_Native_load(
     match loaded {
         Ok(loaded) => {
             *engine = Some(loaded);
-            subtitles::prepare(smalltalkai::models::streams(filename));
+            subtitles::prepare(smalltalkai::models::streams(model_path));
             std::ptr::null_mut()
         }
         Err(error) => new_string(&mut env, &format!("{error:#}")),

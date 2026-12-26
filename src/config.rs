@@ -1,3 +1,6 @@
+mod vr;
+pub use vr::{BarKey, VrConfig, Wrist};
+
 use anyhow::{Context, Result};
 use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
@@ -344,6 +347,7 @@ pub struct AppConfig {
     pub output: OutputConfig,
     pub cleanup: CleanupConfig,
     pub subtitles: SubtitlesConfig,
+    pub vr: VrConfig,
     pub diagnostics: DiagnosticsConfig,
     pub reading: reader_core::AppConfig,
     /// Only written on Android, or when someone set it by hand.
@@ -943,6 +947,7 @@ impl Default for AppConfig {
             output: Default::default(),
             cleanup: Default::default(),
             subtitles: Default::default(),
+            vr: Default::default(),
             diagnostics: Default::default(),
             reading: crate::reader::defaults(),
             android: Default::default(),
@@ -1190,6 +1195,7 @@ impl AppConfig {
             self.audio.gain > 0.0 && self.audio.gain <= 10.0,
             "audio_gain must be in (0, 10]"
         );
+        self.vr.validate()?;
         let subtitles = &self.subtitles;
         anyhow::ensure!(
             SubtitlesConfig::TEXT_SIZE.contains(&subtitles.text_size),

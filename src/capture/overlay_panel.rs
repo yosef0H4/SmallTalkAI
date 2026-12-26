@@ -6,6 +6,7 @@
 //! without a window.
 
 use super::overlay_model::{is_shortcut_row, Look, NoticeLevel, OverlayView, BAR_COUNT};
+use crate::common::{colors, dictation_waveform};
 use crate::localization::Locale;
 
 pub struct Palette {
@@ -16,28 +17,28 @@ pub struct Palette {
     pub error: u32,
 }
 
+const ERROR_RED: u32 = 0xc9545c;
 const LIGHT: Palette = Palette {
     background: 0xffffff,
-    ink: 0x17161f,
-    outline: 0x1d1c26,
-    bars: 0x22508a,
-    error: 0xc9545c,
+    ink: colors::LIGHT.ink,
+    outline: colors::LIGHT.dk,
+    bars: colors::LIGHT.blue,
+    error: ERROR_RED,
 };
-// The darker 3b7ab8 blue has under 3:1 contrast on this background.
+// The darker blue has under 3:1 contrast on this background.
 const DARK: Palette = Palette {
-    background: 0x383746,
-    ink: 0xf7f3ea,
-    outline: 0x101018,
-    bars: 0xa9c6e6,
-    error: 0xc9545c,
+    background: colors::DARK.face,
+    ink: colors::DARK.ink,
+    outline: colors::DARK.dk,
+    bars: colors::DARK.thumb,
+    error: ERROR_RED,
 };
-
 const OLED: Palette = Palette {
-    background: 0x000000,
-    ink: 0xf7f3ea,
+    background: colors::OLED.face,
+    ink: colors::OLED.ink,
     outline: 0x4a4858,
-    bars: 0xa9c6e6,
-    error: 0xc9545c,
+    bars: colors::OLED.thumb,
+    error: ERROR_RED,
 };
 
 pub fn palette(look: Look) -> &'static Palette {
@@ -58,9 +59,6 @@ const ICON_GAP: i32 = 5;
 const LINE: i32 = 16;
 const ROW_GAP: i32 = 4;
 const COLUMN_GAP: i32 = 14;
-const BAR_WIDTH: i32 = 6;
-const BAR_GAP: i32 = 1;
-const BAR_STEP: i32 = 2;
 const MAX_TEXT_WIDTH: i32 = 400;
 const POINTER_GAP: (i32, i32) = (14, 20);
 
@@ -225,12 +223,12 @@ impl Rows<'_> {
 
     fn bars(&mut self, indicators: &str) {
         let x = self.icon(Icon::App);
-        let height = px(BAR_STEP, self.dpi) * 7;
+        let (width, height) =
+            dictation_waveform::drawing_size(BAR_COUNT, |value| px(value, self.dpi));
         let rect = Rect {
             x,
             y: self.y + (self.line - height) / 2,
-            width: px(BAR_WIDTH, self.dpi) * BAR_COUNT as i32
-                + px(BAR_GAP, self.dpi) * (BAR_COUNT as i32 - 1),
+            width,
             height,
         };
         self.panel.bars = Some(rect);
@@ -422,14 +420,14 @@ impl Canvas<'_> {
         let Some(area) = panel.bars else { return };
         let palette = palette(panel.look);
         self.fill(area, palette.background);
-        let width = px(BAR_WIDTH, panel.dpi);
-        for index in 0..BAR_COUNT {
-            let height =
-                px(BAR_STEP, panel.dpi) * (((waveform >> (index * 3)) & 7).min(6) as i32 + 1);
+        let heights = (0..BAR_COUNT).map(|index| ((waveform >> (index * 3)) & 7).min(6) as i32 + 1);
+        for [x, y, width, height] in
+            dictation_waveform::drawing(heights, |value| px(value, panel.dpi))
+        {
             self.fill(
                 Rect {
-                    x: area.x + index as i32 * (width + px(BAR_GAP, panel.dpi)),
-                    y: area.bottom() - height,
+                    x: area.x + x,
+                    y: area.y + y,
                     width,
                     height,
                 },
@@ -438,7 +436,6 @@ impl Canvas<'_> {
         }
     }
 
-    /// Scales a square drawing by area, so whole multiples stay hard-edged.
     fn icon(&mut self, icon: Icon, rect: Rect, palette: &Palette) {
         let drawn = |art: &[&str; 16], x: i32, y: i32| match art[y as usize].as_bytes()[x as usize]
         {

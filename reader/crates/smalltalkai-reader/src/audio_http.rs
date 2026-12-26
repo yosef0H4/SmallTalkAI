@@ -101,9 +101,12 @@ mod tests {
         reply.read_line(&mut line)?;
         let mut chunk = vec![0; usize::from_str_radix(line.trim(), 16)?];
         reply.read_exact(&mut chunk)?;
+        let event = std::str::from_utf8(&chunk)?;
+        let event = event.strip_prefix("data: ").unwrap();
+        assert!(event.ends_with("\n\n"));
         assert_eq!(
-            std::str::from_utf8(&chunk)?,
-            "data: {\"type\":\"transcript.text.delta\",\"delta\":\"first\"}\n\n"
+            serde_json::from_str::<Value>(event)?,
+            serde_json::json!({"type":"transcript.text.delta","delta":"first"})
         );
         finish.send(())?;
         sender.join().unwrap()?;

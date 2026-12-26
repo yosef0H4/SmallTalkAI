@@ -1,6 +1,6 @@
 ---
 name: smalltalkai
-description: Control the SmallTalkAI desktop app. Use to turn live subtitles on or off, change any of its settings (subtitle look, voice typing, shortcuts, reading aloud), download or switch its models, read text aloud, give a spoken task update, transcribe audio or video, or read text in an image.
+description: Control the SmallTalkAI desktop app. Use to turn live subtitles on or off, change any of its settings (subtitle look, voice typing, VR keyboard, shortcuts, reading aloud), download or switch its models, read text aloud, give a spoken task update, transcribe audio or video, or read text in an image.
 ---
 
 # SmallTalkAI
@@ -25,7 +25,7 @@ Every setting is in one JSON file. The running app reloads it when it is saved.
 2. Edit only the values that were asked for, and keep the rest of the file. A setting that is left out has its default value.
 3. Run `config check`. It names mistakes and settings that do not exist. Fix them before you report success.
 
-Subtitles are under `subtitles`, voice typing under `speech`, `output` and `cleanup`, shortcuts under `general`, reading aloud and image text under `reading`. Keys for online services are never in this file: ask the user to enter them in Settings.
+Subtitles are under `subtitles`, voice typing under `speech`, `output` and `cleanup`, shortcuts under `general`, reading aloud and image text under `reading`, the keyboard and subtitles in a VR headset under `vr` (`vr.enabled` turns them on; they need SteamVR). Keys for online services are never in this file: ask the user to enter them in Settings.
 
 ## Models
 

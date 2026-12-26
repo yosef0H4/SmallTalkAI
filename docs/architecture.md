@@ -295,7 +295,7 @@ Automatic local Paddle OCR uses CPU. Explicit GPU mode uses the selected CUDA or
 
 KDE read-along binds the visible window from KWin stacking order, restricted to the current desktop/activity. Keyboard page turns use a persistent keyboard-only RemoteDesktop session with a private restore token; authorization happens before narration. Focus loss or minimization waits for the exact window to return without stealing focus, and explicit Pause blocks new key presses. Empty OCR frames are recaptured briefly before a final error; unchanged text retains bounded configured key retries. Region-click actions retain the guarded ydotool path.
 
-The General page has one box for text, pictures and audio (`text_page` in `settings/src/pages.rs`). Files opened there go through the `reader-ocr` and `reader-transcribe` operations. Text and WAV files are written only by an explicit save, into Downloads, and never replace a file.
+The General page has one box for text, pictures and audio (`text_page` in `settings/src/pages/general.rs`). Files opened there go through the `reader-ocr` and `reader-transcribe` operations. Text and WAV files are written only by an explicit save, into Downloads, and never replace a file.
 
 `reader_core::launch` decides which speech or OCR worker to start, with which arguments, and how text is cut into spoken units. `smalltalkai-tts --plan` answers the same questions as JSON for the Android app, which runs the same worker programs. Rules for cutting, joining and summarising live dictation chunks are in `src/infer/chunks.rs` and are shared too.
 

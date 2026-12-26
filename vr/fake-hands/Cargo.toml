@@ -1,0 +1,11 @@
+[package]
+name = "smalltalkai-fake-hands"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Two controllers for SteamVR that a test script moves and presses"
+
+[lib]
+name = "driver_fakehands"
+crate-type = ["cdylib"]

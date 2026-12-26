@@ -369,18 +369,7 @@ fn write_pcm_wav_range(
         .write(true)
         .create_new(true)
         .open(output)?;
-    target.write_all(b"RIFF")?;
-    target.write_all(&(36_u32 + data_bytes).to_le_bytes())?;
-    target.write_all(b"WAVEfmt ")?;
-    target.write_all(&16_u32.to_le_bytes())?;
-    target.write_all(&1_u16.to_le_bytes())?;
-    target.write_all(&1_u16.to_le_bytes())?;
-    target.write_all(&SAMPLE_RATE.to_le_bytes())?;
-    target.write_all(&(SAMPLE_RATE * 2).to_le_bytes())?;
-    target.write_all(&2_u16.to_le_bytes())?;
-    target.write_all(&16_u16.to_le_bytes())?;
-    target.write_all(b"data")?;
-    target.write_all(&data_bytes.to_le_bytes())?;
+    target.write_all(&crate::common::wav::header(SAMPLE_RATE, data_bytes))?;
     file.seek(SeekFrom::Start(data_offset + start * 2))?;
     let mut left = data_bytes as usize;
     let mut buffer = [0_u8; 64 * 1024];

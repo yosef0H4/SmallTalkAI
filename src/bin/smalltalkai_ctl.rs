@@ -790,6 +790,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_installer_uses_commands_that_exist() {
+        let setup = include_str!("../../resources/smalltalkai.iss");
+        let (_, after) = setup.split_once("runtime\\smalltalkai-ctl.exe'),").unwrap();
+        let line = after.split('\'').nth(1).unwrap();
+        let (command, input) = line.split_once(" \"").unwrap();
+        let input = input.trim_end_matches('"').replace("\\\"", "\"");
+        let words = std::iter::once("smalltalkai-ctl").chain(command.split(' '));
+        assert!(Args::try_parse_from(words.chain([input.as_str()])).is_ok());
+        let body: serde_json::Value = serde_json::from_str(&input).unwrap();
+        let changes = body["changes"].as_object().unwrap();
+        let mut config = AppConfig::default();
+        let changes = changes
+            .iter()
+            .map(|(key, value)| (key.as_str(), value.clone()));
+        config.set(changes).unwrap();
+        assert!(config.general.start_at_login);
+    }
+
+    #[test]
     fn administration_and_shell_commands_parse() {
         assert!(Args::try_parse_from(["smalltalkai-ctl", "config", "check"]).is_ok());
         assert!(Args::try_parse_from(["smalltalkai-ctl", "assets", "list"]).is_ok());

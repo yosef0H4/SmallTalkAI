@@ -1,5 +1,7 @@
 //! Host bridge to the optional reading controller. No inference runs here.
 use anyhow::{Context, Result};
+#[cfg(windows)]
+pub use reader_core::local_client::clipboard_text;
 use reader_core::AppConfig;
 use serde_json::{json, Value};
 use std::path::PathBuf;
@@ -137,7 +139,7 @@ fn ask_running_reader(
         }
         #[cfg(windows)]
         ["read-clipboard"] => {
-            let text = reader_core::local_client::clipboard_text()?;
+            let text = clipboard_text()?;
             let reply = read_text(profile, "clipboard", &text, None)?;
             return Ok(reply.map(|reply| reply.message));
         }

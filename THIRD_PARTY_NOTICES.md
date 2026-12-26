@@ -13,6 +13,16 @@ Vulkan and Sherpa-ONNX CPU shared-library releases.
 
 The Android keyboard is built on **[Shebang DevBoard](https://github.com/aquilaelabs/Shebang-DevBoard)** by Stencil923 (aquilaelabs), Copyright (c) 2026 Stencil923, under the MIT license in [`android/keyboard/LICENSE`](android/keyboard/LICENSE). Its word lists and models, and the Arabic and emoji data added to it, have [notices of their own](android/keyboard/THIRD_PARTY_NOTICES.md).
 
+The keyboard in VR uses the same word lists, and its typing rules follow the same code.
+
+## VR
+
+SteamVR is used through its own library, which is not included. The numbers and layouts that
+`vr/src/openvr.rs` needs come from the header of [OpenVR](https://github.com/ValveSoftware/openvr),
+Copyright (c) 2015, Valve Corporation, under the BSD 3-Clause license. Text is drawn with
+[cosmic-text](https://github.com/pop-os/cosmic-text), and the pictures on the keys with
+[zeno](https://github.com/dfrg/zeno) (both MIT or Apache-2.0).
+
 ## Optional packaged runtime components
 
 - AutoHotkey v2 runtime (GPL-2.0), an unmodified separate program that runs the tray and shortcut scripts, when included in a packaged build.

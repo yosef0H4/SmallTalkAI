@@ -21,6 +21,8 @@ pub mod remote_stt;
 pub mod settings;
 pub mod shortcuts;
 pub mod subtitles;
+#[cfg(any(windows, target_os = "linux"))]
+pub mod vr;
 
 pub mod reader;
 

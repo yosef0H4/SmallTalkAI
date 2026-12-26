@@ -29,7 +29,7 @@ cargo +1.99.0 build --release --locked --jobs "${CARGO_BUILD_JOBS:-2}" \
   --bin smalltalkai-linux --bin smalltalkai-capture --bin smalltalkai-infer \
   --bin smalltalkai-ctl --bin smalltalkai-settings --bin smalltalkai-reader-hud
 cargo +1.99.0 build --release --locked --jobs "${CARGO_BUILD_JOBS:-2}" \
-  -p smalltalkai-reader -p smalltalkai-readerctl -p smalltalkai-tts -p smalltalkai-ocr
+  -p smalltalkai-reader -p smalltalkai-readerctl -p smalltalkai-tts -p smalltalkai-ocr -p smalltalkai-vr
 
 stage="$work/stage"
 app="$stage/usr/lib/smalltalkai"
@@ -39,7 +39,7 @@ mkdir -p "$stage/usr/bin" "$app" \
   "$stage/usr/lib/systemd/user" "$stage/usr/share/licenses/smalltalkai"
 install -m 0755 packaging/linux/smalltalkai "$stage/usr/bin/smalltalkai"
 ln -s ../lib/smalltalkai/smalltalkai-ctl "$stage/usr/bin/smalltalkai-ctl"
-for binary in smalltalkai-linux smalltalkai-capture smalltalkai-infer smalltalkai-ctl smalltalkai-settings smalltalkai-reader smalltalkai-readerctl smalltalkai-tts smalltalkai-ocr smalltalkai-reader-hud; do
+for binary in smalltalkai-linux smalltalkai-capture smalltalkai-infer smalltalkai-ctl smalltalkai-settings smalltalkai-reader smalltalkai-readerctl smalltalkai-tts smalltalkai-ocr smalltalkai-reader-hud smalltalkai-vr; do
   install -m 0755 "$CARGO_TARGET_DIR/release/$binary" "$app/$binary"
 done
 "$app/smalltalkai-ctl" assets stage-bundled "$app/bundled-runtimes"
@@ -51,6 +51,7 @@ python3 scripts/build-dawn-runtime.py --work /work/dawn-runtime \
   --bundle "$app/bundled-runtimes/paddle-webgpu-linux" --jobs "${CARGO_BUILD_JOBS:-2}" "${dawn_args[@]}"
 bash scripts/build-sherpa-webgpu.sh "$app/smalltalkai-ctl" "$app/sherpa-webgpu"
 install -m 0755 resources/bin/smalltalkai-paste "$app/smalltalkai-paste"
+for file in android/keyboard/src/main/assets/dict/*; do install -D -m 0644 "$file" "$app/words/$(basename "$file")"; done
 install -D -m 0644 fixtures/parakeet-smoke.wav "$app/fixtures/parakeet-smoke.wav"
 install -D -m 0644 fixtures/asr/arabic-sa.wav "$app/fixtures/asr/arabic-sa.wav"
 install -m 0644 packaging/linux/io.github.yosef0H4.smalltalkai.desktop "$stage/usr/share/applications/"
@@ -58,6 +59,8 @@ install -m 0644 packaging/linux/smalltalkai-reader.desktop "$stage/usr/share/app
 cp -a icons/hicolor/. "$stage/usr/share/icons/hicolor/"
 install -m 0644 packaging/linux/smalltalkai-linux.service "$stage/usr/lib/systemd/user/"
 install -m 0644 packaging/linux/smalltalkai-server.service "$stage/usr/lib/systemd/user/"
+install -m 0644 android/keyboard/THIRD_PARTY_NOTICES.md "$stage/usr/share/licenses/smalltalkai/Keyboard-NOTICES.md"
+install -m 0644 android/keyboard/LICENSE "$stage/usr/share/licenses/smalltalkai/Keyboard-LICENSE.txt"
 install -m 0644 LICENSE "$stage/usr/share/licenses/smalltalkai/"
 install -m 0644 THIRD_PARTY_NOTICES.md "$stage/usr/share/licenses/smalltalkai/"
 install -m 0644 assets/catalog/downloads.json "$app/downloads.json"

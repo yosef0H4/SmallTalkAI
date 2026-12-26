@@ -7,6 +7,8 @@ use rune::{
     Live, OverscrollBehavior, Pixels, ScrollPos, ScrollSpec, Shape, Side, TextEdit, TextStyle, Tx,
 };
 use serde_json::Value;
+use smalltalkai::common::colors::{self, Colors};
+use smalltalkai::common::dictation_waveform;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -40,50 +42,26 @@ pub struct Theme {
     pub bar: Color,
     pub dark: bool,
 }
-pub const LIGHT: Theme = Theme {
-    face: hx(0xDAD6D0),
-    hi: hx(0xFFFEFA),
-    lt: hx(0xE9E6E1),
-    sh: hx(0x8E8A8C),
-    dk: hx(0x1D1C26),
-    field: hx(0xFFFDF6),
-    ink: hx(0x17161F),
-    off: hx(0x6F6B72),
-    blue: hx(0x22508A),
-    thumb: hx(0xB4C9E4),
-    bar: hx(0xB2ADA8),
-    dark: false,
-};
-pub const DARK: Theme = Theme {
-    face: hx(0x383746),
-    hi: hx(0x6D6B80),
-    lt: hx(0x494859),
-    sh: hx(0x242330),
-    dk: hx(0x101018),
-    field: hx(0x1F1E2A),
-    ink: hx(0xF7F3EA),
-    off: hx(0xA19EAD),
-    blue: hx(0x3B7AB8),
-    thumb: hx(0xA9C6E6),
-    bar: hx(0x22212C),
-    dark: true,
-};
-/// Black, for screens that turn black pixels off. The outer edges are light, or a button would have none below it.
-pub const OLED: Theme = Theme {
-    face: hx(0x000000),
-    hi: hx(0x5C5A70),
-    lt: hx(0x1C1B24),
-    sh: hx(0x121118),
-    dk: hx(0x34323F),
-    field: hx(0x000000),
-    ink: hx(0xF7F3EA),
-    off: hx(0x9A97A6),
-    blue: hx(0x2F669E),
-    thumb: hx(0xA9C6E6),
-    bar: hx(0x000000),
-    dark: true,
-};
-pub const WHITE: Color = hx(0xFFFDF6);
+const fn theme_of(colors: Colors, bar: u32, dark: bool) -> Theme {
+    Theme {
+        face: hx(colors.face),
+        hi: hx(colors.hi),
+        lt: hx(colors.lt),
+        sh: hx(colors.sh),
+        dk: hx(colors.dk),
+        field: hx(colors.field),
+        ink: hx(colors.ink),
+        off: hx(colors.off),
+        blue: hx(colors.blue),
+        thumb: hx(colors.thumb),
+        bar: hx(bar),
+        dark,
+    }
+}
+pub const LIGHT: Theme = theme_of(colors::LIGHT, 0xB2ADA8, false);
+pub const DARK: Theme = theme_of(colors::DARK, 0x22212C, true);
+pub const OLED: Theme = theme_of(colors::OLED, 0x000000, true);
+pub const WHITE: Color = hx(colors::ON_BLUE);
 
 thread_local! {
     static NARROW: Cell<bool> = const { Cell::new(false) };
@@ -1590,20 +1568,15 @@ pub fn table(
 /// `▁▂▃▅▃▂▁` drawn as whole pixels.
 pub fn wave(levels: &str) -> El {
     let th = theme();
-    let heights: Vec<f32> = levels
-        .chars()
-        .filter(|c| ('▁'..='█').contains(c))
-        .map(|c| (c as u32 - '▁' as u32 + 1) as f32 * 2.0)
-        .collect();
-    el().h(16.0)
-        .w(heights.len() as f32 * 7.0)
+    let heights = dictation_waveform::heights(levels).unwrap_or_default();
+    let (width, height) = dictation_waveform::drawing_size(heights.len(), |value| value);
+    el().h(height as f32)
+        .w(width as f32)
         .shrink_by(0.0)
         .shape_with(move |_, _| {
-            heights
-                .iter()
-                .enumerate()
-                .fold(Shape::new(), |shape, (i, h)| {
-                    shape.rect([i as f32 * 7.0, 16.0 - h, 6.0, *h], th.blue)
+            dictation_waveform::drawing(heights.iter().copied(), |value| value)
+                .fold(Shape::new(), |shape, block| {
+                    shape.rect(block.map(|value| value as f32), th.blue)
                 })
         })
 }

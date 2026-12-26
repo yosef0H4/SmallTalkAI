@@ -1,4 +1,5 @@
 //! Runs the subtitles inside the background service.
+use super::board::CAPTIONS;
 use super::live::{Caption, Live};
 use super::panel::{Look, Touched};
 use super::window::Window;
@@ -120,6 +121,7 @@ impl Drop for Subtitles {
             ..Default::default()
         });
         self.window.show(Caption::default());
+        CAPTIONS.off();
         self.commands = None;
         // The thread may be waiting for a model that is loading or stuck.
         if self
@@ -168,7 +170,13 @@ struct Running {
     session: u64,
 }
 impl Running {
+    fn show(&mut self, caption: Caption) {
+        self.window.show(caption.clone());
+        CAPTIONS.show(caption.clone());
+        self.shown = caption;
+    }
     fn run(mut self, commands: &Receiver<Command>, news: &impl Fn(News)) -> Result<()> {
+        CAPTIONS.show(Caption::default());
         let mut status_until = Some(self.load()?);
 
         let (mut handle, mut samples) = self.listen();
@@ -305,8 +313,7 @@ impl Running {
                 status_until = None;
             }
             if status_until.is_none() && caption != self.shown {
-                self.window.show(caption.clone());
-                self.shown = caption;
+                self.show(caption);
             }
             self.worker.shutdown_if_idle(false)?;
         }
@@ -338,8 +345,7 @@ impl Running {
             settled: String::new(),
             unsure: text.to_owned(),
         };
-        self.window.show(caption.clone());
-        self.shown = caption;
+        self.show(caption);
     }
 
     fn listen(&self) -> (Option<SoundHandle>, Receiver<Vec<i16>>) {

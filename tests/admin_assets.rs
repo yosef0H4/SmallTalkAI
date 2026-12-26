@@ -137,10 +137,12 @@ fn settings_change_in_the_file_and_mistakes_are_named() {
             .output()
             .unwrap();
         let text = |bytes| String::from_utf8(bytes).unwrap();
-        (
-            output.status.success(),
-            text(output.stdout) + &text(output.stderr),
-        )
+        // A graphics driver may write a warning of its own next to a good answer.
+        if output.status.success() {
+            (true, text(output.stdout))
+        } else {
+            (false, text(output.stdout) + &text(output.stderr))
+        }
     };
     let in_use = || {
         let (good, answer) = run(&["assets", "list", "--for", "subtitles"]);

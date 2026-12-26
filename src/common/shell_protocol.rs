@@ -98,6 +98,12 @@ pub enum ShellCommand {
         #[serde(default)]
         locked: Option<bool>,
     },
+    /// The caption shown now, or the next one when `after` is the count of this one.
+    Captions {
+        after: u64,
+        #[serde(default)]
+        wait_ms: u64,
+    },
     RefreshShortcuts,
     Cancel,
     PollEvents {

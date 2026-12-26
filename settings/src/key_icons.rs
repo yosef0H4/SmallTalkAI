@@ -67,4 +67,49 @@ pub static KEY_ICONS: &[Icon] = &[
         view: 24.0,
         body: r#"<path d="M8 5H4v16h16V5h-4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="square"/><path d="M8 3h8v4H8z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="square"/><path d="M8 12h8M8 16h8" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="square"/>"#,
     },
+    Icon {
+        name: "win",
+        view: 24.0,
+        body: r#"<path d="M3 3h8v8H3zM13 3h8v8h-8zM3 13h8v8H3zM13 13h8v8h-8z" fill="currentColor"/>"#,
+    },
+    Icon {
+        name: "print_screen",
+        view: 24.0,
+        body: r#"<path d="M3 8V3h5M16 3h5v5M21 16v5h-5M8 21H3v-5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="square"/><path d="M12 8.5a3.5 3.5 0 1 0 0.01 0z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="square"/>"#,
+    },
+    Icon {
+        name: "menu",
+        view: 24.0,
+        body: r#"<path d="M5 3h14v18H5z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="square"/><path d="M8.5 8h7M8.5 12h7M8.5 16h7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="square"/>"#,
+    },
+    Icon {
+        name: "play_pause",
+        view: 24.0,
+        body: r#"<path d="M3 5l9 7l-9 7z" fill="currentColor"/><path d="M14 5h2.5v14H14zM18.5 5H21v14h-2.5z" fill="currentColor"/>"#,
+    },
+    Icon {
+        name: "previous",
+        view: 24.0,
+        body: r#"<path d="M20 4v16L8 12z" fill="currentColor"/><path d="M5 4v16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="square"/>"#,
+    },
+    Icon {
+        name: "next",
+        view: 24.0,
+        body: r#"<g transform="translate(24 0) scale(-1 1)"><path d="M20 4v16L8 12z" fill="currentColor"/><path d="M5 4v16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="square"/></g>"#,
+    },
+    Icon {
+        name: "mute",
+        view: 24.0,
+        body: r#"<path d="M2.5 9h4l5-4.5v15L6.5 15h-4z" fill="currentColor"/><path d="M15.5 9.5l5 5M20.5 9.5l-5 5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="square"/>"#,
+    },
+    Icon {
+        name: "volume_down",
+        view: 24.0,
+        body: r#"<path d="M2.5 9h4l5-4.5v15L6.5 15h-4z" fill="currentColor"/><path d="M15 9.5a3.5 3.5 0 0 1 0 5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="square"/>"#,
+    },
+    Icon {
+        name: "volume_up",
+        view: 24.0,
+        body: r#"<path d="M2.5 9h4l5-4.5v15L6.5 15h-4z" fill="currentColor"/><path d="M15 9.5a3.5 3.5 0 0 1 0 5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="square"/><path d="M17.5 6.5a7.5 7.5 0 0 1 0 11" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="square"/>"#,
+    },
 ];

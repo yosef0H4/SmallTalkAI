@@ -236,6 +236,12 @@ check against the provider in the ignored local `.env`, run
 `python scripts/test-cleanup-live.py`. It prints each answer for review, and is not part of
 the normal validation because answers vary.
 
+## VR
+
+`uv run scripts/vr-test.py` uses the VR keyboard and subtitles like a person, in a private SteamVR
+with two pretend controllers and no headset. `--shots FOLDER` saves what the headset would show,
+and `--game "PROGRAM|OPTION"` does it inside a game. See [VR](vr.md).
+
 ## Linux X11 shortcut E2E
 
 Run `python3 scripts/test-linux-abort.py` after building `smalltalkai-linux`,

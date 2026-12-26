@@ -2,6 +2,7 @@
 //!
 //! They run on their own thread with their own speech worker, so dictation keeps its model and
 //! its speed, and nothing of this exists while they are off.
+pub mod board;
 pub mod live;
 #[cfg(any(windows, target_os = "linux"))]
 pub mod panel;

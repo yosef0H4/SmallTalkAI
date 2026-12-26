@@ -114,7 +114,7 @@ if ((Get-Item -LiteralPath $DesktopExe).VersionInfo.FileDescription -ne 'SmallTa
     throw 'SmallTalkAI.exe has incorrect process metadata'
 }
 
-foreach ($Name in @('smalltalkai-capture.exe','smalltalkai-infer.exe','smalltalkai-ctl.exe','smalltalkai-settings.exe','smalltalkai-reader.exe','smalltalkai-readerctl.exe','smalltalkai-tts.exe','smalltalkai-ocr.exe','smalltalkai-reader-hud.exe')) {
+foreach ($Name in @('smalltalkai-capture.exe','smalltalkai-infer.exe','smalltalkai-ctl.exe','smalltalkai-settings.exe','smalltalkai-reader.exe','smalltalkai-readerctl.exe','smalltalkai-tts.exe','smalltalkai-ocr.exe','smalltalkai-reader-hud.exe','smalltalkai-vr.exe')) {
     Copy-Item -LiteralPath (Join-Path $ResolvedTargetDir "release\$Name") -Destination $Runtime -Force
 }
 $BundledRuntimeIds = @('parakeet-vulkan-windows', 'crispasr-cpu-windows', 'crispasr-vulkan-windows', 'sherpa-cpu-windows', 'paddle-webgpu-windows')
@@ -140,6 +140,8 @@ Copy-Item -LiteralPath (Join-Path $SherpaSource 'build/_deps/espeak_ng-src/COPYI
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'build-sherpa-webgpu.ps1') -Destination $SherpaDirectory
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'sherpa-webgpu.patch') -Destination $SherpaDirectory
 Copy-Item -LiteralPath (Join-Path $Root 'assets\language\lid.176.ftz') -Destination $Runtime -Force
+# The keyboard in VR suggests the same words as the one on Android.
+Copy-Item -LiteralPath (Join-Path $Root 'android\keyboard\src\main\assets\dict') -Destination (Join-Path $Runtime 'words') -Recurse -Force
 Copy-Item -LiteralPath (Join-Path $Root 'LICENSE') -Destination $Portable -Force
 New-Item -ItemType Directory -Path (Join-Path $Portable 'licenses') -Force | Out-Null
 Copy-Item -LiteralPath (Join-Path $Root 'assets\language\LICENSE-CC-BY-SA-3.0.txt') -Destination (Join-Path $Portable 'licenses') -Force
@@ -147,6 +149,8 @@ Copy-Item -LiteralPath (Join-Path $Root 'assets\language\ATTRIBUTION.md') -Desti
 Copy-Item -LiteralPath (Join-Path $Root 'assets\fonts\LICENSE-NotoSansArabic.txt') -Destination (Join-Path $Portable 'licenses') -Force
 Copy-Item -LiteralPath (Join-Path $Root 'assets\fonts\LICENSE-JetBrainsMono.txt') -Destination (Join-Path $Portable 'licenses') -Force
 Copy-Item -LiteralPath (Join-Path $Root 'THIRD_PARTY_NOTICES.md') -Destination $Portable -Force
+Copy-Item -LiteralPath (Join-Path $Root 'android\keyboard\THIRD_PARTY_NOTICES.md') -Destination (Join-Path $Portable 'licenses\Keyboard-NOTICES.md') -Force
+Copy-Item -LiteralPath (Join-Path $Root 'android\keyboard\LICENSE') -Destination (Join-Path $Portable 'licenses\Keyboard-LICENSE.txt') -Force
 Copy-Item -LiteralPath (Join-Path $Root 'START_HERE.txt') -Destination $Portable -Force
 New-Item -ItemType Directory -Path (Join-Path $Runtime 'fixtures') -Force | Out-Null
 Copy-Item -LiteralPath (Join-Path $Root 'fixtures\parakeet-smoke.wav') -Destination (Join-Path $Runtime 'fixtures') -Force
@@ -182,6 +186,9 @@ $Required = @(
     'runtime\smalltalkai-tts.exe',
     'runtime\smalltalkai-ocr.exe',
     'runtime\smalltalkai-reader-hud.exe',
+    'runtime\smalltalkai-vr.exe',
+    'runtime\words\en_words.txt',
+    'runtime\words\ar_words.txt',
     'runtime\fixtures\parakeet-smoke.wav'
 )
 foreach ($RelativePath in $Required) { Require-File (Join-Path $Portable $RelativePath) }
@@ -214,7 +221,12 @@ foreach ($Output in @($Setup, $Zip)) {
 }
 $InnoArguments = @("/DSmallTalkAIVersion=$PackageVersion")
 if ($Quick) { $InnoArguments += '/DQuick' }
-& $Iscc @InnoArguments $InnoScript
+# A virus scanner can hold the unfinished installer for a moment, and then Inno Setup gives up.
+foreach ($Try in 1..3) {
+    & $Iscc @InnoArguments $InnoScript
+    if ($LASTEXITCODE -eq 0) { break }
+    Start-Sleep -Seconds 3
+}
 if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
 Require-File $Setup
 if ($SigningCertificateThumbprint) { Sign-AppFile $Setup }

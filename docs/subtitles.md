@@ -16,6 +16,8 @@ The color of the words can be chosen, and what is around them: an outline, a sha
 with its own color and thickness. There can also be a box behind them, in any color and strength.
 Transparency fades all of it together, up to 90%, so that what is behind stays visible.
 
+In a headset they can also be shown [inside SteamVR](vr.md).
+
 The lock is optional. It keeps them in place and lets everything through. Lock them on the
 subtitles, in Settings or with a shortcut; unlock them in Settings or with a shortcut.
 

@@ -3,7 +3,8 @@
 Usage: python android/tools/icons.py
 
 Each icon is a few lines on a 24 by 24 grid, in one colour. They become vector drawables, so they
-are smooth at every size and Android can tint them. Settings gets those of the top row, to show it as it is.
+are smooth at every size and Android can tint them. Settings gets those of the rows that can be changed, and the
+VR keyboard those of its keys.
 """
 from pathlib import Path
 
@@ -63,16 +64,60 @@ GLYPHS = {
     "download": ["M12 3v12", "M7 10.5l5 5l5-5", "M4 20h16"],
 }
 
+# Keys that only the desktop's keyboard in VR has.
+SPEAKER = "fill:M2.5 9h4l5-4.5v15L6.5 15h-4z"
+LENS = ["M10 4a6.5 6.5 0 1 0 0.01 0z", "M15 15L21 21"]
+DESKTOP = {
+    "volume_down": [SPEAKER, "M15 9.5a3.5 3.5 0 0 1 0 5"],
+    "volume_up": [SPEAKER, "M15 9.5a3.5 3.5 0 0 1 0 5", "M17.5 6.5a7.5 7.5 0 0 1 0 11"],
+    "mute": [SPEAKER, "M15.5 9.5l5 5M20.5 9.5l-5 5"],
+    "play_pause": ["fill:M3 5l9 7l-9 7z", "fill:M14 5h2.5v14H14zM18.5 5H21v14h-2.5z"],
+    "windows": ["fill:M3 3h8v8H3zM13 3h8v8h-8zM3 13h8v8H3zM13 13h8v8h-8z"],
+    "print_screen": ["M3 8V3h5M16 3h5v5M21 16v5h-5M8 21H3v-5", "M12 8.5a3.5 3.5 0 1 0 0.01 0z"],
+    "menu_key": ["M5 3h14v18H5z", "M8.5 8h7M8.5 12h7M8.5 16h7"],
+    "keyboard": ["M2 6h20v12H2z", "M6 10h1M9.7 10h1M13.4 10h1M17 10h1M8 14h8"],
+    "smaller": [*LENS, "M7 10.5h6"],
+    "larger": [*LENS, "M7 10.5h6M10 7.5v6"],
+    "narrower": ["M12 4v16", "M2 12h6.5M5.5 8.5L9 12l-3.5 3.5", "M22 12h-6.5M18.5 8.5L15 12l3.5 3.5"],
+    "wider": ["M12 4v16", "M9 12H2.5M5.5 8.5L2 12l3.5 3.5", "M15 12h6.5M18.5 8.5L22 12l-3.5 3.5"],
+    # A checkerboard is what pictures show behind them where they are transparent.
+    "fainter": ["M4 4h16v16H4z", "fill:M4 4h5.3v5.3H4zM14.7 4H20v5.3h-5.3zM9.3 9.3h5.4v5.4H9.3zM4 14.7h5.3V20H4zM14.7 14.7H20V20h-5.3z"],
+    "clearer": ["fill:M3 3h18v18H3z"],
+    "reset": ["M4.5 3.5v5.5H10", "M5 9a7.7 7.7 0 1 1-0.6 5"],
+    "flatter": ["M3 8h18v8.5H3z"],
+    "bent": ["M3 5.5c5.5 3.5 12.5 3.5 18 0v10c-5.5 3.5-12.5 3.5-18 0z"],
+    "chat": ["M3 4h18v12.5H11L6.5 21v-4.500H3z", "M7.5 10.3h1M11.5 10.3h1M15.5 10.3h1"],
+    "float": ["M3 4h14v9H3z", "M20.500 9v10.500H8"],
+    "watch": ["M6.5 7h11v10h-11z", "M9 7V2.5h6V7M9 17v4.5h6V17", "M12 9.8V12.2h2.2"],
+    "lock": ["M5 11h14v9.5H5z", "M8 11V7.500a4 4 0 0 1 8 0V11"],
+    "unlock": ["M5 11h14v9.5H5z", "M8 11V7a4 4 0 0 1 7.700-1.500"],
+    "move": ["M12 3v18M3 12h18", "M9 5.5l3-3l3 3M9 18.5l3 3l3-3M5.5 9l-3 3l3 3M18.5 9l3 3l-3 3"],
+}
+
 # These are other icons turned around.
 MIRRORED = {"redo": "undo", "hand_right": "hand_left", "skip": "previous"}
 
-# The buttons of the top row that are pictures (`android.top_bar`), and their icons.
+# The buttons of the rows that can be changed (`android.top_bar`, `vr.keyboard_bar`) and are pictures.
 BUTTONS = {
     "talk": "record", "repeat": "repeat", "emoji": "emoji", "clipboard": "clipboard", "hand_left": "hand_left",
     "hand_right": "hand_right", "settings": "settings", "undo": "undo", "redo": "redo", "select_all": "select",
-    "cut": "cut", "copy": "copy", "paste": "paste",
+    "cut": "cut", "copy": "copy", "paste": "paste", "win": "windows", "print_screen": "print_screen",
+    "menu": "menu_key", "play_pause": "play_pause", "previous": "previous", "next": "skip", "mute": "mute",
+    "volume_down": "volume_down", "volume_up": "volume_up",
 }
+# What the VR keyboard draws.
+IN_VR = [
+    "record", "repeat", "emoji", "undo", "redo", "select", "cut", "copy", "paste", "delete", "shift", "shift_on",
+    "shift_lock", "menu", "enter", "send", "space", "close", "search", "subtitles", "previous", "skip",
+    "recent", "people", "animals", "food", "travel", "activities", "objects", "symbols", "flags", *DESKTOP,
+]
+VR = Path(__file__).resolve().parents[2] / "vr/src/key_icons.rs"
 SETTINGS = Path(__file__).resolve().parents[2] / "settings/src/key_icons.rs"
+
+
+def lines(name: str) -> list[str]:
+    name = MIRRORED.get(name, name)
+    return GLYPHS.get(name) or DESKTOP[name]
 
 
 def path(line: str) -> str:
@@ -100,7 +145,7 @@ def svg(name: str) -> str:
         if line.startswith("fill:"):
             return f'<path d="{line[5:]}" fill="currentColor"/>'
         return f'<path d="{line}" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="square"/>'
-    body = "".join(map(shape, GLYPHS[MIRRORED.get(name, name)]))
+    body = "".join(map(shape, lines(name)))
     return f'<g transform="translate(24 0) scale(-1 1)">{body}</g>' if name in MIRRORED else body
 
 
@@ -119,7 +164,18 @@ pub static KEY_ICONS: &[Icon] = &[
 """, encoding="utf-8", newline="\n")
 
 
+def write_vr() -> None:
+    def icon(name: str) -> str:
+        shapes = "".join(f'        ({str(line.startswith("fill:")).lower()}, "{line.removeprefix("fill:")}"),\n'
+                         for line in lines(name))
+        return (f"pub static {name.upper()}: Icon = Icon {{\n    mirrored: {str(name in MIRRORED).lower()},\n"
+                f"    lines: &[\n{shapes}    ],\n}};\n")
+    VR.write_text("//! Made by android/tools/icons.py: the pictures on the keys, the same as on the phone.\n"
+                  "use crate::icons::Icon;\n\n" + "".join(map(icon, IN_VR)), encoding="utf-8", newline="\n")
+
+
 if __name__ == "__main__":
+    write_vr()
     write_settings()
     for old in (RES / "drawable").glob("key_*.xml"):
         old.unlink()

@@ -55,14 +55,15 @@ Filename: "{app}\runtime\smalltalkai-ocr.exe"; Parameters: "--help"; WorkingDir:
 Filename: "{app}\SmallTalkAI.exe"; WorkingDir: "{app}"; Description: "Launch SmallTalkAI"; Flags: postinstall nowait skipifsilent
 
 [Code]
+// Only the switch in Settings needs this, so a mistake here does not stop the installation.
 procedure SaveStartupPreference;
 var
   ResultCode: Integer;
 begin
   if not Exec(ExpandConstant('{app}\runtime\smalltalkai-ctl.exe'),
-      'config set general.start_at_login true', ExpandConstant('{app}\runtime'),
+      'settings set "{\"changes\":{\"general.start_at_login\":true}}"', ExpandConstant('{app}\runtime'),
       SW_HIDE, ewWaitUntilTerminated, ResultCode) then
-    RaiseException('Could not start the SmallTalkAI configuration tool: ' + SysErrorMessage(ResultCode));
-  if ResultCode <> 0 then
-    RaiseException('Could not save Start at login (exit code ' + IntToStr(ResultCode) + ').');
+    Log('Could not start the SmallTalkAI configuration tool: ' + SysErrorMessage(ResultCode))
+  else if ResultCode <> 0 then
+    Log('Could not save Start at login (exit code ' + IntToStr(ResultCode) + ').');
 end;

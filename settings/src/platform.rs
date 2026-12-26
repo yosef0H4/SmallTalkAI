@@ -60,6 +60,7 @@ const WITHOUT: &[(&str, &[&str])] = &[
         "android",
         &[
             "win.shortcuts",
+            "win.vr",
             "win.starting",
             "win.caps_tap",
             "win.delivery",

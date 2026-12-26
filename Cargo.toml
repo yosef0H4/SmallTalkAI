@@ -102,7 +102,7 @@ x11rb = { version = "0.14", features = ["xfixes", "xkb"] }
 # `test = false`: a program without tests of its own is not built a second time for `cargo test`.
 [[bin]]
 name = "smalltalkai-capture"
-path = "src/bin/smalltalkai_capture.rs"
+path = "src/bin/smalltalkai_capture/main.rs"
 
 [[bin]]
 name = "smalltalkai-infer"
@@ -115,7 +115,7 @@ path = "src/bin/smalltalkai_ctl.rs"
 
 [[bin]]
 name = "smalltalkai-linux"
-path = "src/bin/smalltalkai_linux.rs"
+path = "src/bin/smalltalkai_linux/main.rs"
 
 [[bin]]
 name = "smalltalkai-launcher"
@@ -135,10 +135,10 @@ test = false
 [workspace]
 resolver = "2"
 exclude = ["vendor/tiny_http"]
-members = ["settings", "showcase/memory-demo", "android/rust", "reader/crates/reader-core", "reader/crates/smalltalkai-tts", "reader/crates/smalltalkai-ocr", "reader/crates/smalltalkai-reader", "reader/crates/smalltalkai-readerctl"]
+members = ["settings", "vr", "vr/fake-hands", "showcase/memory-demo", "android/rust", "reader/crates/reader-core", "reader/crates/smalltalkai-tts", "reader/crates/smalltalkai-ocr", "reader/crates/smalltalkai-reader", "reader/crates/smalltalkai-readerctl"]
 
 # `cargo build --release` makes everything the app and the memory demo need, ready to start.
-default-members = [".", "settings", "showcase/memory-demo", "reader/crates/reader-core", "reader/crates/smalltalkai-tts", "reader/crates/smalltalkai-ocr", "reader/crates/smalltalkai-reader", "reader/crates/smalltalkai-readerctl"]
+default-members = [".", "settings", "vr", "showcase/memory-demo", "reader/crates/reader-core", "reader/crates/smalltalkai-tts", "reader/crates/smalltalkai-ocr", "reader/crates/smalltalkai-reader", "reader/crates/smalltalkai-readerctl"]
 
 [workspace.package]
 version = "0.3.1"

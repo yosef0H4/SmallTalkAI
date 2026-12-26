@@ -12,6 +12,7 @@ pub mod still;
 mod subtitles;
 #[cfg(test)]
 mod sweep;
+mod vr;
 mod window;
 #[cfg(all(windows, feature = "look"))]
 mod window_check;
@@ -634,7 +635,7 @@ macro_rules! scenes {
     ] };
 }
 static SCENES: &[(&str, fn(&mut App))] = scenes![
-    "text" 0 0 "shortcuts" 0 1 "keyboard" 0 2 "floating" 0 3 "look" 0 4
+    "text" 0 0 "shortcuts" 0 1 "keyboard" 0 2 "floating" 0 3 "look" 0 4 "vr" 0 5
     "dictation" 1 0 "paste" 1 1 "cleanup" 1 2
     "read" 2 0 "along" 2 1 "selection" 2 2 "speech" 2 3
     "subtitles" 3 0 "subtitles-look" 3 1

@@ -5,11 +5,11 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 # These only store, print or edit settings.
-ONLY_STORE = {'src/config.rs', 'src/bin/smalltalkai_ctl.rs', 'src/admin.rs'}
+ONLY_STORE = {'src/config.rs', 'src/config/vr.rs', 'src/bin/smalltalkai_ctl.rs', 'src/admin.rs'}
 # The Settings window itself acts on these.
 IN_THE_WINDOW = {'read_on_open', 'setup_done'}
 
-files = subprocess.run(['git', 'ls-files'], cwd=ROOT, capture_output=True, text=True, check=True).stdout
+files = subprocess.run(['git', 'ls-files', '--cached', '--others', '--exclude-standard'], cwd=ROOT, capture_output=True, text=True, check=True).stdout
 code = ''
 for name in files.splitlines():
     path = ROOT / name
@@ -17,6 +17,7 @@ for name in files.splitlines():
     if path.suffix in {'.rs', '.kt', '.java', '.ahk'} and not skipped and path.exists():
         code += path.read_text('utf8', errors='replace')
 config = (ROOT / 'src/config.rs').read_text('utf8').split('\nmod tests')[0]
+config += (ROOT / 'src/config/vr.rs').read_text('utf8')
 
 unread, owner, count = [], '', 0
 for line in config.splitlines():

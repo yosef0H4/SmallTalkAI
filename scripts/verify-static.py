@@ -50,7 +50,7 @@ required_files = [
     "ahk/lib/Config.ahk", "ahk/lib/Hotkeys.ahk", "ahk/lib/IpcClient.ahk",
     "ahk/lib/Logging.ahk", "ahk/lib/ProcessSupervisor.ahk",
     "ahk/lib/TabProtocol.ahk", "ahk/lib/Tray.ahk", "ahk/lib/Typist.ahk", "ahk/lib/Utils.ahk",
-    "src/bin/smalltalkai_capture.rs", "src/bin/smalltalkai_infer.rs", "src/bin/smalltalkai_ctl.rs", "src/bin/smalltalkai_mock_infer.rs",
+    "src/bin/smalltalkai_capture/main.rs", "src/bin/smalltalkai_infer.rs", "src/bin/smalltalkai_ctl.rs", "src/bin/smalltalkai_mock_infer.rs",
     "settings/Cargo.toml", "settings/src/main.rs", "settings/src/lib.rs", "settings/src/pages.rs", "settings/src/words.rs",
     "assets/locales/en.json", "assets/locales/ar.json", "scripts/locales.py",
     "src/capture/audio.rs", "src/capture/inference_supervisor.rs", "src/capture/ipc_server.rs", "src/capture/process.rs",
@@ -123,7 +123,7 @@ for stale_script in [
     if (root / stale_script).exists():
         errors.append(f"stale one-off patch helper remains in active tree: {stale_script}")
 for binary in ["smalltalkai_capture", "smalltalkai_infer", "smalltalkai_ctl"]:
-    if f"src/bin/{binary}.rs" not in required_files:
+    if not {f"src/bin/{binary}.rs", f"src/bin/{binary}/main.rs"} & set(required_files):
         errors.append(f"required split binary not registered in verifier: {binary}")
 
 # Windows visual styles require an embedded Common Controls v6 manifest.
@@ -134,7 +134,7 @@ need("resources/smalltalkai.exe.manifest", 'Microsoft.Windows.Common-Controls', 
 
 # Capture is lightweight and must never load Parakeet.
 active_capture = "\n".join(p.read_text(encoding="utf-8") for p in (root / "src/capture").glob("*.rs"))
-capture_bin = text("src/bin/smalltalkai_capture.rs")
+capture_bin = "\n".join(p.read_text(encoding="utf-8") for p in (root / "src/bin/smalltalkai_capture").glob("*.rs"))
 for needle in ["ParakeetNative", "parakeet_capi_"]:
     if needle in active_capture or needle in capture_bin:
         errors.append(f"capture service imports native Parakeet loader token {needle!r}")
@@ -174,7 +174,7 @@ need("src/cleanup/secrets.rs", "CredWriteW", "secret-tool", "SMALLTALKAI_AI_API_
 forbid("src/config.rs", "pub api_key", "pub access_token", "pub refresh_token")
 forbid("resources/smalltalkai.iss", "Invoke-WebRequest", "exit 0\"\"\"; StatusMsg: \"Downloading recommended speech model")
 forbid("src/config.rs", "supports_vision")
-forbid("src/bin/smalltalkai_capture.rs", "worker.lock().unwrap().worker_pid()", "worker.lock().unwrap().replace_config")
+forbid("src/bin/smalltalkai_capture/control.rs", "worker.lock().unwrap().worker_pid()", "worker.lock().unwrap().replace_config")
 
 # AHK shell owns desktop behavior and supports safe typed or clipboard-backed delivery.
 tray_ahk = text("ahk/lib/Tray.ahk")

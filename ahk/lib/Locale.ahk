@@ -1,5 +1,5 @@
 ; Generated from assets/locales and assets/tray-menu.json. Run python scripts/locales.py.
-; catalog-sha256: 0b0adbdaa6114846ffdcfb692b82521673d9cdbf17aed3c886be7883edef250c
+; catalog-sha256: 37d2f44b7becc952c8ea8ede14116436cb242719b7f16fe11cd1ed49ae381967
 UiSetLanguage(language := "auto") {
     global SmallTalkAIUiLocale
     if language = "auto"
@@ -245,7 +245,38 @@ UiText(id, args := unset) {
         "subtitles.unlocked", "Subtitles unlocked. Point at them to move or resize.",
         "shortcut.subtitles_action", "Turn subtitles on or off",
         "shortcut.subtitles_lock_action", "Lock or unlock the subtitles",
-        "menu.subtitles", "Turn subtitles on or off"
+        "menu.subtitles", "Turn subtitles on or off",
+        "vr.talk", "Talk",
+        "vr.writing", "Writing…",
+        "vr.english", "English",
+        "vr.arabic", "العربية",
+        "vr.copy", "Copy",
+        "vr.paste", "Paste",
+        "vr.cut", "Cut",
+        "vr.undo", "Undo",
+        "vr.redo", "Redo",
+        "vr.all", "All",
+        "vr.emoji_search", "Search emoji",
+        "vr.emoji_none", "No emoji found",
+        "vr.left", "Left",
+        "vr.right", "Right",
+        "vr.float", "Float",
+        "vr.wrist_float", "It stays here. Hold grip on it to move it.",
+        "vr.off", "Off",
+        "vr.lock", "Lock",
+        "vr.unlock", "Unlock",
+        "vr.turn", "Rotation",
+        "vr.ease", "Appears easily",
+        "vr.lock_help", "Hold your hand how you want it, then unlock",
+        "vr.lock_done", "It now comes when your hand is like this",
+        "vr.lock_common", "Hands are often like this in games. Turn it more if it comes by accident.",
+        "vr.wrist_on", "Hold your hand flat and look at it to see the buttons. Grip moves them.",
+        "vr.wrist_off", "SteamVR's menu still has these buttons",
+        "vr.nothing_said", "Nothing was said yet",
+        "vr.word", "Word",
+        "vr.target", "Types in: {place}",
+        "vr.chat", "VRChat chat",
+        "vr.subtitles", "Subtitles"
     )
     static arabic := Map(
         "notice.dictationLanguageFallback", "لا يوجد نموذج للغة {requested}. نستخدم {fallback}.",
@@ -484,7 +515,38 @@ UiText(id, args := unset) {
         "subtitles.unlocked", "تم فتح القفل. أشر إلى الترجمة لنقلها أو تغيير حجمها.",
         "shortcut.subtitles_action", "تشغيل الترجمة أو إيقافها",
         "shortcut.subtitles_lock_action", "قفل الترجمة أو فتحها",
-        "menu.subtitles", "تشغيل الترجمة أو إيقافها"
+        "menu.subtitles", "تشغيل الترجمة أو إيقافها",
+        "vr.talk", "تكلّم",
+        "vr.writing", "يكتب…",
+        "vr.english", "English",
+        "vr.arabic", "العربية",
+        "vr.copy", "نسخ",
+        "vr.paste", "لصق",
+        "vr.cut", "قص",
+        "vr.undo", "تراجع",
+        "vr.redo", "إعادة",
+        "vr.all", "الكل",
+        "vr.emoji_search", "البحث في الرموز",
+        "vr.emoji_none", "لم يُعثر على رموز",
+        "vr.left", "اليسرى",
+        "vr.right", "اليمنى",
+        "vr.float", "حر",
+        "vr.wrist_float", "ستبقى هنا. استمر في الضغط على زر القبضة لتحريكها.",
+        "vr.off", "إخفاء",
+        "vr.lock", "تثبيت",
+        "vr.unlock", "تحرير",
+        "vr.turn", "الدوران",
+        "vr.ease", "سهولة الظهور",
+        "vr.lock_help", "ضع يدك كما تريد، ثم اضغط تحرير",
+        "vr.lock_done", "ستظهر الآن عندما تكون يدك هكذا",
+        "vr.lock_common", "كثيرًا ما تكون اليد هكذا في الألعاب. أدرها أكثر إن ظهرت دون قصد.",
+        "vr.wrist_on", "ابسط يدك وانظر إليها لترى الأزرار. زر القبضة يحركها.",
+        "vr.wrist_off", "ستبقى هذه الأزرار في قائمة SteamVR",
+        "vr.nothing_said", "لم يُقل شيء بعد",
+        "vr.word", "كلمة",
+        "vr.target", "الكتابة في: {place}",
+        "vr.chat", "دردشة VRChat",
+        "vr.subtitles", "الترجمة"
     )
     if !IsSet(SmallTalkAIUiLocale)
         UiSetLanguage()

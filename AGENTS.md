@@ -56,11 +56,38 @@ polling with `sleep`.
 Tests must be able to find a bug. Do not write one that checks that a source
 file contains some text, and delete a test that only fails when code is moved.
 
+## Finding your way
+
+| To change | Look in |
+|---|---|
+| Voice typing: recording, commands to the service, results | `src/bin/smalltalkai_capture/` |
+| The Linux tray, shortcuts and pasting | `src/bin/smalltalkai_linux/` |
+| The Windows tray, shortcuts and pasting | `ahk/` |
+| Settings and what is allowed in them | `src/config.rs`, `src/config/` |
+| The Settings window, one file for each page | `settings/src/pages/`, `models.rs`, `subtitles.rs`, `vr.rs` |
+| What the Settings window asks for | `src/settings.rs` |
+| Reading aloud, reading along, text in pictures, the HTTP server | `reader/crates/smalltalkai-reader/src/` |
+| The voices | `reader/crates/smalltalkai-tts/` |
+| Subtitles | `src/subtitles/`, see `docs/subtitles.md` |
+| The keyboard and subtitles in VR | `vr/`, see `docs/vr.md` |
+| Shared by several of them: the colours, the voice bars, sound file headers, the clipboard | `src/common/` |
+| The Android keyboard and app | `android/` |
+
+Each file begins with a line that says what it is for. Give a new topic a file of its own instead
+of adding it to `main.rs`; about 1000 lines is a good time to split one. In the programs that were
+split this way, a file begins with `use super::*;` and `main.rs` keeps the shared types.
+
+`cargo crap --workspace --exclude "vendor/**" --top 20` lists the functions that are hardest to
+change safely (`cargo install cargo-crap`). It is a hint for what to simplify next, not a rule.
+Before you change one of them, look for a test that covers it, or write one.
+
 ## Hard architecture boundaries
 
 Share feature logic, action identifiers, state transitions, and English and
 Arabic strings across Windows, Linux, and Android wherever the feature applies.
-Fix shared engine and dictation bugs at their source, then check every affected
+Fix shared engine and dictation bugs at their source. Look in `src/common/`
+before writing a helper, and move one there as soon as a second program needs it. Kotlin keeps its own copy only of what it draws, with
+a test that compares the two (see `src/common/colors.rs`). After a fix, check every affected
 platform. Use the same audio chunking, transcript assembly, text transforms,
 and worker timeout rules across platforms. Keep platform-specific delivery in
 its adapter, including Android's native text insertion and the desktop typing

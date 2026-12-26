@@ -25,7 +25,11 @@ pub fn read(backend: &Backend, path: &Path) -> Result<String> {
         Ok(answer["text"].as_str().unwrap_or_default().to_owned())
     };
     if IMAGES.contains(&&*kind) {
-        return ask("reader-ocr", path);
+        let smaller = Scratch(
+            std::env::temp_dir().join(format!("smalltalkai-open-{}.png", std::process::id())),
+        );
+        let small = shrink(path, &smaller.0)?;
+        return ask("reader-ocr", if small { path } else { &smaller.0 });
     }
     if AUDIO.contains(&&*kind) {
         let wav = Scratch(
@@ -39,6 +43,38 @@ pub fn read(backend: &Backend, path: &Path) -> Result<String> {
         .context("This file is not text, an image or a recording")
 }
 
+/// Reading text takes pictures up to this size: a sharp page of text needs less.
+const MAX_PIXELS: u64 = 20_000_000;
+const MAX_BYTES: u64 = 12 * 1024 * 1024;
+/// Says whether the picture can be read as it is, or puts a smaller copy in `to`.
+fn shrink(from: &Path, to: &Path) -> Result<bool> {
+    let open = || -> Result<_> { Ok(image::ImageReader::open(from)?.with_guessed_format()?) };
+    let wrong = "This picture cannot be read";
+    let reader = open()?;
+    // The kinds the reader of text knows.
+    use image::ImageFormat::{Jpeg, Png, WebP};
+    let known = matches!(reader.format(), Some(Png | Jpeg | WebP));
+    let (w, h) = reader.into_dimensions().context(wrong)?;
+    if known && u64::from(w) * u64::from(h) <= MAX_PIXELS && from.metadata()?.len() <= MAX_BYTES {
+        return Ok(true);
+    }
+    // Enough for the largest photos phones take, 200 megapixels.
+    let mut reader = open()?;
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(900 * 1024 * 1024);
+    reader.limits(limits);
+    let picture = reader.decode().context(wrong)?;
+    // The copy is without colours, so it also takes few bytes.
+    let picture = if w.max(h) > 3600 {
+        picture.thumbnail(3600, 3600)
+    } else {
+        picture
+    }
+    .into_luma8();
+    picture.save_with_format(to, image::ImageFormat::Png)?;
+    Ok(false)
+}
+
 /// Removes the converted recording even when transcription fails.
 struct Scratch(std::path::PathBuf);
 impl Drop for Scratch {
@@ -47,8 +83,13 @@ impl Drop for Scratch {
     }
 }
 
-/// Any supported recording to the 16 kHz mono WAV the speech engine reads.
+/// Any supported recording to the 16 kHz mono WAV the speech engine reads. The decoder gives up
+/// with a panic on some damaged files.
 fn decode(from: &Path, to: &Path) -> Result<()> {
+    std::panic::catch_unwind(|| decode_whole(from, to))
+        .unwrap_or_else(|_| anyhow::bail!("This recording cannot be read"))
+}
+fn decode_whole(from: &Path, to: &Path) -> Result<()> {
     let source = MediaSourceStream::new(Box::new(std::fs::File::open(from)?), Default::default());
     let mut hint = Hint::new();
     if let Some(end) = from.extension().and_then(|end| end.to_str()) {
@@ -165,6 +206,78 @@ mod tests {
             }
             assert!((15_998..=16_002).contains(&count), "{rate}: {count}");
         }
+    }
+    #[test]
+    fn huge_and_damaged_pictures_do_not_crash() {
+        let folder = std::env::temp_dir().join(format!("smalltalkai-big-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let (from, to) = (folder.join("in.png"), folder.join("out.png"));
+        let huge = image::GrayImage::from_fn(7200, 3000, |x, y| image::Luma([(x ^ y) as u8]));
+        huge.save(&from).unwrap();
+        assert!(!shrink(&from, &to).unwrap());
+        assert_eq!(image::image_dimensions(&to).unwrap(), (3600, 1500));
+        assert!(to.metadata().unwrap().len() <= MAX_BYTES);
+        // Another kind of picture is copied as it is.
+        let other = from.with_extension("bmp");
+        image::GrayImage::new(40, 30).save(&other).unwrap();
+        assert!(!shrink(&other, &to).unwrap());
+        assert_eq!(image::image_dimensions(&to).unwrap(), (40, 30));
+        image::GrayImage::new(40, 30).save(&from).unwrap();
+        assert!(shrink(&from, &to).unwrap());
+        let good = std::fs::read(&from).unwrap();
+        for end in 0..good.len() {
+            std::fs::write(&from, &good[..end]).unwrap();
+            let _ = shrink(&from, &to);
+            let mut bytes = good.clone();
+            bytes[end] ^= 0xFF;
+            std::fs::write(&from, bytes).unwrap();
+            let _ = shrink(&from, &to);
+        }
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+    /// Half downloaded, renamed or damaged recordings give text or an error, and never a crash.
+    #[test]
+    fn damaged_recordings_do_not_crash() {
+        let folder = std::env::temp_dir().join(format!("smalltalkai-bad-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let good = folder.join("good.wav");
+        let spec = hound::WavSpec {
+            channels: 2,
+            sample_rate: 44_100,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let mut wav = hound::WavWriter::create(&good, spec).unwrap();
+        (0..4000).for_each(|i| wav.write_sample((i % 300) as i16 * 90).unwrap());
+        wav.finalize().unwrap();
+        let good = std::fs::read(good).unwrap();
+        let mut seed = 7u64;
+        let mut random = |below: usize| {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 33) as usize % below
+        };
+        let (damaged, out) = (folder.join("in"), folder.join("out.wav"));
+        for round in 0..600 {
+            let mut bytes = good.clone();
+            match round % 4 {
+                0 => bytes.truncate(random(good.len())),
+                // The beginning says what the rest means.
+                1 => (0..3).for_each(|_| bytes[random(44)] = random(256) as u8),
+                2 => {
+                    let at = random(11) * 4;
+                    bytes[at..at + 4].copy_from_slice(&[[0; 4], [255; 4]][random(2)]);
+                }
+                _ => bytes = (0..random(3000)).map(|_| random(256) as u8).collect(),
+            }
+            let from = damaged.with_extension(AUDIO[round / 4 % AUDIO.len()]);
+            std::fs::write(&from, bytes).unwrap();
+            let _ = decode(&from, &out);
+            let size = out.metadata().map_or(0, |file| file.len());
+            assert!(size < 4_000_000, "round {round} made {size} bytes");
+        }
+        std::fs::remove_dir_all(folder).unwrap();
     }
     #[test]
     fn a_wav_file_is_converted() {

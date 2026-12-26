@@ -26,17 +26,16 @@ import org.json.JSONObject
 class SubtitlesWindow(context: Context, private val strings: Strings, private val moved: (JSONObject) -> Unit,
         private val lock: () -> Unit) : View(context) {
     private val windows = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
-    private val frame = android.graphics.Paint().apply { style = android.graphics.Paint.Style.STROKE; color = 0x60FFFFFF; strokeWidth = dp(1).toFloat() }
-    private val padlock = Glyph(context, R.drawable.key_lock, 0xFFB4B2AE.toInt(), 20)
+    private val frame = android.graphics.Paint().apply { style = android.graphics.Paint.Style.STROKE; color = 0xFFDAD7D0.toInt(); strokeWidth = dp(2).toFloat() }
+    private val padlock = Glyph(context, R.drawable.key_lock, 0xFF17161F.toInt(), 26)
     private val ink = TextPaint(TextPaint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
     /** Draws the outline of the words, under them. */
     private val outline = TextPaint(TextPaint.ANTI_ALIAS_FLAG).apply {
-        color = Color.BLACK
         style = android.graphics.Paint.Style.STROKE
         strokeJoin = android.graphics.Paint.Join.ROUND
     }
     private var edge: StaticLayout? = null
-    private val shade = android.graphics.Paint().apply { color = BACK }
+    private val shade = android.graphics.Paint().apply { color = 0xFFDAD7D0.toInt() }
     private val button = dp(48)
     private var look = JSONObject()
     private var settled = ""
@@ -65,14 +64,12 @@ class SubtitlesWindow(context: Context, private val strings: Strings, private va
         ink.textSize = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, next.getInt("text_size").toFloat(), resources.displayMetrics)
         ink.color = next.getJSONArray("inks").getInt(0) or OPAQUE
         // The sizes of src/subtitles/panel.rs.
-        val thick = maxOf(1f, ink.fontSpacing / 13)
+        val thick = maxOf(1f, ink.textSize * next.getInt("edge_size") / 100)
+        val color = next.getInt("edge_color") or OPAQUE
         outline.textSize = ink.textSize
+        outline.color = color
         outline.strokeWidth = 2 * thick
-        when (next.getString("style")) {
-            "shadow" -> ink.setShadowLayer(thick * 2, thick * 0.7f, thick * 0.7f, Color.BLACK)
-            "box" -> if (next.getInt("background") < 90) ink.setShadowLayer(dp(2).toFloat(), 0f, 0f, BACK) else ink.clearShadowLayer()
-            else -> ink.clearShadowLayer()
-        }
+        if (next.getString("edge") == "shadow") ink.setShadowLayer(thick * 1.6f, thick * 0.5f, thick * 0.5f, color) else ink.clearShadowLayer()
         val locked = next.getBoolean("locked")
         if (locked) held = false
         place.flags = if (locked) THROUGH else TOUCHABLE
@@ -118,7 +115,7 @@ class SubtitlesWindow(context: Context, private val strings: Strings, private va
             StaticLayout.Builder.obtain(words, 0, words.length, paint, room).setAlignment(Layout.Alignment.ALIGN_NORMAL).build()
         val laid = lay(words, ink)
         text = laid
-        edge = if (look.getString("style") in listOf("outline", "yellow")) lay(words.toString(), outline) else null
+        edge = if (look.getString("edge") == "outline") lay(words.toString(), outline) else null
         first = maxOf(0, laid.lineCount - look.getInt("lines"))
         val full = if (resizing) (look.getInt("lines") * ink.fontSpacing).toInt() else 0
         val height = maxOf(laid.height - laid.getLineTop(first), full) + 2 * TOP
@@ -146,8 +143,8 @@ class SubtitlesWindow(context: Context, private val strings: Strings, private va
     }
 
     override fun onDraw(canvas: Canvas) {
-        val background = look.getInt("background").let { if (resizing) maxOf(it, 50) else it }
-        canvas.drawColor(BACK and 0xFFFFFF or (background * 255 / 100 shl 24))
+        val opacity = look.getInt("box_opacity").let { if (resizing) maxOf(it, 50) else it }
+        canvas.drawColor(look.getInt("box_color") or (opacity * 255 / 100 shl 24))
         val laid = text ?: return
         canvas.save()
         canvas.clipRect(0, 0, width, height)
@@ -236,6 +233,5 @@ class SubtitlesWindow(context: Context, private val strings: Strings, private va
         const val THROUGH = TOUCHABLE or LayoutParams.FLAG_NOT_TOUCHABLE
         const val OPAQUE = 0xFF shl 24
         /** The box of src/subtitles/panel.rs. */
-        const val BACK = 0xFF17161F.toInt()
     }
 }

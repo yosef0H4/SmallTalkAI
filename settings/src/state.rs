@@ -240,6 +240,19 @@ fn put(root: &mut Value, path: &str, value: Value) {
     *now = value;
 }
 
+/// Takes a value out, so it is its default again.
+fn forget(root: &mut Value, path: &str) {
+    let (parent, name) = path.rsplit_once('.').unwrap_or(("", path));
+    let parent = parent.split('.').filter(|part| !part.is_empty());
+    let mut now = Some(root);
+    for part in parent {
+        now = now.and_then(|value| value.get_mut(part));
+    }
+    if let Some(map) = now.and_then(Value::as_object_mut) {
+        map.shift_remove(name);
+    }
+}
+
 impl App {
     pub fn new(state_file: Option<PathBuf>, token: Option<String>) -> Self {
         let backend = Backend::new(state_file, token);
@@ -249,7 +262,7 @@ impl App {
             waker: Arc::default(),
         };
         let (saves, queue) = channel();
-        if !rune::is_headless() {
+        if !crate::platform::headless() {
             let (backend, post) = (backend.clone(), post.clone());
             std::thread::Builder::new()
                 .name("settings-save".into())
@@ -323,7 +336,7 @@ impl App {
     pub fn start(&mut self, waker: Waker) {
         *self.post.waker.lock().expect("waker") = Some(waker);
         self.refresh();
-        if rune::is_headless() {
+        if crate::platform::headless() {
             return;
         }
         #[cfg(all(windows, feature = "look"))]
@@ -459,7 +472,11 @@ impl App {
             return;
         }
         for key in &keys {
-            put(&mut self.config, key, at(&DEFAULTS, key).clone());
+            match at(&DEFAULTS, key) {
+                // Lists that start empty are not in the defaults at all.
+                Value::Null => forget(&mut self.config, key),
+                value => put(&mut self.config, key, value.clone()),
+            }
         }
         self.follow_language();
         self.unsaved += 1;
@@ -490,12 +507,10 @@ impl App {
     ) {
         let (backend, post) = (self.backend.clone(), self.post.clone());
         let work = move || {
-            let answer = backend
-                .call(operation, body)
-                .map_err(|error| explain(&error));
+            let answer = call(&backend, operation, body).map_err(|error| explain(&error));
             post.send(move |s, tx| then(s, answer, tx));
         };
-        if rune::is_headless() {
+        if crate::platform::headless() {
             work();
         } else {
             std::thread::spawn(work);
@@ -822,7 +837,8 @@ impl App {
             let (backend, post) = (s.backend.clone(), s.post.clone());
             std::thread::spawn(move || {
                 while !stop.load(Ordering::Relaxed) {
-                    let answer = backend.call(
+                    let answer = call(
+                        &backend,
                         "dictation-preview",
                         json!({"action":"waveform","session_id":id}),
                     );
@@ -850,11 +866,39 @@ impl App {
         crate::window::close(self);
         if let Some(recording) = self.recording.take() {
             recording.stop.store(true, Ordering::Relaxed);
-            let _ = self.backend.call(
+            let _ = call(
+                &self.backend,
                 "dictation-preview",
                 json!({"action":"cancel","session_id":recording.id}),
             );
         }
+    }
+    /// Forgets everything that was going on, for the next test.
+    #[cfg(test)]
+    pub fn calm(&mut self, [config, state, modules, assets]: [Value; 4]) {
+        while self.receive.try_recv().is_ok() {}
+        if let Some(recording) = self.recording.take() {
+            recording.stop.store(true, Ordering::Relaxed);
+        }
+        self.downloads.clear();
+        self.listening = false;
+        self.checking_assets = false;
+        self.testing = None;
+        self.busy.clear();
+        self.status = Default::default();
+        self.text.clear();
+        self.edits.get_mut().clear();
+        (self.config, self.state, self.modules, self.assets) = (config, state, modules, assets);
+        (self.page, self.tabs) = (0, [0; 6]);
+        self.sampled = false;
+        self.broken = None;
+        self.unsaved = 0;
+        self.only_installed = false;
+        self.picked.clear();
+        self.versions.clear();
+        self.speed.clear();
+        self.fetched.clear();
+        self.draft = Value::Null;
     }
     /// Replaces the text on the first page.
     pub fn write(&mut self, text: String) {
@@ -864,11 +908,16 @@ impl App {
 
     pub fn poll(&mut self, tx: &mut Tx) -> bool {
         let mut changed = false;
-        while let Ok(done) = self.receive.try_recv() {
+        // In a test an answer comes at once, also to a question that is asked again and again.
+        let most = if cfg!(test) { 20 } else { usize::MAX };
+        for _ in 0..most {
+            let Ok(done) = self.receive.try_recv() else {
+                break;
+            };
             done(self, tx);
             changed = true;
         }
-        if self.working() && !rune::is_headless() {
+        if self.working() && !crate::platform::headless() {
             self.check_assets();
         }
         crate::window::sync(self, tx);
@@ -884,6 +933,15 @@ fn explain(error: &anyhow::Error) -> String {
 }
 
 /// Saves in the order the changes were made. Changes that pile up are written together.
+/// Every operation goes through here. A test answers it itself: it may press anything, and must
+/// not change this computer.
+pub fn call(backend: &Backend, operation: &str, body: Value) -> anyhow::Result<Value> {
+    #[cfg(test)]
+    if let Some(answer) = crate::sweep::answer(operation, &body) {
+        return answer;
+    }
+    backend.call(operation, body)
+}
 fn save_changes(backend: &Backend, queue: &Receiver<Save>, post: &Post) {
     while let Ok(first) = queue.recv() {
         let mut waiting = vec![first];
@@ -896,7 +954,7 @@ fn save_changes(backend: &Backend, queue: &Receiver<Save>, post: &Post) {
                 return;
             }
             let body = json!({ "changes": std::mem::take(changes) });
-            if let Err(error) = backend.call("set", body) {
+            if let Err(error) = call(backend, "set", body) {
                 *answer = Err(explain(&error));
             }
         };
@@ -911,7 +969,7 @@ fn save_changes(backend: &Backend, queue: &Receiver<Save>, post: &Post) {
                 }
                 Save::Reset(keys) => {
                     flush(&mut changes, &mut answer);
-                    if let Err(error) = backend.call("reset", json!({ "keys": keys })) {
+                    if let Err(error) = call(backend, "reset", json!({ "keys": keys })) {
                         answer = Err(explain(&error));
                     }
                 }
@@ -934,5 +992,8 @@ mod tests {
         put(&mut root, "a.b.1.c", json!(5));
         put(&mut root, "x.y", json!("new"));
         assert_eq!(root, json!({"a":{"b":[1,{"c":5}]},"x":{"y":"new"}}));
+        forget(&mut root, "x.y");
+        forget(&mut root, "not.there");
+        assert_eq!(root, json!({"a":{"b":[1,{"c":5}]},"x":{}}));
     }
 }

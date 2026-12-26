@@ -17,7 +17,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 PY = [sys.executable, "-X", "utf8"]
-QUICK = [["cargo", "fmt", "--all", "--check"], [*PY, "scripts/verify-static.py"]]
+QUICK = [["cargo", "fmt", "--all", "--check"], [*PY, "scripts/verify-static.py"], [*PY, "scripts/test-settings-used.py"]]
 TESTS = ["cargo", "test", "--workspace", "--all-targets", "--no-fail-fast"]
 CLIPPY = ["cargo", "clippy", "--workspace", "--all-targets", "--all-features", "--", "-D", "warnings"]
 PROGRAMS = ["cargo", "build", "-p", "smalltalkai", "-p", "smalltalkai-settings", "--bin", "smalltalkai-settings",

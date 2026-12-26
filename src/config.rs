@@ -747,7 +747,6 @@ impl OutputConfig {
 #[serde(default)]
 pub struct DiagnosticsConfig {
     pub log_level: LogLevel,
-    pub diagnostic_overlay: bool,
     pub log_transcripts: bool,
     pub clipboard_buffer_notices: bool,
 }
@@ -797,9 +796,15 @@ pub struct SubtitlesConfig {
     /// Points, as in a text editor.
     pub text_size: u32,
     pub lines: u32,
-    pub style: SubtitleStyle,
-    /// How dark the box of the "box" style is, in percent.
-    pub background: u32,
+    pub text_color: Rgb,
+    /// What is drawn around the words, so they can be read on any picture.
+    pub edge: SubtitleEdge,
+    pub edge_color: Rgb,
+    /// How thick the edge is, in percent of the text size.
+    pub edge_size: u32,
+    pub box_color: Rgb,
+    /// How much of the box behind the words shows, in percent. 0 is no box.
+    pub box_opacity: u32,
     /// Percent of the screen: the middle of the subtitles, their lower edge, and their width.
     #[serde(serialize_with = "tenths")]
     pub x: f32,
@@ -822,27 +827,60 @@ pub enum SubtitleSource {
     App,
     Microphone,
 }
-/// What keeps the words readable on any picture.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
-pub enum SubtitleStyle {
-    /// White with a black outline.
+pub enum SubtitleEdge {
     #[default]
     Outline,
-    /// White with a soft shadow.
     Shadow,
-    /// Yellow with a black outline, as in old films.
-    Yellow,
-    /// White on a dark box.
-    Box,
+    None,
 }
-impl SubtitleStyle {
-    /// The colours of settled words and of those that may still change.
-    pub fn inks(self) -> [u32; 2] {
-        match self {
-            Self::Yellow => [0xff_e14d, 0xfa_f0b4],
-            _ => [0xff_ffff, 0xa9_c6e6],
+/// A colour, written as "#ffcc00" in the settings file.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Rgb(pub u32);
+impl Rgb {
+    /// Reads "#ffcc00", "ffcc00" and "#fc0".
+    pub fn parse(text: &str) -> Option<Self> {
+        let digits = text.trim().trim_start_matches('#');
+        if !digits.chars().all(|digit| digit.is_ascii_hexdigit()) {
+            return None;
         }
+        let value = u32::from_str_radix(digits, 16).ok()?;
+        match digits.len() {
+            6 => Some(Self(value)),
+            3 => Some(Self(
+                (((value >> 8) * 0x11) << 16)
+                    | ((((value >> 4) & 15) * 0x11) << 8)
+                    | ((value & 15) * 0x11),
+            )),
+            _ => None,
+        }
+    }
+    /// This colour with some of another one in it.
+    pub fn mixed(self, other: Self, percent: u32) -> Self {
+        let part = |shift: u32| {
+            let (one, two) = (self.0 >> shift & 255, other.0 >> shift & 255);
+            ((one * (100 - percent) + two * percent) / 100) << shift
+        };
+        Self(part(16) | part(8) | part(0))
+    }
+}
+impl std::fmt::Display for Rgb {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "#{:06x}", self.0)
+    }
+}
+impl Serialize for Rgb {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+impl<'de> Deserialize<'de> for Rgb {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        Self::parse(&text).ok_or_else(|| {
+            serde::de::Error::custom(format!("{text:?} is not a color like #ffcc00"))
+        })
     }
 }
 impl Default for SubtitlesConfig {
@@ -857,8 +895,12 @@ impl Default for SubtitlesConfig {
             graphics_card: None,
             text_size: 18,
             lines: 2,
-            style: SubtitleStyle::default(),
-            background: 70,
+            text_color: Rgb(0xff_ffff),
+            edge: SubtitleEdge::default(),
+            edge_color: Rgb(0),
+            edge_size: 16,
+            box_color: Rgb(0x17_161f),
+            box_opacity: 0,
             x: 50.0,
             y: 92.0,
             width: if cfg!(target_os = "android") {
@@ -871,14 +913,15 @@ impl Default for SubtitlesConfig {
     }
 }
 impl SubtitlesConfig {
-    /// How dark the box behind the words is, in percent. Only one style has a box.
-    pub fn box_darkness(&self) -> u32 {
-        if self.style == SubtitleStyle::Box {
-            self.background
-        } else {
-            0
-        }
+    /// The colours of settled words and of those that may still change.
+    pub fn inks(&self) -> [u32; 2] {
+        let behind = match self.edge {
+            SubtitleEdge::None => self.box_color,
+            _ => self.edge_color,
+        };
+        [self.text_color.0, self.text_color.mixed(behind, 30).0]
     }
+    pub const EDGE_SIZE: std::ops::RangeInclusive<u32> = 2..=30;
     pub const TEXT_SIZE: std::ops::RangeInclusive<u32> = 8..=72;
     pub const LINES: std::ops::RangeInclusive<u32> = 1..=8;
 }
@@ -1057,7 +1100,6 @@ impl Default for DiagnosticsConfig {
     fn default() -> Self {
         Self {
             log_level: LogLevel::Normal,
-            diagnostic_overlay: false,
             log_transcripts: false,
             clipboard_buffer_notices: false,
         }
@@ -1143,8 +1185,12 @@ impl AppConfig {
             "subtitles.lines must be in [1, 8]"
         );
         anyhow::ensure!(
-            subtitles.background <= 100,
-            "subtitles.background must be in [0, 100]"
+            SubtitlesConfig::EDGE_SIZE.contains(&subtitles.edge_size),
+            "subtitles.edge_size must be in [2, 30]"
+        );
+        anyhow::ensure!(
+            subtitles.box_opacity <= 100,
+            "subtitles.box_opacity must be in [0, 100]"
         );
         anyhow::ensure!(
             [subtitles.x, subtitles.y]
@@ -1874,6 +1920,56 @@ mod tests {
         assert_ne!(first, second);
         assert_eq!(first.parent(), target.parent());
         assert_eq!(second.parent(), target.parent());
+    }
+
+    /// Every place in `value`, as a JSON pointer.
+    fn places(value: &serde_json::Value, at: &str, all: &mut Vec<String>) {
+        all.push(at.to_owned());
+        match value {
+            serde_json::Value::Object(map) => map
+                .iter()
+                .for_each(|(key, value)| places(value, &format!("{at}/{key}"), all)),
+            serde_json::Value::Array(list) => list
+                .iter()
+                .enumerate()
+                .for_each(|(i, value)| places(value, &format!("{at}/{i}"), all)),
+            _ => {}
+        }
+    }
+    /// A person or an old version can write anything in the settings file. It is refused, or it
+    /// works and is still accepted after it was saved.
+    #[test]
+    fn odd_values_are_refused_or_kept() {
+        let whole = serde_json::to_value(AppConfig::default()).unwrap();
+        let mut all = Vec::new();
+        places(&whole, "", &mut all);
+        assert!(all.len() > 130);
+        let long = "ن".repeat(70_000);
+        let odd = serde_json::json!([
+            null, true, false, 0, -1, 1, 0.5, 100, 1e300, u64::MAX, "", " ", "\u{0}", "💥\n",
+            "None", "../../x", long, [], [null], ["", ""], {}, {"": {}}, {"en": null}
+        ]);
+        let mut accepted = 0;
+        for place in &all {
+            for value in odd.as_array().unwrap() {
+                let mut changed = whole.clone();
+                *changed.pointer_mut(place).unwrap() = value.clone();
+                let Ok(config) = AppConfig::parse(&changed.to_string()) else {
+                    continue;
+                };
+                accepted += 1;
+                let saved = serde_json::to_string(&config).unwrap();
+                let shown: String = value.to_string().chars().take(40).collect();
+                match AppConfig::parse(&saved) {
+                    Ok(again) => assert!(again == config, "{place} = {shown} changes by itself"),
+                    Err(error) => panic!("{place} = {shown} is refused once saved: {error:#}"),
+                }
+            }
+        }
+        assert!(accepted > 300, "{accepted}");
+        for broken in ["", "{", "null", "\u{feff}", "{\"general\":", "{} {}"] {
+            assert!(AppConfig::parse(broken).is_err(), "{broken:?}");
+        }
     }
 
     #[test]

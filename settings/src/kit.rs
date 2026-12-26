@@ -103,6 +103,9 @@ pub fn set_narrow(on: bool) {
 pub fn set_room(height: f32) {
     ROOM.with(|cell| cell.set(height));
 }
+pub fn room() -> f32 {
+    ROOM.with(Cell::get)
+}
 /// How tall fields and buttons are: enough for a finger on a phone.
 pub fn tall(height: f32) -> f32 {
     if crate::platform::phone() {
@@ -602,17 +605,13 @@ pub fn labeled(name: &str, on: bool, control: El) -> El {
         .child(control)
 }
 pub fn bar(children: impl IntoIterator<Item = El>) -> El {
-    let line = row()
+    row()
         .w_full()
         .gap(6.0)
         .items_center()
         .shrink_by(0.0)
-        .children(children);
-    if narrow() {
-        line.flex_wrap()
-    } else {
-        line
-    }
+        .children(children)
+        .flex_wrap()
 }
 
 pub fn check(
@@ -1376,7 +1375,7 @@ pub fn slider(
         .items_center()
         .child(track)
         .child(exact)
-        .child(line(unit, ink(on)).w(28.0).shrink_by(0.0))
+        .child(line(unit, ink(on)).min_w(28.0).shrink_by(0.0))
 }
 
 pub struct Column {
@@ -1480,7 +1479,7 @@ pub fn table(
         let label = entry.cells.join(", ");
         let mut line_of = row()
             .w_full()
-            .h(tall(22.0))
+            .min_h(tall(22.0))
             .shrink_by(0.0)
             .key(format!("{id}/{}", entry.id));
         if on {
@@ -1499,7 +1498,7 @@ pub fn table(
             .filter(|(_, column)| column.width >= 0.0)
             .enumerate()
         {
-            let mut face = row().h_full().px(8.0).gap(6.0).items_center();
+            let mut face = row().px(8.0).gap(6.0).items_center();
             if n == 0 && art {
                 face = face.child(if entry.art.is_empty() {
                     el().size(16.0, 16.0).shrink_by(0.0)
@@ -1510,7 +1509,14 @@ pub fn table(
             if column.end {
                 face = face.justify_end();
             }
-            line_of = line_of.child(sized(face.child(line(cell, color)), column));
+            // Without room for the whole name it takes a second line: names often differ only at
+            // the end.
+            let words = if !column.end && (narrow() || column.width == 0.0) {
+                note(cell).color(color).w(0.0).grow(1.0)
+            } else {
+                line(cell, color)
+            };
+            line_of = line_of.child(sized(face.child(words), column));
         }
         let (own, open) = (entry.id, open.clone());
         line_of
@@ -1693,7 +1699,6 @@ pub fn direction() -> Direction {
 pub fn title_bar<S: Press>(
     s: &S,
     name: &str,
-    extra: Option<El>,
     buttons: bool,
     close: impl Fn(&mut S, &mut Tx) + 'static,
 ) -> El {
@@ -1708,7 +1713,6 @@ pub fn title_bar<S: Press>(
         .window_drag()
         .child(icon("small", 18.0))
         .child(bold(name, WHITE).grow(1.0))
-        .children(extra)
         .children(buttons.then(|| {
             row()
                 .shrink_by(0.0)

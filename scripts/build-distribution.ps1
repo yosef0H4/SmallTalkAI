@@ -193,6 +193,17 @@ if ($SigningCertificateThumbprint) {
     }
 }
 
+# The installer runs these once with --help. One that opens its window instead stays running, and
+# is then the Settings window that the app finds.
+$HelpOutput = Join-Path $Artifacts 'help.txt'
+foreach ($Line in [regex]::Matches((Get-Content -Raw (Join-Path $Root 'resources\smalltalkai.iss')), 'runtime\\([\w-]+\.exe)"; Parameters: "--help"')) {
+    $Name = $Line.Groups[1].Value
+    $Program = Start-Process (Join-Path $Portable "runtime\$Name") -ArgumentList '--help' -WindowStyle Hidden -PassThru -RedirectStandardOutput $HelpOutput
+    if (-not $Program.WaitForExit(20000)) { $Program.Kill(); throw "$Name --help does not end" }
+    if ((Get-Content -Raw $HelpOutput) -notmatch '--') { throw "$Name --help says nothing" }
+}
+Remove-Item -LiteralPath $HelpOutput -Force
+
 New-Item -ItemType Directory -Path $Dist -Force | Out-Null
 $Setup = Join-Path $Dist 'smalltalkai-setup.exe'
 $Zip = Join-Path $Dist 'smalltalkai-portable.zip'

@@ -373,13 +373,9 @@ fn view(s: &Demo, cx: &mut Cx<Demo>) -> El {
     col()
         .size(w, h)
         .child(bevel(Edge::Raised, theme().face))
-        .child(title_bar(
-            s,
-            "SmallTalkAI memory demo",
-            None,
-            true,
-            |s, _| s.end(),
-        ))
+        .child(title_bar(s, "SmallTalkAI memory demo", true, |s, _| {
+            s.end()
+        }))
         .child(body)
         .instant_changes()
 }

@@ -6,11 +6,22 @@ static NAME: OnceLock<&'static str> = OnceLock::new();
 
 /// "windows", "linux" or "android". Snapshots can ask for another one, to look at its layout.
 pub fn name() -> &'static str {
+    #[cfg(test)]
+    if let Some(name) = LOOK_AS.with(std::cell::Cell::get) {
+        return name;
+    }
     NAME.get_or_init(|| match std::env::var("SMALLTALKAI_LOOK_AS").as_deref() {
-        Ok("android") if rune::is_headless() => "android",
-        Ok("linux") if rune::is_headless() => "linux",
+        Ok("android") if headless() => "android",
+        Ok("linux") if headless() => "linux",
         _ => std::env::consts::OS,
     })
+}
+// For tests, which look at every platform in one process.
+#[cfg(test)]
+thread_local! { pub static LOOK_AS: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) }; }
+/// Whether there is no real window: a picture is made, or a test runs.
+pub fn headless() -> bool {
+    cfg!(test) || rune::is_headless()
 }
 pub fn phone() -> bool {
     name() == "android"

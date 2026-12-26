@@ -478,12 +478,16 @@ pub fn subtitles(s: &App) -> El {
     page(s, "subs")
 }
 fn page(s: &App, feature: &'static str) -> El {
-    fill([
-        chosen(s, feature),
-        strip(s),
-        library(s, feature),
-        actions(s, feature),
-    ])
+    fill(
+        s,
+        if narrow() { 660.0 } else { 440.0 },
+        [
+            chosen(s, feature),
+            strip(s),
+            library(s, feature),
+            actions(s, feature),
+        ],
+    )
 }
 pub const STT_KEYS: &[&str] = &[
     "speech.selection_mode",
@@ -588,7 +592,7 @@ fn chosen(s: &App, feature: &'static str) -> El {
     let columns = vec![
         column(t("win.language"), if narrow() { 104.0 } else { 120.0 }),
         column(t("win.model"), 0.0),
-        column(t("win.runs_on"), if narrow() { 100.0 } else { 200.0 }),
+        column(t("win.runs_on"), if narrow() { 100.0 } else { 224.0 }),
     ];
     body.push(
         table(s, table_id, columns, lines, &empty, move |s, tx| {
@@ -776,7 +780,7 @@ fn library(s: &App, feature: &'static str) -> El {
         column(t("win.name"), 0.0),
         column(t("win.languages"), if narrow() { -1.0 } else { 190.0 }),
         column(t("win.size"), 74.0),
-        column(t("win.status"), if narrow() { 78.0 } else { 104.0 }),
+        column(t("win.status"), if narrow() { 92.0 } else { 104.0 }),
     ];
     columns[2].end = true;
     let empty = t(if s.modules.is_null() {
@@ -836,18 +840,23 @@ fn actions(s: &App, feature: &'static str) -> El {
             choice(text(model, "id"), words)
         });
         parts.push(line(t("win.version"), theme().ink).shrink_by(0.0));
-        parts.push(row().w(210.0).shrink_by(0.0).child(combo(
-            s,
-            "version",
-            &t("win.version"),
-            &json!(id),
-            versions.collect(),
-            true,
-            move |s, value, _| {
-                s.versions
-                    .insert(name.clone(), value.as_str().unwrap_or_default().to_owned());
-            },
-        )));
+        parts.push(
+            row()
+                .w(if narrow() { 236.0 } else { 210.0 })
+                .shrink_by(0.0)
+                .child(combo(
+                    s,
+                    "version",
+                    &t("win.version"),
+                    &json!(id),
+                    versions.collect(),
+                    true,
+                    move |s, value, _| {
+                        s.versions
+                            .insert(name.clone(), value.as_str().unwrap_or_default().to_owned());
+                    },
+                )),
+        );
     }
     if let Some((share, phase)) = downloading(s, &model) {
         parts.push(progress(share));
@@ -2079,6 +2088,8 @@ pub fn engines(s: &App, feature: &'static str) -> El {
                 Some((share, _)) => format!("{:.0}%", share * 100.0),
                 None if one["selected"] == true => t("win.in_use"),
                 None if one["installed"] == true => t("win.installed"),
+                // Without room for a column of its own.
+                None if narrow() => size(bytes / 1e6),
                 None if one["recommended"] == true => t("win.recommended"),
                 None => String::new(),
             };
@@ -2103,10 +2114,10 @@ pub fn engines(s: &App, feature: &'static str) -> El {
         })
         .collect();
     let mut columns = vec![
-        column(t("win.engine"), if narrow() { 100.0 } else { 130.0 }),
+        column(t("win.engine"), if narrow() { 88.0 } else { 130.0 }),
         column(t("win.runs_on"), 0.0),
-        column(t("win.size"), 74.0),
-        column(t("win.status"), 104.0),
+        column(t("win.size"), if narrow() { -1.0 } else { 74.0 }),
+        column(t("win.status"), if narrow() { 92.0 } else { 104.0 }),
     ];
     columns[2].end = true;
     let chosen = runtimes(s, feature).find(|one| one["id"] == s.selected("engines"));
@@ -2371,14 +2382,19 @@ pub fn welcome(s: &App) -> El {
 /// Leaves the welcome for the first page someone needs.
 fn start(s: &mut App, tx: &mut Tx) {
     s.close_dialog(tx);
-    s.run("first-run", Value::Null, |s, _, _| s.load());
+    s.run("first-run", Value::Null, |s, answer, _| {
+        s.load();
+        if let Err(error) = answer {
+            s.fail(error);
+        }
+    });
     // Android has to allow the keyboard and the microphone first.
     s.go(0, phone().then_some(2));
 }
 
 /// Snapshots only: the lists as they look with something installed, whatever this computer has.
 pub fn sample(s: &mut App) {
-    if !rune::is_headless() {
+    if !crate::platform::headless() {
         return;
     }
     s.sampled = true;

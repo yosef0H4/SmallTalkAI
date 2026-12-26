@@ -1,10 +1,8 @@
 //! What the subtitle window looks like, shared by Windows and Linux. Platforms only measure and
 //! draw text, and put the finished pixels on the screen.
 use super::live::Caption;
-use crate::config::SubtitleStyle;
+use crate::config::{SubtitleEdge, SubtitlesConfig};
 
-const BACKGROUND: [u32; 3] = [0x17, 0x16, 0x1f];
-/// Text is drawn in these on black, so each pixel says how much of both covers it.
 pub const SETTLED_MASK: u32 = 0xff_0000;
 pub const UNSURE_MASK: u32 = 0x00_ff00;
 
@@ -23,8 +21,14 @@ pub struct Look {
     pub place: Place,
     pub text_size: u32,
     pub lines: usize,
-    pub style: SubtitleStyle,
-    pub background: u32,
+    /// The colours of settled words and of those that may still change.
+    pub inks: [u32; 2],
+    pub edge: SubtitleEdge,
+    pub edge_color: u32,
+    /// Percent of the text size.
+    pub edge_size: u32,
+    pub box_color: u32,
+    pub box_opacity: u32,
     /// Clicks go through the window to what is behind it.
     pub locked: bool,
     /// Tells how the buttons work, when there are no words.
@@ -38,7 +42,7 @@ pub struct Place {
     pub width: f32,
 }
 impl Look {
-    pub fn new(config: &crate::config::SubtitlesConfig, hint: &str) -> Self {
+    pub fn new(config: &SubtitlesConfig, hint: &str) -> Self {
         Self {
             place: Place {
                 x: config.x,
@@ -47,8 +51,12 @@ impl Look {
             },
             text_size: config.text_size,
             lines: config.lines as usize,
-            style: config.style,
-            background: config.box_darkness(),
+            inks: config.inks(),
+            edge: config.edge,
+            edge_color: config.edge_color.0,
+            edge_size: config.edge_size.min(*SubtitlesConfig::EDGE_SIZE.end()),
+            box_color: config.box_color.0,
+            box_opacity: config.box_opacity.min(100),
             locked: config.locked,
             hint: hint.to_owned(),
         }
@@ -196,7 +204,7 @@ fn wrap_paragraph(
 /// How many lines a window of this height has room for.
 pub fn lines_in(height: i32, line_height: i32) -> usize {
     let lines = (height - 2 * padding(line_height).1 + line_height / 2) / line_height.max(1);
-    let range = crate::config::SubtitlesConfig::LINES;
+    let range = SubtitlesConfig::LINES;
     (lines.max(0) as usize).clamp(*range.start() as usize, *range.end() as usize)
 }
 
@@ -204,7 +212,7 @@ pub fn lines_in(height: i32, line_height: i32) -> usize {
 type Rect = (i32, i32, i32, i32);
 
 /// The height of a button, for 96 dots per inch.
-pub const BUTTON: i32 = 16;
+pub const BUTTON: i32 = 24;
 
 /// What can be pressed. The rest of the subtitles lets every click through.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -230,19 +238,20 @@ impl Handles {
     };
     /// For a box at `at` (left and upper edge) on a screen. `side` is the height of a button.
     pub fn new(at: (i32, i32), size: (i32, i32), side: i32, screen: (i32, i32)) -> Self {
-        // Two small tabs above the box, and the mark of the corner inside of it.
+        // The bar and the lock are together above the box. The corner is beside it, so it covers no
+        // words where the screen has room.
         let top = -side.min(at.1.max(0));
-        let across = (3 * side).min((size.0 - 2 * side).max(side));
-        let left = (size.0 - across) / 2;
+        let across = (5 * side / 2).min((size.0 - 3 * side).max(side));
+        let left = (size.0 - across - side) / 2;
         let corner = (
-            (size.0 - side).min(screen.0 - at.0 - side),
+            size.0.min(screen.0 - at.0 - side),
             (size.1 - side).min(screen.1 - at.1 - side),
         );
         let button = |x, y, width| (x, y, x + width, y + side);
         Self {
             size,
             mover: button(left, top, across),
-            lock: button(size.0 - side, top, side),
+            lock: button(left + across, top, side),
             corner: button(corner.0, corner.1, side),
         }
     }
@@ -271,10 +280,12 @@ impl Handles {
                 )
             })
     }
-    /// Draws the buttons into a picture of [`Self::bounds`]: small marks in one soft colour, on
-    /// what the box is made of.
+    /// Draws the buttons into a picture of [`Self::bounds`]: dark marks on something light with a
+    /// dark edge, which can be seen over everything.
     pub fn draw(&self, pixels: &mut [u32], stride: usize) {
-        const MARK: u32 = 0xffb4_b2ae;
+        const MARK: u32 = 0xff17_161f;
+        const FACE: u32 = 0xffda_d7d0;
+        const SHINE: u32 = 0xffff_ffff;
         const PADLOCK: [&[u8; 7]; 8] = [
             b"..###..", b".#...#.", b".#...#.", b"#######", b"#######", b"###.###", b"#######",
             b"#######",
@@ -284,10 +295,6 @@ impl Handles {
         for (part, area) in self.all() {
             let (wide, high) = (area.2 - area.0, area.3 - area.1);
             let line = (high / 16).max(1);
-            // Nearly nothing still catches the pointer, and leaves the words as they are.
-            let alpha = if part == Part::Resize { 1 } else { 170 };
-            let channel = |index: usize| BACKGROUND[index] * alpha / 255;
-            let behind = alpha << 24 | channel(0) << 16 | channel(1) << 8 | channel(2);
             let mut fill = |left: i32, top: i32, right: i32, lower: i32, color: u32| {
                 for y in top.max(0)..lower.min(high) {
                     for x in left.max(0)..right.min(wide) {
@@ -298,21 +305,23 @@ impl Handles {
                     }
                 }
             };
-            // On Wayland the words are in this picture already.
-            if part != Part::Resize || cfg!(windows) {
-                fill(0, 0, wide, high, behind);
-            }
+            fill(0, 0, wide, high, MARK);
+            fill(line, line, wide - line, high - line, SHINE);
+            fill(2 * line, 2 * line, wide - line, high - line, FACE);
             match part {
                 Part::Move => {
-                    let (left, top) = (wide * 3 / 10, high / 2);
-                    fill(left, top - line, wide - left, top + line, MARK);
+                    let left = wide / 4;
+                    for step in [-4, 0, 4] {
+                        let top = high / 2 + (step - 1) * line;
+                        fill(left, top, wide - left, top + 2 * line, MARK);
+                    }
                 }
                 Part::Resize => {
                     let end = high - 4 * line;
-                    for step in [0, 4 * line] {
+                    for step in [0, 5 * line] {
                         for at in 0..(end - 4 * line - step).max(0) {
                             let (x, y) = (4 * line + step + at, end - 1 - at);
-                            fill(x, y, x + line, y + 1, MARK);
+                            fill(x, y, x + 2 * line, y + 1, MARK);
                         }
                     }
                 }
@@ -380,41 +389,95 @@ pub fn text_width(width: i32, line_height: i32) -> i32 {
     (width - 2 * padding(line_height).0).max(1)
 }
 
-/// How much of the dark edge around the words covers each pixel.
-fn edges(mask: &[u32], width: usize, style: SubtitleStyle, line_height: i32) -> Vec<u32> {
-    let thick = (line_height as f32 / 13.0).max(1.0);
-    // How far the edge lies from the words, how wide it is, and how it fades.
-    let (shift, reach) = match style {
-        SubtitleStyle::Outline | SubtitleStyle::Yellow => (0.0, thick),
-        SubtitleStyle::Shadow => (thick * 0.7, thick * 2.2),
-        SubtitleStyle::Box => (0.0, 1.0),
-    };
-    let far = (shift + reach).ceil() as i32;
-    let mut brush = Vec::new();
-    for y in -far..=far {
-        for x in -far..=far {
-            let away = (x as f32 - shift).hypot(y as f32 - shift);
-            let strength = if style == SubtitleStyle::Shadow {
-                (1.3 * (1.0 - away / (reach + 1.0))).clamp(0.0, 1.0)
-            } else {
-                (reach + 0.5 - away).clamp(0.0, 1.0)
+/// The squared distance from each place to the nearest one where `cost` is low, for one row or
+/// column. It takes the same time however far that is (Felzenszwalb and Huttenlocher).
+fn spread(cost: &[f32], out: &mut [f32], places: &mut Vec<usize>, starts: &mut Vec<f32>) {
+    places.clear();
+    starts.clear();
+    for (at, &here) in cost.iter().enumerate().filter(|(_, cost)| cost.is_finite()) {
+        let square = |place: usize| (place * place) as f32;
+        loop {
+            let Some(&last) = places.last() else {
+                starts.push(f32::NEG_INFINITY);
+                break;
             };
-            if strength > 0.0 {
-                brush.push((x, y, (strength * 255.0) as u32));
+            let meet = (here + square(at) - cost[last] - square(last)) / (2 * (at - last)) as f32;
+            if meet > starts[places.len() - 1] {
+                starts.push(meet);
+                break;
             }
+            places.pop();
+            starts.pop();
+        }
+        places.push(at);
+    }
+    let mut nearest = 0;
+    for (at, out) in out.iter_mut().enumerate() {
+        while starts
+            .get(nearest + 1)
+            .is_some_and(|start| *start < at as f32)
+        {
+            nearest += 1;
+        }
+        *out = places.get(nearest).map_or(f32::INFINITY, |&place| {
+            (at as f32 - place as f32).powi(2) + cost[place]
+        });
+    }
+}
+/// How far each pixel is from the words.
+fn distances(mask: &[u32], width: usize) -> Vec<f32> {
+    let height = mask.len() / width.max(1);
+    let (mut places, mut starts) = (Vec::new(), Vec::new());
+    // A pixel the words cover only partly is that much further away.
+    let mut all: Vec<f32> = mask
+        .iter()
+        .map(|&covered| match covered {
+            0 => f32::INFINITY,
+            covered => (1.0 - covered as f32 / 255.0).powi(2),
+        })
+        .collect();
+    let mut row = vec![0.0; width];
+    for line in all.chunks_mut(width.max(1)) {
+        spread(line, &mut row, &mut places, &mut starts);
+        line.copy_from_slice(&row[..line.len()]);
+    }
+    let (mut column, mut out) = (vec![0.0; height], vec![0.0; height]);
+    for x in 0..width {
+        for y in 0..height {
+            column[y] = all[y * width + x];
+        }
+        spread(&column, &mut out, &mut places, &mut starts);
+        for y in 0..height {
+            all[y * width + x] = out[y].sqrt();
         }
     }
-    let height = (mask.len() / width.max(1)) as i32;
+    all
+}
+/// How much of the edge around the words covers each pixel.
+fn edges(mask: &[u32], width: usize, look: &Look, line_height: i32) -> Vec<u32> {
+    if look.edge == SubtitleEdge::None || mask.iter().all(|covered| *covered == 0) {
+        return vec![0; mask.len()];
+    }
+    // A line is about a quarter taller than its text.
+    let thick = (line_height as f32 / 1.25 * look.edge_size as f32 / 100.0).max(1.0);
+    let far = distances(mask, width);
+    let height = mask.len() / width.max(1);
+    let shadow = look.edge == SubtitleEdge::Shadow;
+    let shift = if shadow {
+        (thick * 0.5).round() as usize
+    } else {
+        0
+    };
     let mut edges = vec![0; mask.len()];
-    // Most pixels have no text, so it is quicker to spread the few that do.
-    for (at, &covered) in mask.iter().enumerate().filter(|(_, covered)| **covered > 0) {
-        let (left, top) = ((at % width) as i32, (at / width) as i32);
-        for &(x, y, strength) in &brush {
-            let (x, y) = (left + x, top + y);
-            if (0..width as i32).contains(&x) && (0..height).contains(&y) {
-                let edge: &mut u32 = &mut edges[y as usize * width + x as usize];
-                *edge = (*edge).max(covered * strength / 255);
-            }
+    for y in shift..height {
+        for x in shift..width {
+            let away = far[(y - shift) * width + x - shift];
+            let strength = if shadow {
+                1.3 * (1.0 - away / (thick * 1.6 + 1.0))
+            } else {
+                thick + 0.5 - away
+            };
+            edges[y * width + x] = (strength.clamp(0.0, 1.0) * 255.0) as u32;
         }
     }
     edges
@@ -436,35 +499,32 @@ pub fn finish(
         .flat_map(|row| &row[..width])
         .map(|pixel| ((pixel >> 16) & 255).max((pixel >> 8) & 255))
         .collect();
-    let edges = edges(&mask, width, look.style, line_height);
-    let background = if held {
-        look.background.max(50)
+    let edges = edges(&mask, width, look, line_height);
+    let shown = if held {
+        look.box_opacity.max(50)
     } else {
-        look.background
-    } * 255
-        / 100;
-    let boxed = look.style == SubtitleStyle::Box;
-    let dark = if boxed { BACKGROUND } else { [0; 3] };
-    let inks = look
-        .style
-        .inks()
-        .map(|ink| [ink >> 16, (ink >> 8) & 255, ink & 255]);
+        look.box_opacity
+    };
+    let opacity = shown * 255 / 100;
+    let parts = |color: u32| [color >> 16 & 255, color >> 8 & 255, color & 255];
+    let (inks, edge_color, box_color) = (
+        look.inks.map(parts),
+        parts(look.edge_color),
+        parts(look.box_color),
+    );
     for y in 0..height {
         for x in 0..width {
             let pixel = pixels[y * stride + x];
-            let covered = mask[y * width + x];
-            let edge = edges[y * width + x];
-            // On a box the edge only helps while the box is not dark enough.
-            let edge = match (boxed, background < 230) {
-                (true, true) => edge * 9 / 10,
-                (true, false) => 0,
-                (false, _) => edge,
-            };
-            let behind = background.max(edge);
+            let (covered, edge) = (mask[y * width + x], edges[y * width + x]);
             let ink = inks[usize::from((pixel >> 8) & 255 > (pixel >> 16) & 255)];
-            let alpha = covered + behind * (255 - covered) / 255;
+            // The box, the edge over it, and the words on top.
+            let over = |top: u32, amount: u32, under: u32| {
+                top * amount / 255 + under * (255 - amount) / 255
+            };
+            let alpha = over(255, covered, over(255, edge, opacity));
             let channel = |index: usize| {
-                (ink[index] * covered + dark[index] * behind * (255 - covered) / 255) / 255
+                let behind = over(edge_color[index], edge, box_color[index] * opacity / 255);
+                over(ink[index], covered, behind).min(alpha)
             };
             pixels[y * stride + x] = alpha << 24 | channel(0) << 16 | channel(1) << 8 | channel(2);
         }
@@ -484,7 +544,7 @@ pub fn finish(
 
 /// Space around the text, for one text height.
 pub fn padding(line_height: i32) -> (i32, i32) {
-    ((line_height / 2).max(6), (line_height / 5).max(3))
+    ((line_height / 2).max(6), (line_height / 4).max(3))
 }
 
 /// Whether the words tell how to use the buttons, so they have to be there.
@@ -594,6 +654,46 @@ mod tests {
     }
 
     #[test]
+    fn the_buttons_can_be_seen_over_everything() {
+        for side in [BUTTON, 2 * BUTTON] {
+            let handles = Handles::new((500, 500), (700, 60), side, (1920, 1080));
+            let bounds = handles.bounds();
+            let (wide, high) = (bounds.2 - bounds.0, bounds.3 - bounds.1);
+            let mut pixels = vec![0; (wide * high) as usize];
+            handles.draw(&mut pixels, wide as usize);
+            for (part, area) in handles.all() {
+                let mut seen = [0; 2];
+                for y in area.1..area.3 {
+                    for x in area.0..area.2 {
+                        let pixel = pixels[((y - bounds.1) * wide + x - bounds.0) as usize];
+                        assert_eq!(pixel >> 24, 255, "{part:?}");
+                        seen[usize::from(pixel >> 8 & 255 > 160)] += 1;
+                    }
+                }
+                let all = seen[0] + seen[1];
+                // Both something dark and something light, whatever is behind.
+                assert!(seen.iter().all(|part| part * 6 > all), "{part:?} {seen:?}");
+            }
+            if let Some(folder) = std::env::var_os("SUBTITLES_PICTURES") {
+                let picture = image::RgbImage::from_fn(wide as u32, high as u32, |x, y| {
+                    let pixel = pixels[(y * wide as u32 + x) as usize];
+                    let behind = if x * 2 < wide as u32 {
+                        0x10_1010
+                    } else {
+                        0xF4_F4F4
+                    };
+                    let color = if pixel == 0 { behind } else { pixel };
+                    image::Rgb([(color >> 16) as u8, (color >> 8) as u8, color as u8])
+                });
+                let name = format!("buttons-{side}.png");
+                picture
+                    .save(std::path::Path::new(&folder).join(name))
+                    .unwrap();
+            }
+        }
+    }
+
+    #[test]
     fn the_bar_moves_and_the_corner_resizes_from_the_upper_left() {
         let line = 24;
         let height = 2 * line + 2 * padding(line).1;
@@ -616,11 +716,57 @@ mod tests {
         assert!(bottom <= 1080 && lines > 3);
     }
 
+    /// Compares with the slow way: look at every pixel of the words.
+    #[test]
+    fn the_edge_is_as_thick_and_as_colored_as_asked() {
+        let (width, height) = (61, 41);
+        let dots = [(30, 20), (31, 20), (12, 9)];
+        for edge_size in [2, 16, 30] {
+            let look = Look {
+                inks: [0x11_2233, 0],
+                edge: SubtitleEdge::Outline,
+                edge_color: 0xff_8000,
+                edge_size,
+                ..Default::default()
+            };
+            let mut pixels = vec![0; (width * height) as usize];
+            for (x, y) in dots {
+                pixels[(y * width + x) as usize] = SETTLED_MASK;
+            }
+            finish(
+                &mut pixels,
+                width as usize,
+                (width, height),
+                &look,
+                40,
+                false,
+            );
+            let thick = (32.0 * edge_size as f32 / 100.0).max(1.0);
+            for y in 0..height {
+                for x in 0..width {
+                    let away = dots
+                        .iter()
+                        .map(|dot| ((x - dot.0) as f32).hypot((y - dot.1) as f32))
+                        .fold(f32::MAX, f32::min);
+                    let pixel = pixels[(y * width + x) as usize];
+                    if away == 0.0 {
+                        assert_eq!(pixel, 0xff11_2233);
+                    } else if away < thick - 0.5 {
+                        assert_eq!(pixel, 0xffff_8000, "{edge_size} at {x},{y}");
+                    } else if away > thick + 0.5 {
+                        assert_eq!(pixel, 0, "{edge_size} at {x},{y}");
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn pixels_are_premultiplied() {
         let look = Look {
-            style: SubtitleStyle::Box,
-            background: 50,
+            inks: [0xff_ffff, 0xa9_c6e6],
+            box_opacity: 50,
+            edge: SubtitleEdge::None,
             ..Default::default()
         };
         let mut pixels = vec![0, SETTLED_MASK, UNSURE_MASK, 0, 0, 0, 0, 0];

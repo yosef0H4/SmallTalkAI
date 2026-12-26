@@ -32,7 +32,7 @@ pub struct Open {
     handle: WindowHandle,
 }
 pub fn separate() -> bool {
-    cfg!(windows) && !rune::is_headless()
+    cfg!(windows) && !crate::platform::headless()
 }
 pub fn set_main(handle: &WindowHandle) {
     let _ = MAIN.set(handle.clone());

@@ -208,7 +208,13 @@ and resetting settings, the first run, and refused changes. Other scripts can us
 the same `Settings` class from `scripts/settings_api.py`.
 
 `cargo test -p smalltalkai-settings` checks the window's own logic, and that every
-setting a page or an area can reset exists.
+setting a page or an area can reset exists. `settings/src/sweep.rs` also goes through every page
+and dialog as it is on Windows, on Linux and on a phone, in English and Arabic and at several
+sizes. It finds text that is cut, controls that are hidden or on top of each other, and presses
+everything: nothing may crash, do nothing, save a value the app refuses, or fail without saying
+so. It touches nothing on this computer. A new page or dialog only has to be in `SCENES`.
+
+`scripts/test-settings-used.py` finds settings that are saved but that nothing reads.
 
 Build with `--features look` to save a picture of any page without opening a window:
 

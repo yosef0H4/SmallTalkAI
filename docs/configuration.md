@@ -39,7 +39,7 @@ The current schema is version 9:
     "remove_punctuation": false,
     "lowercase": false
   },
-  "diagnostics": { "log_level": "normal", "diagnostic_overlay": false, "log_transcripts": false }
+  "diagnostics": { "log_level": "normal", "log_transcripts": false }
 }
 ```
 

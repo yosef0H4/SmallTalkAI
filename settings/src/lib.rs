@@ -10,6 +10,8 @@ mod platform;
 mod state;
 pub mod still;
 mod subtitles;
+#[cfg(test)]
+mod sweep;
 mod window;
 #[cfg(all(windows, feature = "look"))]
 mod window_check;
@@ -34,6 +36,11 @@ pub fn start() {
     let mut args = std::env::args_os().skip(1);
     while let Some(arg) = args.next() {
         match arg.to_str() {
+            // The installer asks every program for this once, so it starts faster the first time.
+            Some("--help") => {
+                println!("smalltalkai-settings [--state-file FILE] [--service-token TOKEN]");
+                return;
+            }
             Some("--state-file") => state_file = args.next().map(Into::into),
             Some("--service-token") => {
                 token = args.next().and_then(|value| value.into_string().ok())
@@ -43,10 +50,13 @@ pub fn start() {
         }
     }
     // A build for taking pictures can run beside the installed app.
-    let first = cfg!(feature = "look") || rune::is_headless() || rune::single_instance(APP_ID);
+    let first = cfg!(feature = "look") || platform::headless() || rune::single_instance(APP_ID);
     if !first {
         return;
     }
+    app(move || App::new(state_file, token)).run();
+}
+fn app(init: impl FnOnce() -> App + 'static) -> rune::App<App> {
     let fonts = interface_fonts();
     let family = if fonts.is_empty() { "" } else { "Tahoma" };
     let spec = AppSpec {
@@ -59,7 +69,7 @@ pub fn start() {
         on_key: Some(on_key),
         ..AppSpec::without_init("SmallTalkAI", SIZE, view)
     };
-    rune::App::new_with(spec, move || App::new(state_file, token))
+    rune::App::new_with(spec, init)
         // The CPU keeps memory low on a computer. A phone has several times as many pixels to
         // move under a finger, so there the GPU draws.
         .cpu_first(if cfg!(target_os = "android") {
@@ -79,7 +89,6 @@ pub fn start() {
                 s.refresh();
             }
         })
-        .run();
 }
 
 /// Windows has the font this design was drawn for. Elsewhere the system's own font is used.
@@ -223,8 +232,10 @@ fn view(s: &App, cx: &mut Cx<App>) -> El {
 }
 
 fn title(s: &App) -> El {
-    let status = (narrow() && !s.status.1).then(|| line(s.status.0.clone(), WHITE));
-    title_bar(s, "SmallTalkAI", status, !phone(), |s, _| s.leave())
+    // A narrow window has no footer, and no room for both.
+    let status = narrow() && !s.status.1 && !s.status.0.is_empty();
+    let name = if status { &s.status.0 } else { "SmallTalkAI" };
+    title_bar(s, name, !phone(), |s, _| s.leave())
 }
 
 /// One page of the window: its picture and name.
@@ -322,7 +333,9 @@ fn reach(s: &App) -> El {
                     bevel(Edge::Raised, th.face)
                 })
                 .child({
-                    let words = line(name.clone(), if on { WHITE } else { th.ink });
+                    let words = note(name.clone())
+                        .color(if on { WHITE } else { th.ink })
+                        .align(rune::Align::Center);
                     if many {
                         words.font(small_font())
                     } else {
@@ -532,13 +545,14 @@ fn sheet(s: &App) -> El {
 }
 
 fn reset(s: &App) -> El {
+    let keys = pages::PAGES[s.page].tabs[s.tabs[s.page]].2;
     button(
         s,
         "reset",
         &t("win.reset_page"),
         "",
-        s.broken.is_none(),
-        |s, _| s.reset(pages::PAGES[s.page].tabs[s.tabs[s.page]].2),
+        s.broken.is_none() && s.changed(keys),
+        move |s, _| s.reset(keys),
     )
 }
 fn footer(s: &App) -> El {

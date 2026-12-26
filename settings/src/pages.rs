@@ -152,10 +152,14 @@ pub const PAGES: [Page; 6] = [
                 "win.look",
                 subtitles::look,
                 &[
-                    "subtitles.style",
                     "subtitles.text_size",
                     "subtitles.lines",
-                    "subtitles.background",
+                    "subtitles.text_color",
+                    "subtitles.edge",
+                    "subtitles.edge_color",
+                    "subtitles.edge_size",
+                    "subtitles.box_color",
+                    "subtitles.box_opacity",
                     "subtitles.x",
                     "subtitles.y",
                     "subtitles.width",
@@ -374,10 +378,15 @@ const NAMES: &[(usize, usize, &[&str])] = &[
         3,
         1,
         &[
-            "win.subs_style",
             "win.subs_size",
             "win.subs_lines",
-            "win.subs_background",
+            "win.subs_text_color",
+            "win.subs_edge",
+            "win.subs_outline_color",
+            "win.subs_shadow_color",
+            "win.subs_edge_size",
+            "win.subs_box",
+            "win.subs_box_color",
             "win.subs_width",
         ],
     ),
@@ -412,7 +421,6 @@ const NAMES: &[(usize, usize, &[&str])] = &[
             "win.token",
             "win.log_detail",
             "win.log_transcripts",
-            "win.overlay",
             "win.file",
             "win.trouble",
             "win.factory_reset",
@@ -466,8 +474,15 @@ pub fn flow(s: &App, parts: impl IntoIterator<Item = El>) -> El {
     })
 }
 /// A page with a list or text that takes the space that is left.
-pub fn fill(parts: impl IntoIterator<Item = El>) -> El {
-    col().w_full().grow(1.0).min_h(0.0).gap(8.0).children(parts)
+/// In a window with less room than it needs the whole page scrolls instead.
+pub fn fill(s: &App, needs: f32, parts: impl IntoIterator<Item = El>) -> El {
+    let page = col().w_full().gap(8.0).children(parts);
+    let around = if narrow() { 206.0 } else { 120.0 };
+    if room() >= needs + around {
+        return page.grow(1.0).min_h(0.0);
+    }
+    let id = format!("sheet:{}:{}:all", s.page, s.tabs[s.page]);
+    scroller(s, &id, page.h(needs).shrink_by(0.0))
 }
 fn gap() -> El {
     el().grow(1.0)
@@ -628,10 +643,14 @@ const AREAS: &[(&str, &[&str])] = &[
     (
         "win.look",
         &[
-            "subtitles.style",
             "subtitles.text_size",
             "subtitles.lines",
-            "subtitles.background",
+            "subtitles.text_color",
+            "subtitles.edge",
+            "subtitles.edge_color",
+            "subtitles.edge_size",
+            "subtitles.box_color",
+            "subtitles.box_opacity",
         ],
     ),
     (
@@ -816,75 +835,79 @@ fn text_page(s: &App) -> El {
     })
     .grow(1.0);
     let (first, second) = if narrow() { (text, top) } else { (top, text) };
-    fill([
-        row()
-            .w_full()
-            .gap(14.0)
-            .items_center()
-            .shrink_by(0.0)
-            .child(icon("general", 32.0))
-            .child(note(t("reader.hint")).grow(1.0).w(0.0)),
-        first,
-        second,
-        bar([
-            button(
-                s,
-                "speak",
-                &t("win.read_aloud"),
-                "sound16",
-                ready && !s.is("speak"),
-                |s, _| speak(s),
-            ),
-            button(s, "stop", &t("win.stop"), "stop16", true, |s, _| {
-                s.act(
-                    "stop",
-                    "reader-action",
-                    json!({"action":"stop"}),
-                    |_, _, _| {},
-                )
-            }),
-            button(
-                s,
-                "save-audio",
-                &t("win.save_audio"),
-                "disk16",
-                ready && !s.is("save-audio"),
-                |s, _| {
-                    s.say(t("reader.making_audio"));
-                    save(s, "save-audio", "reader-save-audio")
-                },
-            ),
-            button(
-                s,
-                "save-text",
-                &t("win.save_text"),
-                "disk16",
-                ready && !s.is("save-text"),
-                |s, _| save(s, "save-text", "reader-save-text"),
-            ),
-            button(s, "copy", &t("win.copy_text"), "copy16", ready, |s, tx| {
-                tx.copy(s.text.clone());
-                s.say(t("reader.copied"));
-            }),
-            button(s, "share-text", &t("win.share"), "", ready, |s, _| {
-                let body = json!({"action":"share_text","name":s.text_name,"text":s.text});
-                s.act("share-text", "platform-action", body, |_, _, _| {});
-            })
-            .hidden(!shown("win.share")),
-            gap(),
-            button(
-                s,
-                "clear",
-                &t("win.clear"),
-                "",
-                !s.text.is_empty(),
-                |s, _| {
-                    s.write(String::new());
-                    s.text_name.clear();
-                },
-            ),
-        ]),
-    ])
+    fill(
+        s,
+        440.0,
+        [
+            row()
+                .w_full()
+                .gap(14.0)
+                .items_center()
+                .shrink_by(0.0)
+                .child(icon("general", 32.0))
+                .child(note(t("reader.hint")).grow(1.0).w(0.0)),
+            first,
+            second,
+            bar([
+                button(
+                    s,
+                    "speak",
+                    &t("win.read_aloud"),
+                    "sound16",
+                    ready && !s.is("speak"),
+                    |s, _| speak(s),
+                ),
+                button(s, "stop", &t("win.stop"), "stop16", true, |s, _| {
+                    s.act(
+                        "stop",
+                        "reader-action",
+                        json!({"action":"stop"}),
+                        |_, _, _| {},
+                    )
+                }),
+                button(
+                    s,
+                    "save-audio",
+                    &t("win.save_audio"),
+                    "disk16",
+                    ready && !s.is("save-audio"),
+                    |s, _| {
+                        s.say(t("reader.making_audio"));
+                        save(s, "save-audio", "reader-save-audio")
+                    },
+                ),
+                button(
+                    s,
+                    "save-text",
+                    &t("win.save_text"),
+                    "disk16",
+                    ready && !s.is("save-text"),
+                    |s, _| save(s, "save-text", "reader-save-text"),
+                ),
+                button(s, "copy", &t("win.copy_text"), "copy16", ready, |s, tx| {
+                    tx.copy(s.text.clone());
+                    s.say(t("reader.copied"));
+                }),
+                button(s, "share-text", &t("win.share"), "", ready, |s, _| {
+                    let body = json!({"action":"share_text","name":s.text_name,"text":s.text});
+                    s.act("share-text", "platform-action", body, |_, _, _| {});
+                })
+                .hidden(!shown("win.share")),
+                gap(),
+                button(
+                    s,
+                    "clear",
+                    &t("win.clear"),
+                    "",
+                    !s.text.is_empty(),
+                    |s, _| {
+                        s.write(String::new());
+                        s.text_name.clear();
+                    },
+                ),
+            ]),
+        ],
+    )
 }
 pub fn speak(s: &mut App) {
     let body = json!({"action":"read_text","text":s.text});
@@ -1041,57 +1064,67 @@ fn shortcuts_page(s: &App) -> El {
             !hold_only,
         ),
     ];
-    fill([
-        row()
-            .w_full()
-            .gap(14.0)
-            .items_center()
-            .shrink_by(0.0)
-            .child(icon("keys", 32.0))
-            .child(
-                col()
-                    .grow(1.0)
-                    .gap(4.0)
-                    .child(toggle(s, "general.enabled", "win.use_shortcuts", true))
-                    .child(toggle(
-                        s,
-                        "general.shortcut_reminders",
-                        "win.reminders",
-                        true,
-                    )),
-            )
-            .child(command(
-                s,
-                "show-keys",
-                "win.show_shortcuts",
-                "",
-                true,
-                "platform-action",
-                "show_shortcuts",
-            )),
-        row()
-            .w_full()
-            .grow(1.0)
-            .min_h(0.0)
-            .gap(14.0)
-            .items_stretch()
-            .child(
-                table(
-                    s,
-                    "keys",
-                    vec![
-                        column(t("win.action"), 0.0),
-                        column(t("win.shortcut"), 190.0),
-                    ],
-                    rows,
-                    "",
-                    change_shortcut,
+    fill(
+        s,
+        if narrow() { 660.0 } else { 440.0 },
+        [
+            row()
+                .w_full()
+                .gap(14.0)
+                .items_center()
+                .shrink_by(0.0)
+                .child(icon("keys", 32.0))
+                .child(
+                    col()
+                        .grow(1.0)
+                        .gap(4.0)
+                        .child(toggle(s, "general.enabled", "win.use_shortcuts", true))
+                        .child(toggle(
+                            s,
+                            "general.shortcut_reminders",
+                            "win.reminders",
+                            true,
+                        )),
                 )
-                .w(0.0),
-            )
-            .child(
-                col()
-                    .w(270.0)
+                .child(command(
+                    s,
+                    "show-keys",
+                    "win.show_shortcuts",
+                    "",
+                    true,
+                    "platform-action",
+                    "show_shortcuts",
+                )),
+            if narrow() { col() } else { row() }
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .gap(14.0)
+                .items_stretch()
+                .child({
+                    let list = table(
+                        s,
+                        "keys",
+                        vec![
+                            column(t("win.action"), 0.0),
+                            column(t("win.shortcut"), 190.0),
+                        ],
+                        rows,
+                        "",
+                        change_shortcut,
+                    );
+                    if narrow() {
+                        list
+                    } else {
+                        list.w(0.0)
+                    }
+                })
+                .child(
+                    if narrow() {
+                        col().w_full()
+                    } else {
+                        col().w(270.0)
+                    }
                     .shrink_by(0.0)
                     .gap(10.0)
                     .child(section(
@@ -1126,8 +1159,9 @@ fn shortcuts_page(s: &App) -> El {
                         ],
                     ))
                     .child(section(s, "win.how", "", how)),
-            ),
-    ])
+                ),
+        ],
+    )
 }
 fn change_shortcut(s: &mut App, tx: &mut Tx) {
     let path = s.selected("keys").to_owned();
@@ -2036,65 +2070,69 @@ fn paste_page(s: &App) -> El {
         })
         .collect();
     let mode = chosen.map_or(Value::Null, |rule| rule["mode"].clone());
-    fill([
-        row()
-            .w_full()
-            .gap(14.0)
-            .items_center()
-            .shrink_by(0.0)
-            .child(icon("clip", 32.0))
-            .child(note(t("win.paste_help")).grow(1.0).w(0.0)),
-        table(
-            s,
-            "rules",
-            vec![
-                column(t("win.app"), 0.0),
-                column(t("win.paste_with"), 220.0),
-            ],
-            rows,
-            &t("win.no_apps"),
-            |_, _| {},
-        ),
-        bar([
-            button(s, "rule-add", &t("win.add_app"), "", true, |s, tx| {
-                s.edit("app").replace_text("");
-                s.draft = json!({"mode":"paste_ctrl_shift_v"});
-                s.show(Dialog::AddApp, tx)
-            }),
-            button(
+    fill(
+        s,
+        440.0,
+        [
+            row()
+                .w_full()
+                .gap(14.0)
+                .items_center()
+                .shrink_by(0.0)
+                .child(icon("clip", 32.0))
+                .child(note(t("win.paste_help")).grow(1.0).w(0.0)),
+            table(
                 s,
-                "rule-remove",
-                &t("win.remove"),
-                "",
-                chosen.is_some(),
-                |s, _| {
-                    let app = s.selected("rules").to_owned();
-                    set_rule(s, &app, None);
-                },
+                "rules",
+                vec![
+                    column(t("win.app"), 0.0),
+                    column(t("win.paste_with"), 220.0),
+                ],
+                rows,
+                &t("win.no_apps"),
+                |_, _| {},
             ),
-            gap(),
-            line(
-                t("win.paste_with"),
-                if chosen.is_some() {
-                    theme().ink
-                } else {
-                    theme().off
-                },
-            ),
-            row().w(220.0).child(combo(
-                s,
-                "rule-mode",
-                &t("win.paste_with"),
-                &mode,
-                paste_modes(),
-                chosen.is_some(),
-                |s, mode, _| {
-                    let app = s.selected("rules").to_owned();
-                    set_rule(s, &app, Some(mode));
-                },
-            )),
-        ]),
-    ])
+            bar([
+                button(s, "rule-add", &t("win.add_app"), "", true, |s, tx| {
+                    s.edit("app").replace_text("");
+                    s.draft = json!({"mode":"paste_ctrl_shift_v"});
+                    s.show(Dialog::AddApp, tx)
+                }),
+                button(
+                    s,
+                    "rule-remove",
+                    &t("win.remove"),
+                    "",
+                    chosen.is_some(),
+                    |s, _| {
+                        let app = s.selected("rules").to_owned();
+                        set_rule(s, &app, None);
+                    },
+                ),
+                gap(),
+                line(
+                    t("win.paste_with"),
+                    if chosen.is_some() {
+                        theme().ink
+                    } else {
+                        theme().off
+                    },
+                ),
+                row().w(220.0).child(combo(
+                    s,
+                    "rule-mode",
+                    &t("win.paste_with"),
+                    &mode,
+                    paste_modes(),
+                    chosen.is_some(),
+                    |s, mode, _| {
+                        let app = s.selected("rules").to_owned();
+                        set_rule(s, &app, Some(mode));
+                    },
+                )),
+            ]),
+        ],
+    )
 }
 
 fn cleanup_page(s: &App) -> El {
@@ -2142,7 +2180,19 @@ fn cleanup_page(s: &App) -> El {
                 "cleanup",
                 [
                     note(t("win.cleanup_help")),
-                    toggle(s, "cleanup.enabled", "win.cleanup_on", true),
+                    check(
+                        "cleanup.enabled",
+                        &t("win.cleanup_on"),
+                        on,
+                        true,
+                        |s, on, tx| {
+                            if on && s.str("cleanup.model").trim().is_empty() {
+                                s.fail(t("win.cleanup_needs_model"));
+                                return tx.focus("cleanup.model", true);
+                            }
+                            s.set("cleanup.enabled", json!(on))
+                        },
+                    ),
                     named(
                         "win.address",
                         true,
@@ -2543,70 +2593,74 @@ fn selection_page(s: &App) -> El {
     let chosen = overrides
         .iter()
         .any(|one| one["app_id"] == s.selected("copies"));
-    fill([
-        section(
-            s,
-            "win.selected_text",
-            "clip",
-            [
-                note(t("win.copy_help")),
-                named(
-                    "win.copy_shortcut",
-                    true,
-                    pick(
-                        s,
-                        "reading.selection_copy.shortcut",
+    fill(
+        s,
+        440.0,
+        [
+            section(
+                s,
+                "win.selected_text",
+                "clip",
+                [
+                    note(t("win.copy_help")),
+                    named(
                         "win.copy_shortcut",
-                        &COPY_KEYS,
                         true,
+                        pick(
+                            s,
+                            "reading.selection_copy.shortcut",
+                            "win.copy_shortcut",
+                            &COPY_KEYS,
+                            true,
+                        ),
                     ),
-                ),
-                pair(
-                    toggle(
-                        s,
-                        "reading.selection_copy.allow_clipboard_copy",
-                        "win.allow_clipboard",
-                        true,
+                    pair(
+                        toggle(
+                            s,
+                            "reading.selection_copy.allow_clipboard_copy",
+                            "win.allow_clipboard",
+                            true,
+                        ),
+                        toggle(
+                            s,
+                            "reading.selection_copy.show_clipboard_notice",
+                            "win.clipboard_notice",
+                            s.flag("reading.selection_copy.allow_clipboard_copy"),
+                        ),
                     ),
-                    toggle(
-                        s,
-                        "reading.selection_copy.show_clipboard_notice",
-                        "win.clipboard_notice",
-                        s.flag("reading.selection_copy.allow_clipboard_copy"),
-                    ),
-                ),
-            ],
-        ),
-        line(t("win.other_apps"), theme().ink).shrink_by(0.0),
-        table(
-            s,
-            "copies",
-            vec![
-                column(t("win.app"), 0.0),
-                column(t("win.copy_shortcut"), 220.0),
-            ],
-            rows,
-            &t("win.no_apps"),
-            |_, _| {},
-        ),
-        bar([
-            button(s, "copy-add", &t("win.add_app"), "", true, |s, tx| {
-                s.edit("app").replace_text("");
-                s.draft = json!({"mode":"ctrl_c"});
-                s.show(Dialog::AddOverride, tx)
-            }),
-            button(s, "copy-remove", &t("win.remove"), "", chosen, |s, _| {
-                let app = s.selected("copies").to_owned();
-                let mut all = s
-                    .get("reading.selection_copy_overrides")
-                    .as_array()
-                    .cloned()
-                    .unwrap_or_default();
-                all.retain(|one| one["app_id"] != *app);
-                s.set("reading.selection_copy_overrides", Value::Array(all));
-            }),
-        ]),
-    ])
+                ],
+            ),
+            line(t("win.other_apps"), theme().ink).shrink_by(0.0),
+            table(
+                s,
+                "copies",
+                vec![
+                    column(t("win.app"), 0.0),
+                    column(t("win.copy_shortcut"), 220.0),
+                ],
+                rows,
+                &t("win.no_apps"),
+                |_, _| {},
+            ),
+            bar([
+                button(s, "copy-add", &t("win.add_app"), "", true, |s, tx| {
+                    s.edit("app").replace_text("");
+                    s.draft = json!({"mode":"ctrl_c"});
+                    s.show(Dialog::AddOverride, tx)
+                }),
+                button(s, "copy-remove", &t("win.remove"), "", chosen, |s, _| {
+                    let app = s.selected("copies").to_owned();
+                    let mut all = s
+                        .get("reading.selection_copy_overrides")
+                        .as_array()
+                        .cloned()
+                        .unwrap_or_default();
+                    all.retain(|one| one["app_id"] != *app);
+                    s.set("reading.selection_copy_overrides", Value::Array(all));
+                }),
+            ]),
+        ],
+    )
 }
 
 fn speech_page(s: &App) -> El {
@@ -2617,53 +2671,57 @@ fn speech_page(s: &App) -> El {
     };
     let clean = voice("clean_text", true);
     let words = lines(s.get("reading.speech.excluded_words"));
-    fill([
-        section(
-            s,
-            "win.how_it_speaks",
-            "speaker",
-            [
-                check(
-                    "clean",
-                    &t("win.clean_speech"),
-                    clean,
-                    true,
-                    |s, value, _| every_voice(s, "clean_text", json!(value)),
-                ),
-                check(
-                    "currency",
-                    &t("win.currency"),
-                    voice("currency_words", true),
-                    clean,
-                    |s, value, _| every_voice(s, "currency_words", json!(value)),
-                ),
-                toggle(
-                    s,
-                    "reading.privacy.read_private_copies",
-                    "win.private_copies",
-                    true,
-                ),
-            ],
-        ),
-        section(
-            s,
-            "win.skip_words",
-            "cleanup",
-            [
-                note(t("win.skip_help")),
-                area(
-                    s,
-                    "skip",
-                    &t("win.skip_words"),
-                    &words,
-                    false,
-                    |s, text, _| s.set("reading.speech.excluded_words", split(&text)),
-                )
-                .grow(1.0),
-            ],
-        )
-        .grow(1.0),
-    ])
+    fill(
+        s,
+        440.0,
+        [
+            section(
+                s,
+                "win.how_it_speaks",
+                "speaker",
+                [
+                    check(
+                        "clean",
+                        &t("win.clean_speech"),
+                        clean,
+                        true,
+                        |s, value, _| every_voice(s, "clean_text", json!(value)),
+                    ),
+                    check(
+                        "currency",
+                        &t("win.currency"),
+                        voice("currency_words", true),
+                        clean,
+                        |s, value, _| every_voice(s, "currency_words", json!(value)),
+                    ),
+                    toggle(
+                        s,
+                        "reading.privacy.read_private_copies",
+                        "win.private_copies",
+                        true,
+                    ),
+                ],
+            ),
+            section(
+                s,
+                "win.skip_words",
+                "cleanup",
+                [
+                    note(t("win.skip_help")),
+                    area(
+                        s,
+                        "skip",
+                        &t("win.skip_words"),
+                        &words,
+                        false,
+                        |s, text, _| s.set("reading.speech.excluded_words", split(&text)),
+                    )
+                    .grow(1.0),
+                ],
+            )
+            .grow(1.0),
+        ],
+    )
 }
 
 // System
@@ -2809,14 +2867,11 @@ fn api_page(s: &App) -> El {
                 true,
             ),
         ),
-        pair(
-            toggle(s, "diagnostics.diagnostic_overlay", "win.overlay", true),
-            toggle(
-                s,
-                "diagnostics.log_transcripts",
-                "win.log_transcripts",
-                true,
-            ),
+        toggle(
+            s,
+            "diagnostics.log_transcripts",
+            "win.log_transcripts",
+            true,
         ),
         toggle(
             s,

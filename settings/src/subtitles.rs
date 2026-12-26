@@ -8,7 +8,7 @@ use crate::still::{col, el, row};
 use crate::words::t;
 use rune::{Color, El};
 use serde_json::{json, Value};
-use smalltalkai::config::SubtitleStyle;
+use smalltalkai::config::{Rgb, SubtitleEdge, SubtitlesConfig};
 use smalltalkai::subtitles::RECOMMENDED;
 
 impl App {
@@ -158,17 +158,23 @@ fn lock(s: &App) -> Vec<El> {
     ]
 }
 
-const STYLES: [(&str, &str); 4] = [
-    ("outline", "win.subs_style_outline"),
-    ("shadow", "win.subs_style_shadow"),
-    ("yellow", "win.subs_style_yellow"),
-    ("box", "win.subs_style_box"),
+const EDGES: [(&str, &str); 3] = [
+    ("outline", "win.subs_edge_outline"),
+    ("shadow", "win.subs_edge_shadow"),
+    ("none", "win.subs_edge_none"),
 ];
-fn style(s: &App) -> SubtitleStyle {
-    serde_json::from_value(s.get("subtitles.style").clone()).unwrap_or_default()
+/// The subtitles as they are set now, also while a slider is being dragged.
+fn current(s: &App) -> SubtitlesConfig {
+    let mut value = s.get("subtitles").clone();
+    if let Some((path, now)) = &s.drag {
+        if let Some(key) = path.strip_prefix("subtitles.") {
+            value[key] = number(*now);
+        }
+    }
+    serde_json::from_value(value).unwrap_or_default()
 }
-/// One line of subtitles in the chosen style.
-fn styled(words: &str, style: SubtitleStyle, text: f32, size: (f32, f32)) -> El {
+/// One line of subtitles as it is set to look.
+fn styled(words: &str, look: &SubtitlesConfig, text: f32, size: (f32, f32)) -> El {
     let font = rune::TextStyle::new(text, 400.0).family(rune::Family::Sans);
     let copy = |x: f32, y: f32, color: Color| {
         row()
@@ -177,35 +183,29 @@ fn styled(words: &str, style: SubtitleStyle, text: f32, size: (f32, f32)) -> El 
             .items_center()
             .child(line(words.to_owned(), color).font(font))
     };
-    let thick = (text / 10.0).max(0.6);
-    let edge: &[(f32, f32)] = match style {
-        SubtitleStyle::Outline | SubtitleStyle::Yellow => &[
-            (-1.0, 0.0),
-            (1.0, 0.0),
-            (0.0, -1.0),
-            (0.0, 1.0),
-            (-0.7, -0.7),
-            (0.7, -0.7),
-            (-0.7, 0.7),
-            (0.7, 0.7),
-        ],
-        SubtitleStyle::Shadow => &[(0.6, 0.6), (1.0, 1.0)],
-        SubtitleStyle::Box => &[],
-    };
+    let thick = text * look.edge_size as f32 / 100.0;
+    let edge = hx(look.edge_color.0);
     let mut parts = el().size(size.0, size.1);
-    for (x, y) in edge {
-        parts = parts.child(copy(x * thick, y * thick, hx(0)));
+    if look.edge == SubtitleEdge::Outline {
+        for step in 0..16 {
+            let (y, x) = (step as f32 / 16.0 * std::f32::consts::TAU).sin_cos();
+            parts = parts.child(copy(x * thick, y * thick, edge));
+        }
+    } else if look.edge == SubtitleEdge::Shadow {
+        for far in [0.5, 1.0, 1.5] {
+            parts = parts.child(copy(far * thick, far * thick, edge.alpha(0.55)));
+        }
     }
-    parts.child(copy(0.0, 0.0, hx(style.inks()[0])))
+    parts.child(copy(0.0, 0.0, hx(look.text_color.0)))
 }
 /// The words at a readable size, over something light and something dark.
 fn sample(s: &App) -> El {
-    let style = style(s);
+    let look = current(s);
     let words = t("win.subs_sample");
     let words = words.lines().next().unwrap_or_default().to_owned();
-    let size = (if phone() { 330.0 } else { 380.0 }, 48.0);
-    let mut picture = el()
-        .size(size.0, size.1)
+    let size = (if phone() { 300.0 } else { 380.0 }, 48.0);
+    let inside = (size.0 - 32.0, size.1);
+    el().size(size.0, size.1)
         .clip_x()
         .clip_y()
         .fill(hx(0x3B7AB8))
@@ -213,24 +213,104 @@ fn sample(s: &App) -> El {
             el().absolute(0.0, 0.0)
                 .size(size.0 / 2.0, size.1)
                 .fill(hx(0xE8EEF2)),
-        );
-    if style == SubtitleStyle::Box {
-        picture = picture.child(
+        )
+        .child(
             el().absolute(8.0, 8.0)
                 .size(size.0 - 16.0, size.1 - 16.0)
-                .fill(hx(0x17161F))
-                .opacity(s.num("subtitles.background") as f32 / 100.0),
-        );
-    }
-    let inside = (size.0 - 32.0, size.1);
-    picture.child(
-        el().absolute(16.0, 0.0)
-            .size(inside.0, inside.1)
-            .child(styled(&words, style, 18.0, inside)),
+                .fill(hx(look.box_color.0))
+                .opacity(look.box_opacity as f32 / 100.0),
+        )
+        .child(
+            el().absolute(16.0, 0.0)
+                .size(inside.0, inside.1)
+                .child(styled(
+                    &words,
+                    &look,
+                    if phone() { 15.0 } else { 18.0 },
+                    inside,
+                )),
+        )
+}
+
+/// The colours to press. Any other one can be typed.
+const COLORS: [u32; 10] = [
+    0xFFFFFF, 0xC0C0C0, 0x17161F, 0x000000, 0xFFE14D, 0xFF8A3D, 0xF04A4A, 0x4CC764, 0x5CC8F2,
+    0x2F5FD0,
+];
+fn color(s: &App, path: &'static str, name: &str, on: bool) -> El {
+    let name = t(name);
+    let now = s.str(path).to_owned();
+    let side = if phone() { 34.0 } else { 20.0 };
+    let squares = COLORS.map(|color| {
+        let value = Rgb(color).to_string();
+        let chosen = value == now;
+        let mut square = el()
+            .key(format!("{path}:{value}"))
+            .size(side, side)
+            .shrink_by(0.0)
+            .child(bevel(
+                if chosen { Edge::Pressed } else { Edge::Sunken },
+                hx(color),
+            ))
+            .role("radio")
+            .a11y_selected(chosen)
+            .label(format!("{name} {value}"));
+        if chosen {
+            // Black or white, whichever can be seen on the color.
+            let light = (color >> 16 & 255) + 2 * (color >> 8 & 255) + (color & 255) > 510;
+            square = square.child(
+                el().absolute(side / 2.0 - 3.0, side / 2.0 - 3.0)
+                    .size(6.0, 6.0)
+                    .fill(hx(if light { 0 } else { 0xFFFFFF })),
+            );
+        }
+        if !on {
+            return square.opacity(0.4).disabled(true);
+        }
+        square
+            .focusable(true)
+            .focus_ring(1.0, 1.0, theme().off)
+            .on_press(move |s: &mut App| s.set(path, json!(value)))
+    });
+    let typed =
+        row()
+            .w(82.0)
+            .shrink_by(0.0)
+            .child(field(
+                s,
+                path,
+                &name,
+                &now,
+                on,
+                move |s, value, _| match Rgb::parse(&value) {
+                    Some(color) => s.set(path, json!(color)),
+                    None => {
+                        s.edits.get_mut().remove(path);
+                        s.fail(t("win.color_wrong"));
+                    }
+                },
+            ));
+    labeled(
+        &name,
+        on,
+        row()
+            .grow(1.0)
+            .gap(4.0)
+            .flex_wrap()
+            .items_center()
+            .children(squares)
+            .child(typed),
     )
 }
 
 pub fn look(s: &App) -> El {
+    let edge = s.str("subtitles.edge");
+    let edged = edge != "none";
+    let edge_color = if edge == "shadow" {
+        "win.subs_shadow_color"
+    } else {
+        "win.subs_outline_color"
+    };
     flow(
         s,
         [
@@ -240,7 +320,6 @@ pub fn look(s: &App) -> El {
                 "win.look",
                 "",
                 [
-                    pick(s, "subtitles.style", "win.subs_style", &STYLES, true),
                     sample(s),
                     dial(
                         s,
@@ -258,13 +337,34 @@ pub fn look(s: &App) -> El {
                         "",
                         true,
                     ),
+                    color(s, "subtitles.text_color", "win.subs_text_color", true),
+                    labeled(
+                        &t("win.subs_edge"),
+                        true,
+                        pick(s, "subtitles.edge", "win.subs_edge", &EDGES, true),
+                    ),
+                    color(s, "subtitles.edge_color", edge_color, edged),
                     dial(
                         s,
-                        "subtitles.background",
-                        "win.subs_background",
+                        "subtitles.edge_size",
+                        "win.subs_edge_size",
+                        range(2.0, 30.0, 1.0),
+                        "%",
+                        edged,
+                    ),
+                    dial(
+                        s,
+                        "subtitles.box_opacity",
+                        "win.subs_box",
                         range(0.0, 100.0, 5.0),
                         "%",
-                        style(s) == SubtitleStyle::Box,
+                        true,
+                    ),
+                    color(
+                        s,
+                        "subtitles.box_color",
+                        "win.subs_box_color",
+                        s.num("subtitles.box_opacity") > 0.0,
                     ),
                 ],
             ),
@@ -305,33 +405,23 @@ pub fn look(s: &App) -> El {
 /// A small screen with the subtitles where they will be.
 fn preview(s: &App) -> El {
     let th = theme();
-    let number = |path: &str| {
-        let live = s
-            .drag
-            .as_ref()
-            .filter(|drag| drag.0 == path)
-            .map(|drag| drag.1);
-        live.unwrap_or_else(|| s.num(path)) as f32
-    };
+    let look = current(s);
     // A 1080p screen at the usual scale, or a part of a phone held upright.
     let (width, height, screen, scale) = if phone() {
         (240.0, 200.0, 480.0, 240.0 / 412.0)
     } else {
         (320.0, 180.0, 180.0, 320.0 / 1920.0 * 96.0 / 72.0)
     };
-    let text = (number("subtitles.text_size") * scale).max(3.0);
-    let lines = number("subtitles.lines").round().max(1.0) as usize;
+    let text = (look.text_size as f32 * scale).max(3.0);
+    let lines = look.lines.max(1) as usize;
     let line_height = text * 1.25;
-    let box_width = width * number("subtitles.width") / 100.0;
+    let box_width = width * look.width / 100.0;
     let box_height = line_height * lines as f32 + text * 0.5;
-    let left =
-        (width * number("subtitles.x") / 100.0 - box_width / 2.0).clamp(0.0, width - box_width);
-    let top = (screen * number("subtitles.y") / 100.0 - box_height)
-        .clamp(0.0, (screen - box_height).max(0.0));
+    let left = (width * look.x / 100.0 - box_width / 2.0).clamp(0.0, width - box_width);
+    let top = (screen * look.y / 100.0 - box_height).clamp(0.0, (screen - box_height).max(0.0));
     // The lower part, or higher up when that is where the subtitles are.
     let top = top - (top - text).clamp(0.0, screen - height);
     let words = t("win.subs_sample");
-    let style = style(s);
     let mut body = col()
         .absolute(left, top)
         .size(box_width, box_height)
@@ -342,17 +432,13 @@ fn preview(s: &App) -> El {
     let shade = el()
         .absolute(left, top)
         .size(box_width, box_height)
-        .fill(hx(0x17161F))
-        .opacity(if style == SubtitleStyle::Box {
-            number("subtitles.background") / 100.0
-        } else {
-            0.0
-        });
+        .fill(hx(look.box_color.0))
+        .opacity(look.box_opacity as f32 / 100.0);
     for index in 0..lines {
         let part = words.lines().nth(index % 2).unwrap_or_default().to_owned();
         body = body.child(styled(
             &part,
-            style,
+            &look,
             text,
             (box_width - text * 1.2, line_height),
         ));
@@ -371,7 +457,8 @@ fn preview(s: &App) -> El {
         .child(shade)
         .child(body);
     row().w_full().justify_center().shrink_by(0.0).child(
-        el().size(width + 4.0, height + 4.0)
+        el().key("subtitles-picture")
+            .size(width + 4.0, height + 4.0)
             .child(bevel(Edge::Sunken, th.field))
             .child(picture),
     )

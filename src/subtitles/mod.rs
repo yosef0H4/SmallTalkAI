@@ -52,7 +52,7 @@ pub fn choice(config: &AppConfig) -> Result<(PathBuf, InferenceDevice, Option<us
 #[cfg(all(test, any(windows, target_os = "linux")))]
 mod tests {
     use super::{live::Caption, panel::Look, window};
-    use crate::config::SubtitleStyle as Style;
+    use crate::config::SubtitleEdge as Edge;
 
     /// Set SUBTITLES_PICTURES to a folder to look at the result.
     #[test]
@@ -73,16 +73,16 @@ mod tests {
             "مرحبًا بكم في هذا البرنامج، واليوم سنتحدث عن",
             " الترجمة المباشرة",
         );
-        for (name, caption, style, background, unlocked) in [
-            ("outline", &english, Style::Outline, 0, false),
-            ("shadow", &english, Style::Shadow, 0, false),
-            ("yellow", &english, Style::Yellow, 0, false),
-            ("box", &english, Style::Box, 70, false),
-            ("arabic", &arabic, Style::Outline, 0, false),
-            ("move", &caption("", ""), Style::Box, 70, true),
+        for (name, caption, edge, box_opacity, unlocked) in [
+            ("outline", &english, Edge::Outline, 0, false),
+            ("shadow", &english, Edge::Shadow, 0, false),
+            ("plain", &english, Edge::None, 0, false),
+            ("box", &english, Edge::None, 70, false),
+            ("arabic", &arabic, Edge::Outline, 0, false),
+            ("move", &caption("", ""), Edge::None, 70, true),
         ] {
-            look.style = style;
-            look.background = background;
+            look.edge = edge;
+            look.box_opacity = box_opacity;
             let (width, height, pixels) = window::render(caption, &look, 760, unlocked).unwrap();
             assert_eq!(pixels.len(), (width * height) as usize);
             assert!(
@@ -91,7 +91,7 @@ mod tests {
             );
             assert_eq!(
                 pixels[(width * height / 2 + 1) as usize] >> 24 == 0,
-                background == 0,
+                box_opacity == 0,
                 "{name}"
             );
             let Some(folder) = std::env::var_os("SUBTITLES_PICTURES") else {

@@ -54,6 +54,9 @@ fn size(megabytes: f64) -> String {
 /// "tdt-0.6b-v3 · q8_0" is "Parakeet TDT 0.6B v3" in the "q8_0" version.
 fn split_name(model: &Value) -> (String, String) {
     let label = text(model, "label");
+    if model["own"] == true {
+        return (label.to_owned(), String::new());
+    }
     if model["feature"] != "stt" {
         return (label.to_owned(), String::new());
     }
@@ -689,7 +692,7 @@ fn summary(s: &App, feature: &str, language: Option<&str>) -> (String, String) {
     };
     let mut name = full_name(model);
     if let Some(voice) = one["voice"].as_str() {
-        name = format!("{name} · {}", voice_name(voice));
+        name = format!("{name} · {}", voice_name(model, voice));
     }
     let device = device_of(s, feature, &one);
     let place = devices(s, feature, text(model, "engine"))
@@ -700,7 +703,7 @@ fn summary(s: &App, feature: &str, language: Option<&str>) -> (String, String) {
 }
 fn strip(s: &App) -> El {
     let feature = ["stt", "tts", "ocr", "stt"][s.tabs[4].min(3)];
-    bar([
+    let mut parts = vec![
         row().grow(1.0).min_w(150.0).child(live_field(
             s,
             "models:find",
@@ -717,7 +720,84 @@ fn strip(s: &App) -> El {
         button(s, "engines", &t("win.engines"), "", true, move |s, tx| {
             s.show(Dialog::Engines { feature }, tx)
         }),
-    ])
+    ];
+    parts.extend(own_buttons(s, feature));
+    bar(parts)
+}
+/// Models from elsewhere: the button that brings one in, and the folder they are all in.
+fn own_buttons(s: &App, feature: &'static str) -> Vec<El> {
+    if phone() {
+        return Vec::new();
+    }
+    let open = match feature {
+        "tts" => "open_voices",
+        "ocr" => "open_image_models",
+        _ => "open_speech_models",
+    };
+    vec![
+        button(
+            s,
+            "model-add",
+            &t("win.add_model"),
+            "",
+            !s.is("model-add"),
+            move |s, tx| add(s, tx, feature),
+        ),
+        button(
+            s,
+            "model-folder",
+            &t("win.open_folder"),
+            "folder16",
+            true,
+            move |s, _| {
+                s.act(
+                    "model-folder",
+                    "platform-action",
+                    json!({ "action": open }),
+                    |_, _, _| {},
+                )
+            },
+        ),
+    ]
+}
+fn add(_: &mut App, tx: &mut Tx, feature: &'static str) {
+    let ends = if speech(feature) {
+        &["gguf", "bin"][..]
+    } else {
+        &["onnx", "zip", "bz2", "gz", "tgz"][..]
+    };
+    let options = rune::FileDialogOptions {
+        title: t("win.add_model"),
+        filters: vec![(
+            t("win.models"),
+            ends.iter().map(|end| (*end).to_owned()).collect(),
+        )],
+        add_to_recent: false,
+        ..Default::default()
+    };
+    tx.open_file(options, move |s: &mut App, answer, _: &mut Tx| {
+        if let Ok(Some(path)) = answer {
+            bring(s, feature, &path);
+        }
+    });
+}
+fn bring(s: &mut App, feature: &'static str, path: &std::path::Path) {
+    let kind = if speech(feature) { "stt" } else { feature };
+    let body = json!({"feature":kind,"path":path.to_string_lossy()});
+    s.act("model-add", "add-model", body, move |s, answer, _| {
+        let id = text(&answer, "id").to_owned();
+        s.run("modules", Value::Null, move |s, answer, _| {
+            let Ok(modules) = answer else { return };
+            s.modules = modules;
+            let Some(new) = model(s, &id) else { return };
+            // Marked in the list, so the button to use it is there.
+            let name = split_name(new).0;
+            s.select(list_of(feature), &name);
+            s.say(with("win.model_added", &[("name", &name)]));
+        });
+    });
+    // `act` clears the line below when it starts.
+    s.say(t("win.adding_model"));
 }
 fn found<'a>(s: &'a App, feature: &'a str) -> Vec<Family<'a>> {
     let query = fold(&s.typed("models:find"));
@@ -858,6 +938,15 @@ fn actions(s: &App, feature: &'static str) -> El {
                 )),
         );
     }
+    if speech(feature) && model["own"] == true {
+        parts.push(line(t("win.engine"), theme().ink).shrink_by(0.0));
+        parts.push(
+            row()
+                .w(210.0)
+                .shrink_by(0.0)
+                .child(engine_choice(s, &model)),
+        );
+    }
     if let Some((share, phase)) = downloading(s, &model) {
         parts.push(progress(share));
         parts.push(line(phase, theme().ink).shrink_by(0.0));
@@ -915,6 +1004,51 @@ fn actions(s: &App, feature: &'static str) -> El {
         ));
     }
     bar(parts)
+}
+
+/// The app finds the engine from the file. This is for the day it is wrong about a new kind.
+fn engine_choice(s: &App, model: &Value) -> El {
+    let file = text(model, "id").to_owned();
+    let chosen = &s.get("speech.model_engines")[&file];
+    let automatic = if chosen.is_null() {
+        let name = engine_name(text(model, "engine"));
+        with("win.engine_automatic", &[("name", name)])
+    } else {
+        t("win.automatic")
+    };
+    let mut choices = vec![choice("", automatic)];
+    for engine in smalltalkai::own_models::ENGINES {
+        choices.push(choice(engine, engine_name(engine)));
+    }
+    let now = json!(chosen.as_str().unwrap_or_default());
+    combo(
+        s,
+        "model-engine",
+        &t("win.engine"),
+        &now,
+        choices,
+        !s.is("model-engine"),
+        move |s, value, _| {
+            let mut all = s
+                .get("speech.model_engines")
+                .as_object()
+                .cloned()
+                .unwrap_or_default();
+            match value.as_str() {
+                Some("") | None => all.shift_remove(&file),
+                Some(_) => all.insert(file.clone(), value),
+            };
+            s.act(
+                "model-engine",
+                "set",
+                json!({"changes":{"speech.model_engines":all}}),
+                |s, _, _| {
+                    s.load();
+                    s.refresh_models();
+                },
+            );
+        },
+    )
 }
 
 // Downloads
@@ -1028,6 +1162,13 @@ fn remove(s: &mut App, feature: &str, id: &str) {
 /// Uses a model for everything it can do.
 fn choose(s: &mut App, feature: &'static str, model: &Value) {
     let (id, name) = (text(model, "id").to_owned(), full_name(model));
+    // A model from the folder came without the engine it needs.
+    if let Some(engine) = engine_for(s, feature, model)
+        .and_then(|one| one["action_asset"].as_str())
+        .map(str::to_owned)
+    {
+        s.install(engine);
+    }
     if feature == "subs" {
         // The recommended model is the default, so a better one later is used by itself.
         let own = (id != RECOMMENDED).then_some(id);
@@ -1407,7 +1548,7 @@ fn local_fields(s: &App, feature: &'static str, only: Option<&str>) -> Vec<El> {
             .or(draft["language"].as_str())
             .filter(|code| *code != "auto")
             .unwrap_or_default();
-        let choices = voices_for(id, tongue);
+        let choices = voices_for(chosen, tongue);
         let now = json!(draft["voice"].as_str().map_or_else(
             || choices
                 .first()
@@ -1445,7 +1586,7 @@ fn local_fields(s: &App, feature: &'static str, only: Option<&str>) -> Vec<El> {
                     |s, value, _| s.draft["steps"] = number(value),
                 ),
             ));
-        } else {
+        } else if chosen["own"] != true {
             body.push(check(
                 "assign:lowercase",
                 &t("win.voice_lowercase"),
@@ -1497,13 +1638,21 @@ static KOKORO: LazyLock<Vec<[String; 2]>> = LazyLock::new(|| {
         })
         .collect()
 });
-fn voice_name(id: &str) -> String {
+fn voice_name(model: &Value, id: &str) -> String {
     let Some(number) = id
         .strip_prefix("sid:")
         .and_then(|n| n.parse::<usize>().ok())
     else {
         return id.to_owned();
     };
+    if model["own"] == true {
+        let name = model["voices"][number].as_str().unwrap_or_default();
+        return if name.is_empty() {
+            with("voice.numbered", &[("number", &(number + 1).to_string())])
+        } else {
+            name.to_owned()
+        };
+    }
     let (kind, letter) = if number < 5 {
         ("voice.female", 'f')
     } else {
@@ -1516,11 +1665,18 @@ fn voice_name(id: &str) -> String {
         t(&format!("voice.{letter}{count}"))
     )
 }
-fn voices_for(model: &str, tongue: &str) -> Vec<Choice> {
-    if model == "supertonic3" {
-        return (0..10)
+fn voices_for(model: &Value, tongue: &str) -> Vec<Choice> {
+    let numbered = if model["own"] == true {
+        list(&model["voices"]).count()
+    } else if model["id"] == "supertonic3" {
+        10
+    } else {
+        0
+    };
+    if numbered > 0 {
+        return (0..numbered)
             .map(|n| format!("sid:{n}"))
-            .map(|id| choice(id.as_str(), voice_name(&id)))
+            .map(|id| choice(id.as_str(), voice_name(model, &id)))
             .collect();
     }
     let speaks = KOKORO
@@ -2412,6 +2568,12 @@ pub fn sample(s: &mut App) {
         &mut s.modules["runtimes"],
         &["crispasr-vulkan", "sherpa-cpu", "paddle-cpu"],
     );
+    // One that somebody added, with a choice of engine.
+    if let Some(models) = s.modules["models"].as_array_mut() {
+        models.retain(|model| model["own"] != true);
+        models.push(json!({"id":"my-model.gguf","feature":"stt","engine":"crispasr","label":"my-model","own":true,"installed":true,"languages":[],"size_mb":310}));
+        models.push(json!({"id":"voices/my-voice","feature":"tts","engine":"sherpa","label":"my-voice","own":true,"installed":true,"languages":["ar"],"voices":[""],"asset":"voices/my-voice","size_mb":61}));
+    }
     s.state["keyboard_languages"]["languages"] = json!([{"id":"en"},{"id":"ar"}]);
     s.config["speech"]["language_models"] = json!({"en":speech,"ar":speech});
     s.config["speech"]["language_runtimes"] =
@@ -2426,7 +2588,10 @@ pub fn sample(s: &mut App) {
             phase: "downloading".into(),
         },
     );
-    s.select("models:stt", "Cohere Transcribe 2.0 Nano");
+    // This runs again when the models are read, and a scene may have marked another one.
+    if s.selected("models:stt").is_empty() {
+        s.select("models:stt", "Cohere Transcribe 2.0 Nano");
+    }
     s.speed
         .insert(speech.into(), with("win.speed", &[("times", "48")]));
 }
@@ -2451,10 +2616,20 @@ mod tests {
     }
     #[test]
     fn a_voice_is_offered_only_for_its_language() {
-        assert!(voices_for("kokoro", "es")
+        let of = |id: &str| json!({ "id": id });
+        assert!(voices_for(&of("kokoro"), "es")
             .iter()
             .all(|voice| voice.name.contains("Spanish")));
-        assert_eq!(voices_for("supertonic3", "ar").len(), 10);
-        assert_eq!(voice_name("sid:7"), "Man 3 · Confident, polished");
+        let supertonic = of("supertonic3");
+        assert_eq!(voices_for(&supertonic, "ar").len(), 10);
+        assert_eq!(
+            voice_name(&supertonic, "sid:7"),
+            "Man 3 · Confident, polished"
+        );
+        let own = json!({"id":"voices/mine","own":true,"label":"mine · x","voices":["Ann",""]});
+        let voices = voices_for(&own, "en");
+        assert_eq!(voices[0].name, "Ann");
+        assert_eq!(voices[1].name, "Voice 2");
+        assert_eq!(full_name(&own), "mine · x");
     }
 }

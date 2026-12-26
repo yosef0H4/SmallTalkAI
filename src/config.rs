@@ -577,6 +577,9 @@ pub struct SpeechConfig {
     pub language_devices: std::collections::BTreeMap<String, InferenceDevice>,
     pub language_runtimes: std::collections::BTreeMap<String, Option<String>>,
     pub model_dir: String,
+    /// "parakeet" or "crispasr" for a file whose engine the app does not find by itself.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub model_engines: std::collections::BTreeMap<String, String>,
     pub selection_mode: ModelSelectionMode,
     pub single_model_filename: Option<String>,
     pub language_models: std::collections::BTreeMap<String, Option<String>>,
@@ -796,6 +799,8 @@ pub struct SubtitlesConfig {
     /// Points, as in a text editor.
     pub text_size: u32,
     pub lines: u32,
+    /// How much of what is behind shows through all of it, in percent. 0 is solid.
+    pub transparency: u32,
     pub text_color: Rgb,
     /// What is drawn around the words, so they can be read on any picture.
     pub edge: SubtitleEdge,
@@ -895,6 +900,7 @@ impl Default for SubtitlesConfig {
             graphics_card: None,
             text_size: 18,
             lines: 2,
+            transparency: 0,
             text_color: Rgb(0xff_ffff),
             edge: SubtitleEdge::default(),
             edge_color: Rgb(0),
@@ -921,6 +927,8 @@ impl SubtitlesConfig {
         };
         [self.text_color.0, self.text_color.mixed(behind, 30).0]
     }
+    /// Never all the way, or they would be on and nobody could see them.
+    pub const TRANSPARENCY: std::ops::RangeInclusive<u32> = 0..=90;
     pub const EDGE_SIZE: std::ops::RangeInclusive<u32> = 2..=30;
     pub const TEXT_SIZE: std::ops::RangeInclusive<u32> = 8..=72;
     pub const LINES: std::ops::RangeInclusive<u32> = 1..=8;
@@ -1024,6 +1032,7 @@ impl Default for SpeechConfig {
                 .unwrap_or_default(),
             language_devices: Default::default(),
             language_runtimes: Default::default(),
+            model_engines: Default::default(),
             model_dir: "models".to_owned(),
             selection_mode: if cfg!(target_os = "android") {
                 ModelSelectionMode::SingleModel
@@ -1133,6 +1142,12 @@ pub fn parakeet_native_library_candidates(runtime: &Path) -> Vec<PathBuf> {
 
 impl AppConfig {
     pub fn validate(&self) -> Result<()> {
+        for (file, engine) in &self.speech.model_engines {
+            anyhow::ensure!(
+                crate::own_models::ENGINES.contains(&engine.as_str()),
+                "speech.model_engines: {file} must have \"parakeet\" or \"crispasr\""
+            );
+        }
         anyhow::ensure!(
             !self.general.show_shortcuts_hotkey.trim().is_empty(),
             "show_shortcuts_hotkey must not be empty"
@@ -1183,6 +1198,10 @@ impl AppConfig {
         anyhow::ensure!(
             SubtitlesConfig::LINES.contains(&subtitles.lines),
             "subtitles.lines must be in [1, 8]"
+        );
+        anyhow::ensure!(
+            SubtitlesConfig::TRANSPARENCY.contains(&subtitles.transparency),
+            "subtitles.transparency must be in [0, 90]"
         );
         anyhow::ensure!(
             SubtitlesConfig::EDGE_SIZE.contains(&subtitles.edge_size),
@@ -1358,6 +1377,36 @@ impl AppConfig {
         config.tidy();
         config.validate()?;
         Ok(config)
+    }
+
+    /// Names in the settings file that mean nothing, such as a misspelled one. They are
+    /// ignored when the file is read.
+    pub fn unknown_settings() -> Result<Vec<String>> {
+        fn compare(
+            written: &serde_json::Value,
+            known: &serde_json::Value,
+            at: &str,
+            unknown: &mut Vec<String>,
+        ) {
+            let (Some(written), Some(known)) = (written.as_object(), known.as_object()) else {
+                return;
+            };
+            for (key, value) in written {
+                let at = format!("{at}{key}");
+                match known.get(key) {
+                    Some(known) => compare(value, known, &format!("{at}."), unknown),
+                    // An optional setting without a value is left out when it is saved.
+                    None if value.is_null() => {}
+                    None => unknown.push(at),
+                }
+            }
+        }
+        let config = serde_json::to_value(Self::load()?)?;
+        let raw = fs::read_to_string(Self::config_path())?;
+        let written = serde_json::from_str(raw.trim_start_matches('\u{feff}'))?;
+        let mut unknown = Vec::new();
+        compare(&written, &config, "", &mut unknown);
+        Ok(unknown)
     }
 
     /// Changes the saved settings while no other SmallTalkAI process can.

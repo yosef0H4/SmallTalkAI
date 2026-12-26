@@ -1,6 +1,6 @@
 ---
 name: smalltalkai
-description: Read aloud or give a spoken task update with SmallTalkAI. Also use for requested WAV export, audio transcription, or image OCR.
+description: Control the SmallTalkAI desktop app. Use to turn live subtitles on or off, change any of its settings (subtitle look, voice typing, shortcuts, reading aloud), download or switch its models, read text aloud, give a spoken task update, transcribe audio or video, or read text in an image.
 ---
 
 # SmallTalkAI
@@ -9,7 +9,35 @@ description: Read aloud or give a spoken task update with SmallTalkAI. Also use 
 Use `smalltalkai` on Linux or `smalltalkai-ctl.exe` on Windows. If the command is unavailable, locate the installed app before continuing.
 <!-- /executable -->
 
-Use the user's saved provider, model, voice, and output device. Speak only when requested. In PowerShell, use `&` before a quoted executable path.
+In PowerShell, use `&` before a quoted executable path. A command that fails has a nonzero exit code and says why. `--help` lists the rest.
+
+## Subtitles
+
+- **On or off.** `subtitles on` or `subtitles off`. `ping` tells whether they are on. They only work while the app runs.
+- **Keep in place or let the user drag them.** `subtitles-lock on` or `subtitles-lock off`.
+- **No model yet.** Install one as below, then turn them on.
+
+## Settings
+
+Every setting is in one JSON file. The running app reloads it when it is saved.
+
+1. `config path` prints where it is. `config defaults` shows every setting with its default value.
+2. Edit only the values that were asked for, and keep the rest of the file. A setting that is left out has its default value.
+3. Run `config check`. It names mistakes and settings that do not exist. Fix them before you report success.
+
+Subtitles are under `subtitles`, voice typing under `speech`, `output` and `cleanup`, shortcuts under `general`, reading aloud and image text under `reading`. Keys for online services are never in this file: ask the user to enter them in Settings.
+
+## Models
+
+- **See.** `assets list --for subtitles`, or `stt` (voice typing), `tts` (reading aloud), `ocr` (text in images). Prefer an installed one, then a recommended one in the user's language. Say how large a download is.
+- **Download.** `assets install <id>`. It returns when the model is ready, which can take minutes.
+- **Use.** Write its ID in the settings file: `subtitles.model`; `speech.language_models.<language>`, or `speech.single_model_filename` when `speech.selection_mode` is `single_model`. For the others, change the model under `reading.speech.selection` or `reading.ocr.selection`.
+- **A file the user has.** `assets add <path> --for stt` (also `tts` or `ocr`) checks it, copies it and prints its ID. Speech takes a `.gguf` or a Whisper `.bin`; voices take a sherpa-onnx folder or archive; images take a folder with PaddleOCR `det`, `rec` and letter list. The app finds the right engine from the file. Only if it is wrong, write `"parakeet"` or `"crispasr"` under `speech.model_engines.<file name>`.
+- **Remove.** `assets remove <id>`, only when asked.
+
+## Sound and pictures
+
+Use the user's saved provider, model, voice, and output device. Speak only when requested.
 
 - **Spoken result.** Lead with the outcome. Use a few short sentences and say the next action only if there is one. Turn tables into their main takeaway. Skip Markdown, raw URLs, file paths, commands, and log dumps unless the user asks to hear them.
 - **Read aloud.** Use the supplied text. Preserve it for verbatim reading and audio export.

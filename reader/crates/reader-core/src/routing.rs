@@ -231,6 +231,18 @@ impl Selection {
                             "Supertonic steps must be between 5 and 12"
                         );
                     }
+                    Some(id) if crate::own::is_id(feature, id) => {
+                        anyhow::ensure!(
+                            binding.steps.is_none(),
+                            "Steps are only supported by Supertonic"
+                        );
+                        anyhow::ensure!(
+                            binding.voice.as_deref().is_none_or(|voice| voice
+                                .strip_prefix("sid:")
+                                .is_some_and(|id| id.parse::<u16>().is_ok())),
+                            "A voice of an added model is written as sid:0, sid:1 and so on"
+                        );
+                    }
                     _ => anyhow::bail!("Voice options require a supported TTS model"),
                 }
             }
@@ -252,7 +264,11 @@ impl Selection {
                     binding.device != Device::Gpu || runtime.backend != "cpu",
                     "Selected runtime supports CPU only"
                 );
-                if let Some(model) = &binding.model {
+                if let Some(model) = binding
+                    .model
+                    .as_ref()
+                    .filter(|id| !crate::own::is_id(feature, id))
+                {
                     let model = registry()
                         .models
                         .into_iter()
@@ -265,11 +281,13 @@ impl Selection {
                 }
             }
             if let Some(id) = &binding.model {
+                // The folder of an added model can be deleted at any time.
                 anyhow::ensure!(
-                    registry()
-                        .models
-                        .iter()
-                        .any(|m| m.id == *id && m.feature == feature),
+                    crate::own::is_id(feature, id)
+                        || registry()
+                            .models
+                            .iter()
+                            .any(|m| m.id == *id && m.feature == feature),
                     "Unsupported model"
                 );
             }
@@ -305,6 +323,12 @@ pub struct Model {
     pub asset: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paddle: Option<crate::paddle::PaddleProfile>,
+    /// The speakers of a voice somebody added. Those of the catalog are listed elsewhere.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub voices: Vec<String>,
+    /// Added by hand, so `asset` is its folder. See [`crate::own`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub own: bool,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Registry {
@@ -313,7 +337,9 @@ pub struct Registry {
 }
 pub fn registry() -> Registry {
     static REGISTRY: OnceLock<Registry> = OnceLock::new();
-    REGISTRY.get_or_init(read_registry).clone()
+    let mut registry = REGISTRY.get_or_init(read_registry).clone();
+    registry.models.extend(crate::own::models());
+    registry
 }
 
 fn read_registry() -> Registry {
@@ -359,6 +385,11 @@ pub(crate) fn asset_receipt(id: &str) -> Option<&'static AssetReceipt> {
 }
 
 pub fn asset_installed(id: &str, assets: &std::path::Path) -> bool {
+    // A folder somebody added is only in the registry while it is complete.
+    let own = std::path::Path::new(id);
+    if own.is_absolute() {
+        return own.is_dir();
+    }
     bundled_asset(id).is_some() || receipt_matches(id, &assets.join(id))
 }
 
@@ -672,6 +703,9 @@ impl crate::AppConfig {
                     .unwrap_or_else(|| self.speech.language.clone());
                 if model.id == "supertonic3" {
                     config.speech.provider = crate::SpeechProvider::LocalSupertonic;
+                    config.speech.voice = binding.voice.clone().unwrap_or_else(|| "sid:0".into());
+                } else if model.own {
+                    config.speech.provider = crate::SpeechProvider::LocalKokoro;
                     config.speech.voice = binding.voice.clone().unwrap_or_else(|| "sid:0".into());
                 } else {
                     config.speech.provider = crate::SpeechProvider::LocalKokoro;

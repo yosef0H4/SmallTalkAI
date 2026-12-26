@@ -226,13 +226,10 @@ impl Engine {
 fn ensure_engine(engine: &mut Option<Engine>, args: &Args) -> Result<()> {
     if engine.is_none() {
         tracing::info!(runtime = %args.runtime_dir.display(), model = %args.model_path.display(), "model load begin");
-        let filename = args
-            .model_path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or_default();
-        *engine = Some(match smalltalkai::models::model_engine(filename) {
-            "crispasr" => Engine::CrispAsr(
+        // Whoever started this chose the engine for the model already.
+        let crispasr = smalltalkai::infer::crispasr::library_path(&args.runtime_dir).is_file();
+        *engine = Some(match crispasr {
+            true => Engine::CrispAsr(
                 CrispAsr::load(
                     &args.runtime_dir,
                     &args.model_path,
@@ -242,7 +239,7 @@ fn ensure_engine(engine: &mut Option<Engine>, args: &Args) -> Result<()> {
                 )
                 .context("loading CrispASR model")?,
             ),
-            _ => {
+            false => {
                 // Parakeet always starts a thread for every core. Live subtitles run all the
                 // time, and are as quick on two cores for a tenth of the work.
                 #[cfg(windows)]

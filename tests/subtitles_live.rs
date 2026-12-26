@@ -38,13 +38,9 @@ fn a_model_keeps_up() {
         .into_samples()
         .map(Result::unwrap)
         .collect();
-    let mut live = Live::new(smalltalkai::models::streams(
-        variable("SUBTITLES_MODEL")
-            .replace('\\', "/")
-            .rsplit('/')
-            .next()
-            .unwrap(),
-    ));
+    let mut live = Live::new(smalltalkai::models::streams(std::path::Path::new(
+        &variable("SUBTITLES_MODEL"),
+    )));
     if live.streams() {
         worker.stream_pcm(0, &[0; 32_000], true).unwrap();
     }

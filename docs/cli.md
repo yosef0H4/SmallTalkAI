@@ -1,15 +1,32 @@
-# Command-line usage
+# Command line
+
+`smalltalkai-ctl` does what a file cannot: turn things on, download models, read aloud. On Windows
+it is in the `runtime` folder of the app. Everything that is a setting is in one JSON file instead.
+There is no command line on a phone.
+
+```text
+smalltalkai-ctl ping                      is the app running, and are subtitles on
+smalltalkai-ctl subtitles on|off|toggle
+smalltalkai-ctl subtitles-lock on|off|toggle
+smalltalkai-ctl cancel                    stop voice typing
+smalltalkai-ctl reader-action read_selection
+```
+
+These need the running app. A command that fails says why and has a nonzero exit code.
 
 ## Settings
 
-On Linux, `smalltalkai settings` opens or focuses the native Settings window. The
-Windows tray and `runtime\smalltalkai-settings.exe` open the same window.
-Closing it exits the webview and Settings server while the background app
-continues to run. The native window uses WebKitGTK on Linux and Microsoft Edge
-WebView2 on Windows.
+```text
+smalltalkai-ctl config path               where the settings file is
+smalltalkai-ctl config defaults           every setting with its default value
+smalltalkai-ctl config check              name mistakes, also settings that do not exist
+```
 
-For local diagnostics, pass `--headless` to start the authenticated loopback
-Settings server without opening a window.
+Edit the file with anything. The running app reloads it when it is saved. With a mistake in it, the
+app keeps the settings it had and shows what is wrong. A setting that is left out has its default.
+See [configuration](configuration.md).
+
+On Linux, `smalltalkai settings` opens the Settings window. On Windows it is in the tray menu.
 
 ## Media
 
@@ -126,38 +143,58 @@ in file names or text remain data.
 
 ## Headless administration
 
-Both `smalltalkai-ctl` and `smalltalkai-linux` expose the same administration
-commands. They read and validate the full app or reader JSON configuration
-without starting audio or inference:
+Both `smalltalkai-ctl` and `smalltalkai-linux` have these commands. They start no audio or model.
 
 ```text
-smalltalkai-ctl config [--scope app|reader] path|show|defaults
-smalltalkai-ctl config [--scope app|reader] get speech.language
-smalltalkai-ctl config [--scope app|reader] set server.enabled true
-smalltalkai-ctl config [--scope app|reader] import settings.json
-smalltalkai-ctl config [--scope app|reader] edit
-```
-
-`set` values must be JSON (`true`, `42`, `null`, objects, arrays, or quoted JSON
-strings). Dot-separated keys can add map entries, and JSON Pointer paths such as
-`/speech/language_models/ar` are accepted. `import` replaces the complete
-configuration after validation. Reader writes retain revision checks. `edit`
-uses `VISUAL` or `EDITOR` and validates the file after the editor exits.
-
-`assets list` prints platform-available asset IDs with their dependency lists,
-verified-install state, and model/runtime IDs. Use those IDs directly to install,
-remove, or select assets. Selection always assigns a model and runtime
-explicitly; installation does not change settings:
-
-```text
-smalltalkai-ctl assets list
+smalltalkai-ctl assets list --for subtitles     also stt, tts or ocr
+smalltalkai-ctl assets install realtime_eou_120m-v1-q4_k.gguf
 smalltalkai-ctl assets install kokoro
-smalltalkai-ctl assets install tdt_ctc-110m-q8_0.gguf
-smalltalkai-ctl assets select tts --model kokoro --runtime sherpa-cpu
 smalltalkai-ctl assets remove kokoro
 ```
 
+`assets list` without `--for` prints everything there is to install, with engines, dependencies and
+folders. Installing changes no settings. To use a model, write its ID in the settings file:
+
+| For | Setting |
+| --- | --- |
+| Subtitles | `subtitles.model`; left out is the recommended one |
+| Voice typing | `speech.language_models`, or `speech.single_model_filename` with `speech.selection_mode` `single_model` |
+| Reading aloud | `reading.speech.selection` |
+| Text in images | `reading.ocr.selection` |
+
 An asset cannot be removed while it or one of its dependencies is assigned.
+
+### Your own models
+
+Settings → Models has **Add model…** and **Open folder**. The same from a command line:
+
+```text
+smalltalkai-ctl assets add my-model.gguf --for stt
+smalltalkai-ctl assets add vits-piper-ar_JO-kareem-low.tar.bz2 --for tts
+smalltalkai-ctl assets add my-ocr-folder --for ocr
+```
+
+Files can also be put in the folder by hand. They are listed when Settings is opened or comes back
+to the front.
+
+| For | In the `models` folder | What works |
+| --- | --- | --- |
+| Voice typing, subtitles | the file itself | `.gguf` for parakeet.cpp or CrispASR, Whisper `.bin` |
+| Reading aloud | `voices/<name>/` | Voices for sherpa-onnx: Piper and other VITS, Kokoro, Kitten |
+| Text in images | `images/<name>/` | PaddleOCR as ONNX: one `det`, one `rec`, and the list of letters as `.txt` |
+
+The ID in the settings file is the file name, `voices/<name>` or `images/<name>`. The speakers of an
+added voice are `sid:0`, `sid:1` and so on. A model on the same drive takes no extra space.
+
+Each speech file runs on one engine, and the app reads from the file which one that is. If it is
+wrong about a new kind of model, choose the engine beside the model in Settings, or write it down:
+
+```json
+{"speech": {"model_engines": {"my-model.gguf": "crispasr"}}}
+```
+
+The other value is `parakeet`. The file is then listed even if the app does not recognize it.
+On which device the engine runs is a separate choice, as for every other model.
 
 Credentials are kept in the OS credential vault, not in JSON config or command
 arguments. Set a credential from a pipe or a named environment variable; the CLI
@@ -186,18 +223,7 @@ choosing a model, but transcription still requires a model. This server
 advertises `configured-stt`, `kokoro-v1`, and `smalltalkai-ocr`, with feature hints
 so STT discovery does not offer OCR or TTS aliases.
 
-The `stt` credential is independent from the `ai` cleanup credential. The
-legacy `smalltalkai-ctl config-show` output includes `reader_read_along`, the
-remote STT provider/fallback/timeout keys, and these numeric-second reader
-budgets: `request_budgets.connect_timeout_secs=3`,
-`request_budgets.queue_timeout_secs=30`,
-`request_budgets.cold_model_load_timeout_secs=180`,
-`request_budgets.warm_model_load_timeout_secs=30`,
-`request_budgets.warm_inference_timeout_secs=60`,
-`request_budgets.stream_inactivity_timeout_secs=60`, and
-`request_budgets.total_timeout_secs=300`. The complete JSON values are
-available through `config --scope reader show` and `config --scope reader
-defaults`.
+The `stt` credential is independent from the `ai` cleanup credential.
 
 Settings also keeps STT, TTS, and OCR client connections independent. Each has
 its own **Save connection** and **Clear key** controls. Saving one connection

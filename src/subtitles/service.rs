@@ -151,7 +151,7 @@ fn worker_config(config: &AppConfig) -> Result<WorkerConfig> {
 }
 
 fn streams(config: &AppConfig) -> bool {
-    crate::models::streams(super::model(config))
+    crate::models::streams(&config.model_dir_path().join(super::model(config)))
 }
 
 /// What needs another recording when it changes.

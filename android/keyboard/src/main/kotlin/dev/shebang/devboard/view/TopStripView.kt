@@ -201,6 +201,8 @@ class TopStripView(context: Context) : LinearLayout(context) {
             words -> suggestions
             // There are no suggestions to leave the row to.
             bigTalk != null -> panel
+            // Empty, with its lines, so that the row looks the same before the first word.
+            mode.words -> suggestions
             else -> null
         }
         for (i in 0 until middle.childCount) middle.getChildAt(i).let { it.visibility = if (it === shown) VISIBLE else GONE }

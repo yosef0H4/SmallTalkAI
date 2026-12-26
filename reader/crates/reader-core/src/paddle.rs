@@ -47,7 +47,8 @@ impl PaddleProfile {
     /// Asset folders select their exact profile. A custom folder is accepted only
     /// when its files identify one complete supported bundle without ambiguity.
     pub fn for_directory(directory: &Path) -> Result<Self> {
-        let registry = crate::routing::registry();
+        let mut registry = crate::routing::registry();
+        registry.models.retain(|model| !model.own);
         let profiles: Vec<_> = registry
             .models
             .iter()
@@ -66,9 +67,10 @@ impl PaddleProfile {
         let mut matching = profiles
             .iter()
             .filter(|(_, profile)| profile.present(directory));
-        let (_, profile) = matching
-            .next()
-            .context("No complete supported Paddle model found")?;
+        let Some((_, profile)) = matching.next() else {
+            return crate::own::images(directory)
+                .context("No complete supported Paddle model found");
+        };
         if matching.next().is_some() {
             bail!("Multiple Paddle models found; choose a specific model folder")
         }

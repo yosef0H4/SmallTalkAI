@@ -447,14 +447,7 @@ impl WorkerSupervisor {
         }
         // Between two pieces of live sound the threads of Parakeet would otherwise keep five
         // cores busy with waiting. Waking them costs a piece about 35 ms.
-        if crate::models::streams(
-            &self
-                .config
-                .model_path
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy(),
-        ) {
+        if crate::models::streams(&self.config.model_path) {
             command.env("OMP_WAIT_POLICY", "PASSIVE");
         }
         reader_core::native_paths::configure_worker_libraries(

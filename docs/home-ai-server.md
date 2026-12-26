@@ -79,29 +79,53 @@ curl --fail http://100.85.156.101:8765/v1/audio/transcriptions \
 
 ## Use SmallTalkAI on the laptop
 
-Run these commands on the laptop to configure remote STT:
+Put this in the laptop's settings file, next to what is there already. `smalltalkai-ctl config path`
+prints where the file is.
 
-```bash
-smalltalkai-ctl config set speech.remote_openai_compatible \
-  '{"base_url":"http://100.85.156.101:8765/v1","model":"configured-stt","fallback_to_local":false,"timeout_ms":180000}'
-smalltalkai-ctl config set speech.provider '"remote_openai_compatible"'
-smalltalkai-ctl credentials set stt --env SMALLTALKAI_TOKEN
+```json
+{
+  "speech": {
+    "provider": "remote_openai_compatible",
+    "remote_openai_compatible": {
+      "base_url": "http://100.85.156.101:8765/v1",
+      "model": "configured-stt",
+      "fallback_to_local": false,
+      "timeout_ms": 180000
+    }
+  },
+  "reading": {
+    "speech": {
+      "provider": {
+        "kind": "open_ai_compatible",
+        "base_url": "http://100.85.156.101:8765/v1",
+        "model": "kokoro-v1",
+        "voice": "af_heart",
+        "format": "wav"
+      }
+    },
+    "ocr": {
+      "provider": {
+        "kind": "open_ai_compatible",
+        "base_url": "http://100.85.156.101:8765/v1",
+        "model": "smalltalkai-ocr",
+        "api": "chat_completions"
+      }
+    }
+  }
+}
 ```
 
-For reading and OCR, set the laptop's reader providers and credentials:
+Then check it and save the token:
 
 ```bash
-smalltalkai-ctl config --scope reader set speech.provider \
-  '{"kind":"open_ai_compatible","base_url":"http://100.85.156.101:8765/v1","model":"kokoro-v1","voice":"af_heart","format":"wav"}'
-smalltalkai-ctl config --scope reader set ocr.provider \
-  '{"kind":"open_ai_compatible","base_url":"http://100.85.156.101:8765/v1","model":"smalltalkai-ocr","api":"chat_completions"}'
+smalltalkai-ctl config check
+smalltalkai-ctl credentials set stt --env SMALLTALKAI_TOKEN
 smalltalkai-ctl credentials set speech --env SMALLTALKAI_TOKEN
 smalltalkai-ctl credentials set ocr --env SMALLTALKAI_TOKEN
 unset SMALLTALKAI_TOKEN
 ```
 
-Reload the laptop app afterward. On Windows, use `smalltalkai-ctl.exe`; the same
-JSON values apply, but shell quoting and environment-variable syntax differ.
+The laptop app reloads the file by itself. On Windows, use `smalltalkai-ctl.exe`.
 Credentials stored this way require the client's OS credential vault.
 
 ## Manage the server
@@ -181,14 +205,18 @@ Repository changes also include the CLI fix in `src/admin.rs`, its integration
 test in `tests/admin_assets.rs`, the command example in `docs/cli.md`, and
 installed-binary/runtime overrides in `scripts/test-openai-server-e2e.py`.
 
-To select a different installed server model, use `assets select`, then restart
-the service. Examples:
+To use a different installed model, name it in the server's settings file
+(`smalltalkai-ctl config path`), run `smalltalkai-ctl config check`, then
+`systemctl --user restart smalltalkai-server`. For example:
 
-```bash
-smalltalkai-ctl assets select tts --model supertonic3 --runtime sherpa-cpu
-smalltalkai-ctl assets select ocr --model paddle-en-pp-ocrv5-mobile-rec --runtime paddle-cpu
-smalltalkai-ctl assets select stt --model tdt_ctc-110m-q8_0.gguf --runtime parakeet-vulkan
-systemctl --user restart smalltalkai-server
+```json
+{
+  "speech": { "selection_mode": "single_model", "single_model_filename": "tdt_ctc-110m-q8_0.gguf" },
+  "reading": {
+    "speech": { "selection": { "mode": "single_model", "single": { "model": "supertonic3", "runtime": "sherpa-cpu" } } },
+    "ocr": { "selection": { "mode": "single_model", "single": { "model": "paddle-en-pp-ocrv5-mobile-rec", "runtime": "paddle-cpu" } } }
+  }
+}
 ```
 
 A 401 response means the token is missing or wrong. A connection failure means

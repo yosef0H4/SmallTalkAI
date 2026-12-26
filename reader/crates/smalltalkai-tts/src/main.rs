@@ -21,6 +21,9 @@ const WARM_UP_AFTER: std::time::Duration = std::time::Duration::from_millis(30);
 struct Args {
     #[arg(long)]
     model_dir: PathBuf,
+    /// The folder holds a voice somebody added, whose kind is read from its files.
+    #[arg(long)]
+    own_voice: bool,
     #[arg(long)]
     runtime_dir: PathBuf,
     #[arg(long, default_value = "cpu", value_parser = ["cpu", "gpu"])]
@@ -238,6 +241,7 @@ struct NativeTts {
     destroy: unsafe extern "C" fn(*const std::ffi::c_void),
     sample_rate: u32,
     supertonic: bool,
+    own: Option<reader_core::own::Kind>,
     chinese: bool,
 }
 impl Drop for NativeTts {
@@ -253,7 +257,13 @@ const KOKORO_CPU_NODES: &str = "/text_encoder/lstms.0/LSTM\n/text_encoder/lstms.
 
 impl NativeTts {
     fn load(args: &Args, provider: &str) -> Result<Self> {
-        if provider == "webgpu" && args.provider == "local_kokoro" {
+        use reader_core::own::{Kind, Voice};
+        let own = args
+            .own_voice
+            .then(|| Voice::find(&args.model_dir, None))
+            .transpose()?;
+        let kokoro = own.as_ref().is_none_or(|own| own.kind == Kind::Kokoro);
+        if provider == "webgpu" && args.provider == "local_kokoro" && kokoro {
             std::env::set_var("SMALLTALKAI_SHERPA_WEBGPU_CPU_NODES", KOKORO_CPU_NODES);
         }
         let library_path = if let Some(path) = &args.library {
@@ -414,7 +424,28 @@ impl NativeTts {
         config.model.num_threads = args.threads.clamp(1, 8);
         config.model.provider = provider.as_ptr();
         // Keep every C string alive through the constructor call.
-        let paths: Vec<CString> = if supertonic {
+        let joined = |names: &[String]| {
+            let paths = names
+                .iter()
+                .map(|name| Ok(cstr_path(&model.join(name))?.into_string()?))
+                .collect::<Result<Vec<_>>>()?;
+            Ok::<_, anyhow::Error>(CString::new(paths.join(","))?)
+        };
+        let lexicons = joined(own.as_ref().map_or(&[], |own| &own.lexicons))?;
+        let rules = joined(own.as_ref().map_or(&[], |own| &own.rules))?;
+        let paths: Vec<CString> = if let Some(own) = &own {
+            let data = if own.data {
+                cstr_path(&model.join("espeak-ng-data"))?
+            } else {
+                CString::default()
+            };
+            vec![
+                cstr_path(&model.join(&own.model))?,
+                cstr_path(&model.join("voices.bin"))?,
+                cstr_path(&model.join("tokens.txt"))?,
+                data,
+            ]
+        } else if supertonic {
             [
                 "duration_predictor.int8.onnx",
                 "text_encoder.int8.onnx",
@@ -442,7 +473,30 @@ impl NativeTts {
         } else {
             CString::default()
         };
-        if supertonic {
+        if let Some(own) = own.as_ref().filter(|own| own.kind != Kind::Kokoro) {
+            let [model, voices, tokens, data_dir] = [0, 1, 2, 3].map(|index| paths[index].as_ptr());
+            if own.kind == Kind::Kitten {
+                config.model.kitten = Kitten {
+                    model,
+                    voices,
+                    tokens,
+                    data_dir,
+                    length_scale: 1.0,
+                };
+            } else {
+                config.model.vits = Vits {
+                    model,
+                    lexicon: lexicons.as_ptr(),
+                    tokens,
+                    data_dir,
+                    noise_scale: 0.667,
+                    noise_scale_w: 0.8,
+                    length_scale: 1.0,
+                    dict_dir: ptr::null(),
+                };
+            }
+            config.rule_fsts = rules.as_ptr();
+        } else if supertonic {
             config.model.supertonic = Supertonic {
                 duration_predictor: paths[0].as_ptr(),
                 text_encoder: paths[1].as_ptr(),
@@ -454,8 +508,10 @@ impl NativeTts {
             };
         } else {
             // Validate required files before passing them to native code.
-            for name in ["model.onnx", "voices.bin", "tokens.txt"] {
-                find_file(&model, &[name])?;
+            if own.is_none() {
+                for name in ["model.onnx", "voices.bin", "tokens.txt"] {
+                    find_file(&model, &[name])?;
+                }
             }
             config.model.kokoro = Kokoro {
                 model: paths[0].as_ptr(),
@@ -474,7 +530,7 @@ impl NativeTts {
             if args.webgpu && std::env::var_os(reader_core::routing::WEBGPU_ADAPTER_ENV).is_some() {
                 bail!("Sherpa-ONNX could not initialize the chosen Dawn adapter. Check the GPU selection in Settings.");
             }
-            bail!("Sherpa-ONNX could not load the Kokoro model with provider {provider:?}");
+            bail!("Sherpa-ONNX could not load the voice with provider {provider:?}");
         }
         let sample_rate = unsafe { sample_rate_fn(handle) };
         if !(8_000..=192_000).contains(&sample_rate) {
@@ -491,6 +547,7 @@ impl NativeTts {
             destroy,
             sample_rate: sample_rate as u32,
             supertonic,
+            own: own.map(|own| own.kind),
             chinese: chinese.is_file(),
         })
     }
@@ -504,7 +561,16 @@ impl NativeTts {
         steps: Option<u32>,
         cancelled: &AtomicBool,
     ) -> Result<Option<Vec<i16>>> {
-        let (sid, lang) = if self.supertonic {
+        let (sid, lang) = if let Some(kind) = self.own {
+            let sid = voice
+                .strip_prefix("sid:")
+                .and_then(|id| id.parse::<i32>().ok())
+                .with_context(|| format!("unsupported voice '{voice}'; expected sid:0"))?;
+            let code = reader_core::routing::primary(language);
+            // Plain `en` is British to eSpeak. The other kinds know their language themselves.
+            let british = kind == reader_core::own::Kind::Kokoro && code == "en";
+            (sid, if british { "en-us".into() } else { code })
+        } else if self.supertonic {
             let sid = voice
                 .strip_prefix("sid:")
                 .unwrap_or(voice)
@@ -1333,7 +1399,7 @@ fn warm_up(state: &EngineState) -> Result<()> {
     let Some(engine) = state.engine.as_ref().filter(|_| state.provider == "webgpu") else {
         return Ok(());
     };
-    let voice = if engine.supertonic {
+    let voice = if engine.supertonic || engine.own.is_some() {
         "sid:0"
     } else {
         "af_heart"
@@ -1455,7 +1521,9 @@ fn emit_local_audio(
 }
 
 fn engine_label(args: &Args) -> &'static str {
-    if args.provider == "local_supertonic" {
+    if args.own_voice {
+        "sherpa-onnx-own-v1.13.8"
+    } else if args.provider == "local_supertonic" {
         "sherpa-onnx-supertonic-v1.13.8"
     } else {
         "sherpa-onnx-kokoro-v1.13.8"
@@ -1646,6 +1714,7 @@ mod tests {
     fn remote_args(base_url: String, fallback_to_local: bool) -> Args {
         Args {
             model_dir: PathBuf::new(),
+            own_voice: false,
             runtime_dir: PathBuf::new(),
             device: "cpu".into(),
             threads: 2,
@@ -1770,6 +1839,7 @@ mod tests {
         });
         let args = Args {
             model_dir: PathBuf::new(),
+            own_voice: false,
             runtime_dir: PathBuf::new(),
             device: "cpu".into(),
             threads: 2,

@@ -10,7 +10,7 @@ use std::sync::{
 };
 use std::time::Duration;
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct Asset {
     pub id: String,
     pub label: String,
@@ -687,6 +687,14 @@ fn relative(path: &Path, strip: usize) -> Result<PathBuf> {
         .filter(|c| !matches!(c, Component::CurDir))
         .skip(strip)
         .collect())
+}
+/// Unpacks an archive that is not in the catalog, with the same limits.
+pub(crate) fn unpack_file(format: &str, archive: &Path, destination: &Path) -> Result<()> {
+    let asset = Asset {
+        format: format.into(),
+        ..Default::default()
+    };
+    unpack(&asset, archive, destination, &AtomicBool::new(false))
 }
 fn unpack(asset: &Asset, archive: &Path, destination: &Path, cancelled: &AtomicBool) -> Result<()> {
     if asset.format == "file" {

@@ -16,14 +16,16 @@ use std::time::Duration;
 #[derive(Debug, Parser)]
 #[command(
     name = "smalltalkai-ctl",
-    about = "One-shot SmallTalkAI shell-to-capture helper"
+    about = "Control SmallTalkAI from a terminal, a script or an AI agent"
 )]
 struct Args {
-    #[arg(long)]
+    /// Where another copy of the app publishes its address. Normally found by itself.
+    #[arg(long, hide = true)]
     state_file: Option<PathBuf>,
-    #[arg(long)]
+    #[arg(long, hide = true)]
     token: Option<String>,
-    #[arg(long)]
+    /// Write the answer of a command for the running app to this file.
+    #[arg(long, hide = true)]
     output: Option<PathBuf>,
     #[command(subcommand)]
     command: CommandKind,
@@ -32,29 +34,37 @@ struct Args {
 enum CommandKind {
     #[command(flatten)]
     Administration(smalltalkai::admin::Command),
+    /// Read text aloud, or turn a recording or a picture into text
     Media {
         #[command(subcommand)]
         command: smalltalkai::cli::MediaCommand,
     },
     /// Serve persistent file transcription requests over newline-delimited JSON.
+    #[command(hide = true)]
     MediaServe,
     #[command(flatten)]
     Service(ServiceCommand),
+    #[command(hide = true)]
     RememberDelivery {
         #[arg(long)]
         session_id: u64,
     },
+    #[command(hide = true)]
     KeyboardLanguage,
+    /// Read aloud: read_selection, read_clipboard, read_region, read_along, pause, resume, stop or repeat
     ReaderAction {
         action: String,
-        #[arg(long, default_value_t = 0)]
+        #[arg(long, default_value_t = 0, hide = true)]
         since_ms: u64,
     },
+    #[command(hide = true)]
     ConfigShow,
+    #[command(hide = true)]
     ConfigSave {
         #[arg(long)]
         input: PathBuf,
     },
+    #[command(hide = true)]
     ConfigReset,
 }
 fn main() {
@@ -96,6 +106,7 @@ fn main() {
         }
         command => run(Args { command, ..args }),
     };
+    let failed = !result.as_ref().is_ok_and(|response| response.ok);
     let body = match result {
         Ok(response) => render_response(response),
         Err(error) => format!(
@@ -113,6 +124,10 @@ fn main() {
         }
     } else {
         print!("{body}");
+        // With a file, the answer in it tells. Everybody else looks at the exit code.
+        if failed {
+            std::process::exit(1);
+        }
     }
 }
 
@@ -218,8 +233,9 @@ fn run(args: Args) -> Result<ShellResponse> {
     }
     let state_file = args
         .state_file
-        .context("--state-file is required for service commands")?;
-    let mut service = ServiceClient::connect(&state_file, args.token, Duration::from_secs(30))?;
+        .unwrap_or_else(AppConfig::service_state_path);
+    let mut service = ServiceClient::connect(&state_file, args.token, Duration::from_secs(30))
+        .context("could not reach SmallTalkAI; check that the app is running")?;
     match args.command {
         CommandKind::RememberDelivery { session_id } => {
             use std::io::Read;
@@ -775,7 +791,7 @@ mod tests {
 
     #[test]
     fn administration_and_shell_commands_parse() {
-        assert!(Args::try_parse_from(["smalltalkai-ctl", "config", "show"]).is_ok());
+        assert!(Args::try_parse_from(["smalltalkai-ctl", "config", "check"]).is_ok());
         assert!(Args::try_parse_from(["smalltalkai-ctl", "assets", "list"]).is_ok());
         assert!(Args::try_parse_from(["smalltalkai-ctl", "ping"]).is_ok());
         assert!(Args::try_parse_from(["smalltalkai-ctl", "media-serve"]).is_ok());

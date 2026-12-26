@@ -12,6 +12,7 @@ pub mod launch;
 pub mod local_client;
 pub mod local_ipc;
 pub mod native_paths;
+pub mod own;
 pub mod paddle;
 #[cfg(target_os = "android")]
 pub mod phone;

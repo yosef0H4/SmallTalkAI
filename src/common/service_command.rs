@@ -6,32 +6,40 @@ use clap::{Subcommand, ValueEnum};
 
 #[derive(Debug, Subcommand)]
 pub enum ServiceCommand {
+    /// Check that the app is running, and whether subtitles are on
     Ping,
+    #[command(hide = true)]
     StartRecording {
         #[arg(long)]
         session_id: u64,
         #[arg(long)]
         target_window: Option<i64>,
     },
+    #[command(hide = true)]
     StopRecording {
         #[arg(long)]
         session_id: u64,
     },
+    #[command(hide = true)]
     BeginDelivery {
         #[arg(long)]
         session_id: u64,
     },
+    #[command(hide = true)]
     DeliveryProgress {
         #[arg(long)]
         session_id: u64,
         #[arg(long, value_enum)]
         phase: DeliveryPhase,
     },
+    #[command(hide = true)]
     DeliveryComplete {
         #[arg(long)]
         session_id: u64,
     },
+    #[command(hide = true)]
     LastDelivery,
+    /// Show the shortcuts on the screen
     ShowShortcuts,
     /// Turn live subtitles on or off
     Subtitles {
@@ -43,35 +51,47 @@ pub enum ServiceCommand {
         #[arg(value_enum, default_value = "toggle")]
         state: Switch,
     },
+    #[command(hide = true)]
     RefreshShortcuts,
+    /// Stop the voice typing that is going on
     Cancel,
+    #[command(hide = true)]
     PollEvents {
         #[arg(long, default_value_t = 0)]
         after_seq: u64,
         #[arg(long, default_value_t = 0)]
         wait_ms: u64,
     },
+    #[command(hide = true)]
     ReloadConfig,
+    /// Free the memory of the voice typing model
     UnloadModel,
+    #[command(hide = true)]
     TestModel {
         #[arg(long)]
         filename: Option<String>,
         #[arg(long, value_enum, default_value = "english")]
         language: crate::config::SpeechLanguage,
     },
+    #[command(hide = true)]
     DownloadModel {
         #[arg(long)]
         filename: String,
     },
+    /// List the microphones
     ListInputs,
+    #[command(hide = true)]
     ListModels,
+    #[command(hide = true)]
     RefreshModels,
+    /// Show a short message on the screen
     Notice {
         #[arg(long)]
         level: NoticeArg,
         #[arg(long)]
         text: String,
     },
+    #[command(hide = true)]
     Shutdown,
 }
 

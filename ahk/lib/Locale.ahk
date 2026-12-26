@@ -1,5 +1,5 @@
 ; Generated from assets/locales and assets/tray-menu.json. Run python scripts/locales.py.
-; catalog-sha256: a1dc5fb77aeb95144eccd411d30b1149f3a240267c1547dc376ca0b9f669b2b2
+; catalog-sha256: 0b0adbdaa6114846ffdcfb692b82521673d9cdbf17aed3c886be7883edef250c
 UiSetLanguage(language := "auto") {
     global SmallTalkAIUiLocale
     if language = "auto"
@@ -16,6 +16,12 @@ UiText(id, args := unset) {
         "overlay.screenContext", "Screen",
         "overlay.transcribing", "🎙 Writing...",
         "overlay.typing", "🎙 Typing...",
+        "own.not_speech", "This is not a speech model the app can use. It needs a .gguf file for Parakeet or CrispASR, or a Whisper .bin file.",
+        "own.not_voice", "No voice was found there. Voices made for sherpa-onnx work: Piper, Kokoro, Kitten and other VITS voices.",
+        "own.not_images", "No model for text in images was found there. It needs three files: det.onnx, rec.onnx and the list of letters.",
+        "own.missing", "This model also needs {file} beside it.",
+        "own.unsupported", "Voices of the kind {kind} do not work in the app.",
+        "own.exists", "There is already a model called {name}. Remove it first.",
         "notice.microphoneDisconnected", "Microphone unplugged — trying again…",
         "notice.microphoneReturn", "Your microphone is back — let go and talk again",
         "notice.microphoneReady", "Your microphone is ready",
@@ -249,6 +255,12 @@ UiText(id, args := unset) {
         "overlay.screenContext", "الشاشة",
         "overlay.transcribing", "🎙 جارٍ الكتابة…",
         "overlay.typing", "🎙 جارٍ الكتابة…",
+        "own.not_speech", "هذا ليس نموذج كلام يستطيع التطبيق استخدامه. المطلوب ملف ‎.gguf لـ Parakeet أو CrispASR، أو ملف Whisper بصيغة ‎.bin.",
+        "own.not_voice", "لم يُعثر على صوت هناك. تعمل الأصوات المُعدّة لـ sherpa-onnx: ‏Piper وKokoro وKitten وأصوات VITS الأخرى.",
+        "own.not_images", "لم يُعثر على نموذج لنصوص الصور هناك. يحتاج إلى ثلاثة ملفات: det.onnx وrec.onnx وقائمة الحروف.",
+        "own.missing", "يحتاج هذا النموذج أيضًا إلى {file} بجانبه.",
+        "own.unsupported", "لا تعمل الأصوات من نوع {kind} في التطبيق.",
+        "own.exists", "يوجد نموذج باسم {name} بالفعل. احذفه أولًا.",
         "notice.microphoneDisconnected", "انفصل الميكروفون — نحاول مرة أخرى…",
         "notice.microphoneReturn", "عاد الميكروفون — ارفع يدك وتحدث من جديد",
         "notice.microphoneReady", "الميكروفون جاهز",

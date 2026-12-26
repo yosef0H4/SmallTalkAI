@@ -143,6 +143,20 @@ class SubtitlesWindow(context: Context, private val strings: Strings, private va
     }
 
     override fun onDraw(canvas: Canvas) {
+        // The finished picture is faded, so that the outline does not show through the words. The lock stays solid.
+        val whole = canvas.saveLayerAlpha(0f, 0f, width.toFloat(), height.toFloat(), (100 - look.getInt("transparency")) * 255 / 100)
+        drawWords(canvas)
+        canvas.restoreToCount(whole)
+        if (resizing) canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), frame)
+        if (!held) return
+        // Small, in the corner. The finger has more room than the picture.
+        val size = padlock.intrinsicWidth
+        canvas.drawRect((width - size - 2 * TOP).toFloat(), 0f, width.toFloat(), (size + 2 * TOP).toFloat(), shade)
+        padlock.setBounds(width - size - TOP, TOP, width - TOP, TOP + size)
+        padlock.draw(canvas)
+    }
+
+    private fun drawWords(canvas: Canvas) {
         val opacity = look.getInt("box_opacity").let { if (resizing) maxOf(it, 50) else it }
         canvas.drawColor(look.getInt("box_color") or (opacity * 255 / 100 shl 24))
         val laid = text ?: return
@@ -153,13 +167,6 @@ class SubtitlesWindow(context: Context, private val strings: Strings, private va
         edge?.draw(canvas)
         laid.draw(canvas)
         canvas.restore()
-        if (resizing) canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), frame)
-        if (!held) return
-        // Small, in the corner. The finger has more room than the picture.
-        val size = padlock.intrinsicWidth
-        canvas.drawRect((width - size - 2 * TOP).toFloat(), 0f, width.toFloat(), (size + 2 * TOP).toFloat(), shade)
-        padlock.setBounds(width - size - TOP, TOP, width - TOP, TOP + size)
-        padlock.draw(canvas)
     }
 
     /** Where the fingers and the window were when the number of fingers last changed. */

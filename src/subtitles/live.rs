@@ -28,7 +28,7 @@ const CUT_FROM: usize = ms(5_000);
 const TOO_FAR_BEHIND: usize = ms(12_000);
 const PIECES_TOO_FAR_BEHIND: usize = ms(3_000);
 const CAUGHT_UP: usize = ms(1_000);
-/// Text disappears after this long without speech.
+/// Text disappears after this long without speech, or with sound but no new words, as in music.
 const CLEAR_AFTER: usize = ms(4_000);
 /// Finished text that stays, so a tall window has something to show.
 const KEPT: usize = 600;
@@ -74,6 +74,8 @@ pub struct Live {
     heard: usize,
     wait: usize,
     empty_passes: u32,
+    /// Sound the model listened to since it last found a new word.
+    wordless: usize,
     done: String,
     settled: Vec<String>,
     unsure: Vec<String>,
@@ -125,6 +127,12 @@ impl Live {
         self.end_line(end == End::Pause);
         self.pcm.drain(..length);
         self.sorted = self.sorted.saturating_sub(length);
+        self.wordless += length;
+        if !text.trim().is_empty() {
+            self.wordless = 0;
+        } else if self.wordless >= CLEAR_AFTER {
+            self.clear();
+        }
         if end == End::Pause {
             self.recount();
         }
@@ -148,10 +156,15 @@ impl Live {
             }
         }
         if self.quiet >= CLEAR_AFTER && self.pass.is_none() && self.speech == 0 {
-            self.done.clear();
-            self.settled.clear();
-            self.unsure.clear();
+            self.clear();
         }
+    }
+
+    fn clear(&mut self) {
+        self.done.clear();
+        self.settled.clear();
+        self.unsure.clear();
+        self.wordless = 0;
     }
 
     /// Keeps only the lead-in while nobody speaks.
@@ -204,6 +217,30 @@ impl Live {
         let Some((length, end)) = self.pass.take() else {
             return;
         };
+        let before = (self.letters(), length.saturating_sub(self.heard));
+        self.take_words(text, took, length, end);
+        self.wordless += before.1;
+        if self.letters() != before.0 {
+            self.wordless = 0;
+        } else if self.wordless >= CLEAR_AFTER {
+            self.clear();
+            // The model would write the old words again if it heard their sound again.
+            let old = self.heard.saturating_sub(LEAD_IN).min(self.sorted);
+            self.pcm.drain(..old);
+            self.sorted -= old;
+            self.heard = 0;
+            self.recount();
+        }
+    }
+    /// All words that show, without the spaces and line breaks between them.
+    fn letters(&self) -> String {
+        let parts = self.settled.iter().chain(&self.unsure).map(String::as_str);
+        std::iter::once(self.done.as_str())
+            .chain(parts)
+            .flat_map(str::split_whitespace)
+            .collect()
+    }
+    fn take_words(&mut self, text: &str, took: Duration, length: usize, end: End) {
         let words = words(text);
         self.empty_passes = if words.is_empty() {
             self.empty_passes + 1
@@ -459,6 +496,41 @@ mod tests {
         live.heard("Next one.", quick());
         live.push(&quiet(5_000));
         assert!(live.caption().is_empty() && !live.pending());
+    }
+
+    /// Music is as loud as speech, so only the missing words tell that nobody talks.
+    #[test]
+    fn old_text_leaves_while_music_plays() {
+        for streams in [false, true] {
+            let mut live = Live::new(streams);
+            // Answers whatever the model is asked, and tells how long the text stayed.
+            let mut play = |text: &str, milliseconds: usize| {
+                let mut said = false;
+                for step in 0..milliseconds / 100 {
+                    live.push(&speech(100));
+                    if streams {
+                        if live.take_piece().is_some() {
+                            live.wrote(if said { "" } else { text });
+                            said = true;
+                        }
+                    } else if let Some(pcm) = live.take_pass() {
+                        // The words are at the start of the line, until it is cut off.
+                        let first = step * 100 < ms(8_000) / ms(1) && pcm.len() > ms(600);
+                        live.heard(if first { text } else { "" }, quick());
+                    }
+                    if step > 20 && live.caption().is_empty() {
+                        return (step * 100, live.caption());
+                    }
+                }
+                (milliseconds, live.caption())
+            };
+            let (stayed, _) = play("Hello there", 30_000);
+            assert!((3_500..9_000).contains(&stayed), "{streams} {stayed}");
+            // Words that come later show again, without the old ones.
+            let (_, caption) = play("Next one", 2_000);
+            let shown = caption.settled + &caption.unsure;
+            assert_eq!(shown.trim(), "Next one", "{streams}");
+        }
     }
 
     #[test]

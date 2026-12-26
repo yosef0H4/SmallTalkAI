@@ -285,12 +285,7 @@ pub fn runtime_ready(path: Option<&std::path::Path>) -> bool {
 }
 
 pub fn stt_runtime_for_model(config: &AppConfig, language: &str, model: &Path) -> Option<PathBuf> {
-    let engine = crate::models::model_engine(
-        model
-            .file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or_default(),
-    );
+    let engine = crate::models::model_engine(&config.speech, model);
     let registry = routing::registry();
     let selected = stt_runtime(config, language);
     let selected_runtime = selected
@@ -339,7 +334,7 @@ fn best_stt_runtime<'a>(
 pub fn subtitles_runtime(config: &AppConfig, model: &str) -> Option<(PathBuf, Option<String>)> {
     let subtitles = &config.subtitles;
     let registry = routing::registry();
-    let engine = crate::models::model_engine(model);
+    let engine = crate::models::model_engine(&config.speech, &config.model_dir_path().join(model));
     let wanted = subtitles.runtime.as_deref();
     let runtime = registry
         .runtimes
@@ -554,10 +549,16 @@ pub fn inventory(config: &AppConfig) -> Value {
                 "label": model.label,
                 "languages": model.languages,
                 "installed": routing::asset_installed(&model.asset, &crate::assets::root()),
-                "asset": model.asset,
+                "asset": if model.own { &model.id } else { &model.asset },
+                "own": model.own,
+                "voices": model.voices,
                 "recommended": recommendation.is_some(),
                 "recommendation": recommendation,
-                "size_mb": crate::assets::download_mb(&model.asset),
+                "size_mb": if model.own {
+                    crate::own_models::size_mb(Path::new(&model.asset))
+                } else {
+                    crate::assets::download_mb(&model.asset)
+                },
             })
         })
         .collect::<Vec<_>>();
@@ -577,8 +578,16 @@ pub fn inventory(config: &AppConfig) -> Value {
                 json!({
                     "id": model.file,
                     "feature": "stt",
-                    "engine": crate::models::model_engine(&model.file),
-                    "label": format!("{} · {}", model.family, model.quant),
+                    "engine": crate::models::model_engine(
+                        &config.speech,
+                        &config.model_dir_path().join(&model.file),
+                    ),
+                    "label": if model.own {
+                        model.family.clone()
+                    } else {
+                        format!("{} · {}", model.family, model.quant)
+                    },
+                    "own": model.own,
                     "languages": languages,
                     "installed": model.installed,
                     "recommended": model.recommended,
@@ -846,8 +855,16 @@ fn auto_select_stt(
             !m.recommended,
         )
     });
+    let folder = config.model_dir_path();
+    let engines: std::collections::BTreeMap<String, &str> = models
+        .iter()
+        .map(|model| {
+            let engine = crate::models::model_engine(&config.speech, &folder.join(&model.file));
+            (model.file.clone(), engine)
+        })
+        .collect();
     let compatible = |runtime: &routing::Runtime, model: &crate::models::ModelSpec| {
-        runtime.engine == crate::models::model_engine(&model.file)
+        runtime.engine == engines[&model.file]
     };
     let mut changed = false;
     if config.speech.selection_mode == ModelSelectionMode::SingleModel {
@@ -867,7 +884,7 @@ fn auto_select_stt(
                         && (config.speech.runtime_dir.is_empty()
                             || stt_runtime_path(runtime)
                                 .is_some_and(|path| config.parakeet_runtime_dir_path() == path)
-                            || (crate::models::model_engine(&model.file) == "crispasr"
+                            || (engines[&model.file] == "crispasr"
                                 && config.speech.single_model_filename.is_none()
                                 && routing::bundled_default(routing::Feature::Stt)
                                     .as_ref()

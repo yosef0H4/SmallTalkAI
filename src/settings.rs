@@ -105,6 +105,7 @@ pub const OPERATIONS: &[&str] = &[
     "events",
     "modules",
     "webgpu-adapters",
+    "sound-apps",
     "assets",
     "reader",
     "reader-status",
@@ -114,10 +115,12 @@ pub const OPERATIONS: &[&str] = &[
     "agent-skills",
     "agent-skills-markdown",
     "provider-discovery",
+    "subtitles",
     "set",
     "reset",
     "first-run",
     "choose-model",
+    "add-model",
     "action",
     "asset-action",
     "cleanup-action",
@@ -210,6 +213,11 @@ fn handle(operation: &str, body: Value, state: &Backend) -> Result<Value> {
     if let Some(answer) = crate::phone::answer(operation, &body) {
         return answer;
     }
+    // So that nothing works in Settings that a script cannot find.
+    anyhow::ensure!(
+        OPERATIONS.contains(&operation),
+        "Unknown settings operation: {operation}"
+    );
     match operation {
         "state" => state_operation(state),
         "agent-skills" => {
@@ -274,11 +282,20 @@ fn handle(operation: &str, body: Value, state: &Backend) -> Result<Value> {
                 _ => anyhow::bail!("Unknown feature"),
             };
             let model = body["model"].as_str().context("Missing model")?;
-            crate::admin::select_assets(feature, model, None, None, false)?;
+            crate::admin::select_model(feature, model)?;
             // Use an installed or bundled runtime when there is one. Nothing is downloaded.
             crate::modules::persist_auto_select(model)?;
             let _ = capture_request(state, ShellCommand::ReloadConfig);
             Ok(json!({"config":AppConfig::load()?}))
+        }
+        // {"feature":"stt","path":"..."}. The copy is ready when this answers {"id":...}.
+        "add-model" => {
+            let feature = serde_json::from_value(body["feature"].clone())?;
+            let path = body["path"].as_str().context("Missing path")?;
+            let engine = body["engine"].as_str();
+            let id = crate::own_models::add(feature, Path::new(path), engine)?;
+            let _ = capture_request(state, ShellCommand::ReloadConfig);
+            Ok(json!({ "id": id }))
         }
         "assets" => {
             let catalog = crate::assets::catalog();
@@ -301,6 +318,11 @@ fn handle(operation: &str, body: Value, state: &Backend) -> Result<Value> {
                     if crate::modules::choose_runtime(id)? {
                         let _ = capture_request(state, ShellCommand::ReloadConfig);
                     }
+                    state.assets.selection_changed();
+                }
+                "remove" if crate::own_models::is_folder(id) => {
+                    let _guard = state.config_lock.lock().expect("config lock");
+                    crate::own_models::remove(id)?;
                     state.assets.selection_changed();
                 }
                 "remove" => {
@@ -894,6 +916,15 @@ fn platform_action(body: Value, state: &Backend) -> Result<Value> {
                 .parent()
                 .context("config has no parent")?,
         )?,
+        "open_speech_models" => open_path(&crate::own_models::folder(
+            reader_core::routing::Feature::Stt,
+        )?)?,
+        "open_voices" => open_path(&crate::own_models::folder(
+            reader_core::routing::Feature::Tts,
+        )?)?,
+        "open_image_models" => open_path(&crate::own_models::folder(
+            reader_core::routing::Feature::Ocr,
+        )?)?,
         "show_shortcuts" => {
             let response = capture_request(state, ShellCommand::ShowShortcuts)?;
             anyhow::ensure!(response.ok, "{}", response.message);

@@ -50,6 +50,10 @@ pub fn speech_args(config: &AppConfig) -> Vec<OsString> {
         "--device".into(),
         speech.device.as_str().into(),
     ]);
+    let model = speech.selection.single.model.as_deref();
+    if model.is_some_and(|id| crate::own::is_id(Feature::Tts, id)) {
+        args.push("--own-voice".into());
+    }
     match &speech.provider {
         SpeechProvider::LocalKokoro => {}
         SpeechProvider::LocalSupertonic => {

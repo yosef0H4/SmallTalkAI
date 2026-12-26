@@ -236,7 +236,7 @@ fn may_do_nothing(one: &ElementInfo) -> bool {
     ["textbox", "slider"].contains(&one.role)
         || one.scroll_axes != [false; 2]
         // The window's own buttons, the system's list of files, and what waits for a key.
-        || ["win:min", "win:max", "win:close", "open", "page-keys"].contains(&key)
+        || ["win:min", "win:max", "win:close", "open", "model-add", "page-keys"].contains(&key)
         // Already at that end.
         || [":up", ":down", ":track", ":less", ":more"].iter().any(|end| key.ends_with(end))
 }

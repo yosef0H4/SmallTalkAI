@@ -77,8 +77,9 @@ class SuggestionStripView(context: Context) : LinearLayout(context) {
     }
 
     fun show(words: List<String>) {
-        // A word alone in the middle (a long email address, say) has the whole strip.
-        setSideSlotsVisible(words.getOrNull(0).orEmpty().isNotEmpty() || words.getOrNull(2).orEmpty().isNotEmpty())
+        // A word alone in the middle (a long email address, say) has the whole strip. Without words the lines stay.
+        val filled = slots.indices.filter { words.getOrNull(it).orEmpty().isNotEmpty() }
+        setSideSlotsVisible(filled != listOf(1))
         for (i in slots.indices) {
             slots[i].text = words.getOrNull(i) ?: ""
             values[i] = words.getOrNull(i)

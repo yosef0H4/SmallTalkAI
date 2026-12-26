@@ -21,6 +21,8 @@ pub struct Look {
     pub place: Place,
     pub text_size: u32,
     pub lines: usize,
+    /// Percent, for the words and everything around them.
+    pub transparency: u32,
     /// The colours of settled words and of those that may still change.
     pub inks: [u32; 2],
     pub edge: SubtitleEdge,
@@ -51,6 +53,9 @@ impl Look {
             },
             text_size: config.text_size,
             lines: config.lines as usize,
+            transparency: config
+                .transparency
+                .min(*SubtitlesConfig::TRANSPARENCY.end()),
             inks: config.inks(),
             edge: config.edge,
             edge_color: config.edge_color.0,
@@ -512,6 +517,9 @@ pub fn finish(
         parts(look.edge_color),
         parts(look.box_color),
     );
+    // The finished picture is faded, so that the edge does not show through the words.
+    let solid = 100 - look.transparency.min(100);
+    let faded = |value: u32| value * solid / 100;
     for y in 0..height {
         for x in 0..width {
             let pixel = pixels[y * stride + x];
@@ -524,9 +532,10 @@ pub fn finish(
             let alpha = over(255, covered, over(255, edge, opacity));
             let channel = |index: usize| {
                 let behind = over(edge_color[index], edge, box_color[index] * opacity / 255);
-                over(ink[index], covered, behind).min(alpha)
+                faded(over(ink[index], covered, behind).min(alpha))
             };
-            pixels[y * stride + x] = alpha << 24 | channel(0) << 16 | channel(1) << 8 | channel(2);
+            pixels[y * stride + x] =
+                faded(alpha) << 24 | channel(0) << 16 | channel(1) << 8 | channel(2);
         }
     }
     if held {
@@ -756,6 +765,38 @@ mod tests {
                     } else if away > thick + 0.5 {
                         assert_eq!(pixel, 0, "{edge_size} at {x},{y}");
                     }
+                }
+            }
+        }
+    }
+
+    /// Words, edge and box all fade alike, and keep their colors.
+    #[test]
+    fn transparency_fades_the_finished_picture() {
+        let draw = |transparency| {
+            let look = Look {
+                transparency,
+                inks: [0xff_ffff, 0xa9_c6e6],
+                edge: SubtitleEdge::Outline,
+                edge_color: 0xff_8000,
+                edge_size: 16,
+                box_color: 0x20_4060,
+                box_opacity: 70,
+                ..Default::default()
+            };
+            let mut pixels = vec![0; 30 * 20];
+            pixels[10 * 30 + 8] = SETTLED_MASK;
+            pixels[10 * 30 + 20] = UNSURE_MASK;
+            finish(&mut pixels, 30, (30, 20), &look, 20, false);
+            pixels
+        };
+        let solid = draw(0);
+        assert_eq!(solid[10 * 30 + 8], 0xffff_ffff);
+        for transparency in [40, 90] {
+            for (before, after) in solid.iter().zip(draw(transparency)) {
+                for shift in [24, 16, 8, 0] {
+                    let part = |pixel: u32| pixel >> shift & 255;
+                    assert_eq!(part(after), part(*before) * (100 - transparency) / 100);
                 }
             }
         }

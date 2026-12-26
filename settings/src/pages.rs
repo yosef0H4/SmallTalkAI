@@ -154,6 +154,7 @@ pub const PAGES: [Page; 6] = [
                 &[
                     "subtitles.text_size",
                     "subtitles.lines",
+                    "subtitles.transparency",
                     "subtitles.text_color",
                     "subtitles.edge",
                     "subtitles.edge_color",
@@ -380,6 +381,7 @@ const NAMES: &[(usize, usize, &[&str])] = &[
         &[
             "win.subs_size",
             "win.subs_lines",
+            "win.subs_transparency",
             "win.subs_text_color",
             "win.subs_edge",
             "win.subs_outline_color",
@@ -645,6 +647,7 @@ const AREAS: &[(&str, &[&str])] = &[
         &[
             "subtitles.text_size",
             "subtitles.lines",
+            "subtitles.transparency",
             "subtitles.text_color",
             "subtitles.edge",
             "subtitles.edge_color",

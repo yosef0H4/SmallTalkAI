@@ -230,20 +230,16 @@ def verify_installed_payload(target):
     verify_launcher(target)
     executable = target / "runtime/smalltalkai-ctl.exe"
     env = dict(os.environ, SMALLTALKAI_HOME=str(target / "unused-home"))
-    for scope in ["app", "reader"]:
-        result = json.loads(subprocess.check_output([str(executable), "config", "--scope", scope, "defaults"], env=env, timeout=15))
-        result = result.get("config", result)
-        if scope == "app":
-            assert result["output"]["delivery_mode"] == "smart_paste"
-            assert not result["speech"]["single_model_filename"]
-            assert result["general"]["ui_theme"] == "light"
-            assert result["general"]["start_at_login"] is False
-            for key in ["toggle_delivery_hotkey", "toggle_cleanup_hotkey", "retry_delivery_hotkey"]:
-                assert result["general"][key] == "None", key
-            assert result["general"]["show_shortcuts_hotkey"] == "CapsLock"
-            assert result["general"]["show_shortcuts_mode"] == "hold"
-        else:
-            assert all(value == "None" for value in result["shortcuts"].values())
+    result = json.loads(subprocess.check_output([str(executable), "config", "defaults"], env=env, timeout=15))
+    assert result["output"]["delivery_mode"] == "smart_paste"
+    assert not result["speech"]["single_model_filename"]
+    assert result["general"]["ui_theme"] == "light"
+    assert result["general"]["start_at_login"] is False
+    for key in ["toggle_delivery_hotkey", "toggle_cleanup_hotkey", "retry_delivery_hotkey"]:
+        assert result["general"][key] == "None", key
+    assert result["general"]["show_shortcuts_hotkey"] == "CapsLock"
+    assert result["general"]["show_shortcuts_mode"] == "hold"
+    assert all(value == "None" for value in result["reading"]["shortcuts"].values())
     print("PASS isolated clean install: no models added, packaged defaults stay empty", flush=True)
 
 

@@ -249,10 +249,11 @@ def main():
                        SMALLTALKAI_OCR_API_KEY="desktop-ocr-fixture", SMALLTALKAI_SPEECH_API_KEY="desktop-tts-fixture", RUST_LOG="info")
             options = dict(env=env, creationflags=subprocess.CREATE_NO_WINDOW)
             defaults = subprocess.run(
-                [binaries / "smalltalkai-ctl.exe", "config", "--scope", "reader", "defaults"],
+                [binaries / "smalltalkai-ctl.exe", "config", "defaults"],
                 capture_output=True, check=True, timeout=10, **options,
             )
-            settings = json.loads(defaults.stdout)
+            everything = json.loads(defaults.stdout)
+            settings = everything["reading"]
             if args.playback_device == "preferred":
                 devices = subprocess.run([binaries / "smalltalkai-reader.exe", "list-output-devices"],
                                          capture_output=True, check=True, timeout=5, **options)
@@ -287,7 +288,7 @@ def main():
                         "device":"gpu" if args.ocr_device == "cuda" else "cpu",
                     },
                 })
-            config.write_text(json.dumps(settings), encoding="utf-8")
+            config.write_text(json.dumps(everything), encoding="utf-8")
 
             def cli(*args, check=True):
                 return subprocess.run(

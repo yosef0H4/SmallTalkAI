@@ -136,7 +136,9 @@ fn route(language: &str, file: Option<&str>) -> Result<Value> {
         .and_then(|path| path.file_name())
         .unwrap_or_default()
         .to_string_lossy();
-    let engine = crate::models::model_engine(&file);
+    let engine = path
+        .as_ref()
+        .map_or("", |path| crate::models::model_engine(speech, path));
     let device = match speech.selection_mode {
         ModelSelectionMode::FollowKeyboard => speech.language_devices.get(language),
         ModelSelectionMode::SingleModel => None,
@@ -160,7 +162,7 @@ fn subtitles() -> Result<Value> {
     let config = AppConfig::load()?;
     let (path, device, threads) = crate::subtitles::choice(&config)?;
     let subtitles = &config.subtitles;
-    let engine = crate::models::model_engine(crate::subtitles::model(&config));
+    let engine = crate::models::model_engine(&config.speech, &path);
     Ok(json!({
         "path":path,
         "parakeet":engine == "parakeet",
@@ -171,6 +173,7 @@ fn subtitles() -> Result<Value> {
         "idle_seconds":config.speech.idle_worker_timeout_secs,
         "text_size":subtitles.text_size,
         "lines":subtitles.lines,
+        "transparency":subtitles.transparency,
         "inks":subtitles.inks(),
         "edge":subtitles.edge,
         "edge_color":subtitles.edge_color.0,

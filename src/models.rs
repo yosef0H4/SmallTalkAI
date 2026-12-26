@@ -63,7 +63,11 @@ pub fn parts(model: &Path) -> Vec<PathBuf> {
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or_default();
-    if crispasr_model(filename).is_some_and(|model| model.tokenizer.is_some()) {
+    let needed = match crispasr_model(filename) {
+        Some(model) => model.tokenizer.is_some(),
+        None => crate::own_models::speech(model).is_some_and(|speech| speech.tokenizer),
+    };
+    if needed {
         vec![tokenizer_path(model)]
     } else {
         Vec::new()
@@ -78,25 +82,50 @@ fn crispasr_model(filename: &str) -> Option<&'static CrispAsrModel> {
 }
 
 pub(crate) fn is_model_filename(filename: &str) -> bool {
-    filename.ends_with(".gguf") || crispasr_model(filename).is_some()
+    filename.ends_with(".gguf")
+        || (filename.ends_with(".bin") && !filename.ends_with(".tokenizer.bin"))
 }
 
-fn tokenizer_path(model_path: &Path) -> PathBuf {
+pub(crate) fn tokenizer_path(model_path: &Path) -> PathBuf {
     model_path.with_extension("gguf.tokenizer.bin")
 }
 
 /// Whether the model writes each word as it is spoken, so that it hears sound only once.
-pub fn streams(filename: &str) -> bool {
+pub fn streams(model: &Path) -> bool {
+    let filename = name_of(model);
     ["realtime_eou", "nemotron-3.5-asr-streaming"]
         .iter()
         .any(|family| filename.starts_with(family))
+        || (!catalogued(filename)
+            && crate::own_models::speech(model).is_some_and(|speech| speech.streams))
 }
 
-pub fn model_engine(filename: &str) -> &'static str {
+fn name_of(model: &Path) -> &str {
+    model
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default()
+}
+fn catalogued(filename: &str) -> bool {
+    crispasr_model(filename).is_some() || PARAKEET_MODELS.iter().any(|model| model.file == filename)
+}
+
+/// The engine that runs a model: the one in the settings, the catalog's, or what the file says.
+pub fn model_engine(speech: &crate::config::SpeechConfig, model: &Path) -> &'static str {
+    let filename = name_of(model);
+    let chosen = speech.model_engines.get(filename);
+    if let Some(engine) = crate::own_models::ENGINES
+        .into_iter()
+        .find(|engine| chosen.is_some_and(|chosen| chosen == engine))
+    {
+        return engine;
+    }
     if crispasr_model(filename).is_some() {
         "crispasr"
-    } else {
+    } else if catalogued(filename) {
         "parakeet"
+    } else {
+        crate::own_models::speech(model).map_or("parakeet", |speech| speech.engine)
     }
 }
 
@@ -108,10 +137,7 @@ pub fn transcription_language(
     route: &str,
     model: &Path,
 ) -> String {
-    let filename = model
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or_default();
+    let filename = name_of(model);
     let language = match route {
         "single" | "idle" => speech.transcription_language.clone(),
         _ => reader_core::routing::primary(route),
@@ -120,7 +146,9 @@ pub fn transcription_language(
     let supported = if let Some(model) = crispasr_model(filename) {
         model.languages.iter().any(|name| name.ends_with(&tag))
     } else {
-        false
+        // Nothing says which languages an added file knows, so the choice is trusted.
+        model_engine(speech, model) == "crispasr"
+            && crate::own_models::speech(model).is_none_or(|own| own.multilingual != Some(false))
     };
     if supported {
         language
@@ -151,6 +179,8 @@ pub struct ModelSpec {
     pub installed: bool,
     pub languages: Vec<String>,
     pub download_url: Option<String>,
+    /// Added by hand; the catalog does not know it.
+    pub own: bool,
 }
 
 static PARAKEET_MODELS: LazyLock<Vec<CrispAsrModel>> = LazyLock::new(|| {
@@ -172,6 +202,7 @@ pub fn catalog() -> Vec<ModelSpec> {
             installed: false,
             languages: model.languages.clone(),
             download_url: Some(model.url.clone()),
+            own: false,
         })
         .collect()
 }
@@ -248,6 +279,7 @@ fn add_online_quantizations(
                 installed: false,
                 languages: languages.clone(),
                 download_url: Some(format!("{BASE_URL}/{file}")),
+                own: false,
                 file,
             },
         );
@@ -264,21 +296,20 @@ pub fn catalog_for_config(config: &AppConfig) -> Vec<ModelSpec> {
             .entry(file.clone())
             .and_modify(|model| model.installed = true)
             .or_insert_with(|| ModelSpec {
-                family: "local".into(),
-                quant: if file.ends_with("-q8_0.gguf") {
-                    "q8_0"
-                } else {
-                    "unknown"
-                }
-                .into(),
+                family: file
+                    .trim_end_matches(".gguf")
+                    .trim_end_matches(".bin")
+                    .to_owned(),
+                quant: String::new(),
                 file: file.clone(),
                 size_mb: fs::metadata(config.model_dir_path().join(&file))
                     .map(|metadata| (metadata.len() / 1_000_000) as u32)
                     .unwrap_or(0),
                 recommended: false,
                 installed: true,
-                languages: Vec::new(),
+                languages: whisper_languages(&config.model_dir_path().join(&file)),
                 download_url: None,
+                own: true,
             });
     }
     models
@@ -290,13 +321,33 @@ pub fn catalog_for_config(config: &AppConfig) -> Vec<ModelSpec> {
         .collect()
 }
 
+/// Whisper files say whether they know many languages. Others keep that to themselves.
+fn whisper_languages(model: &Path) -> Vec<String> {
+    let known = |file: &str| {
+        crispasr_model(file)
+            .map(|model| model.languages.clone())
+            .unwrap_or_default()
+    };
+    match crate::own_models::speech(model).and_then(|speech| speech.multilingual) {
+        Some(true) => known("ggml-tiny-q5_1.bin"),
+        Some(false) => vec!["English (en)".into()],
+        None => Vec::new(),
+    }
+}
+
+/// Every speech file in the models folder. A file the catalog does not know is only listed when
+/// an engine can open it.
 pub fn installed_model_files(config: &AppConfig) -> Vec<String> {
     let mut files = Vec::new();
     if let Ok(entries) = fs::read_dir(config.model_dir_path()) {
         for entry in entries.flatten() {
             let file = entry.file_name().to_string_lossy().into_owned();
+            let path = entry.path();
             if is_model_filename(&file)
-                && entry.path().is_file()
+                && path.is_file()
+                && (catalogued(&file)
+                    || config.speech.model_engines.contains_key(&file)
+                    || crate::own_models::speech(&path).is_some())
                 && parts(&entry.path()).iter().all(|part| part.is_file())
             {
                 files.push(file);
@@ -501,6 +552,7 @@ fn remove_model_from(
     let path = config.model_dir_path().join(filename);
     let mut next = config.clone();
     let speech = &mut next.speech;
+    speech.model_engines.remove(filename);
     for assigned in std::iter::once(&mut speech.single_model_filename)
         .chain(speech.language_models.values_mut())
     {
@@ -767,7 +819,7 @@ mod tests {
         fs::write(temp.path().join(whisper), []).unwrap();
         fs::write(temp.path().join("unrelated.bin"), []).unwrap();
         fs::write(&moonshine_path, []).unwrap();
-        assert_eq!(model_engine(whisper), "crispasr");
+        assert_eq!(model_engine(&config.speech, Path::new(whisper)), "crispasr");
         assert_eq!(installed_model_files(&config), [whisper]);
 
         let companion = tokenizer_path(&moonshine_path);
@@ -776,6 +828,35 @@ mod tests {
         remove_model_from(&mut config, moonshine, |_| Ok(())).unwrap();
         assert_eq!(installed_model_files(&config), [whisper]);
         assert!(!companion.exists());
+    }
+    #[test]
+    fn an_added_file_gets_the_engine_it_needs() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut config = AppConfig::default();
+        config.speech.model_dir = temp.path().display().to_string();
+        let write = |file: &str, facts: &[(&str, &str)]| {
+            fs::write(temp.path().join(file), crate::own_models::gguf(facts)).unwrap();
+        };
+        let kind = |kind| ("general.architecture", kind);
+        write("mine.gguf", &[kind("canary")]);
+        write("live.gguf", &[kind("parakeet"), ("parakeet.arch", "ctc")]);
+        write("chat.gguf", &[kind("llama")]);
+        write("words.gguf", &[kind("moonshine")]);
+        assert_eq!(installed_model_files(&config), ["live.gguf", "mine.gguf"]);
+        let engine = |config: &AppConfig, file: &str| {
+            model_engine(&config.speech, &config.model_dir_path().join(file))
+        };
+        assert_eq!(engine(&config, "mine.gguf"), "crispasr");
+        assert_eq!(engine(&config, "live.gguf"), "parakeet");
+        // The settings have the last word, also about a file nobody recognizes.
+        for file in ["live.gguf", "chat.gguf"] {
+            let engines = &mut config.speech.model_engines;
+            engines.insert(file.into(), "crispasr".into());
+            assert_eq!(engine(&config, file), "crispasr");
+        }
+        assert!(installed_model_files(&config).contains(&"chat.gguf".into()));
+        remove_model_from(&mut config, "chat.gguf", |_| Ok(())).unwrap();
+        assert!(!config.speech.model_engines.contains_key("chat.gguf"));
     }
     #[test]
     fn installed_non_selected_model_can_be_removed() {

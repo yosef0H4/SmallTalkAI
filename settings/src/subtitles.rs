@@ -198,6 +198,16 @@ fn styled(words: &str, look: &SubtitlesConfig, text: f32, size: (f32, f32)) -> E
     }
     parts.child(copy(0.0, 0.0, hx(look.text_color.0)))
 }
+/// Colored areas side by side: left, top, width, height and color. Laid over finished subtitles
+/// they fade them as a whole. `opacity` on the subtitles would fade every layer by itself, and
+/// the outline would show through the words.
+fn scenery(areas: [(f32, f32, f32, f32, u32); 2], opacity: f32) -> El {
+    el().absolute(0.0, 0.0).opacity(opacity).children(areas.map(
+        |(left, top, width, height, color)| {
+            el().absolute(left, top).size(width, height).fill(hx(color))
+        },
+    ))
+}
 /// The words at a readable size, over something light and something dark.
 fn sample(s: &App) -> El {
     let look = current(s);
@@ -205,15 +215,15 @@ fn sample(s: &App) -> El {
     let words = words.lines().next().unwrap_or_default().to_owned();
     let size = (if phone() { 300.0 } else { 380.0 }, 48.0);
     let inside = (size.0 - 32.0, size.1);
+    let half = size.0 / 2.0;
+    let behind = [
+        (0.0, 0.0, half, size.1, 0xE8EEF2),
+        (half, 0.0, half, size.1, 0x3B7AB8),
+    ];
     el().size(size.0, size.1)
         .clip_x()
         .clip_y()
-        .fill(hx(0x3B7AB8))
-        .child(
-            el().absolute(0.0, 0.0)
-                .size(size.0 / 2.0, size.1)
-                .fill(hx(0xE8EEF2)),
-        )
+        .child(scenery(behind, 1.0))
         .child(
             el().absolute(8.0, 8.0)
                 .size(size.0 - 16.0, size.1 - 16.0)
@@ -230,6 +240,7 @@ fn sample(s: &App) -> El {
                     inside,
                 )),
         )
+        .child(scenery(behind, look.transparency as f32 / 100.0))
 }
 
 /// The colours to press. Any other one can be typed.
@@ -335,6 +346,14 @@ pub fn look(s: &App) -> El {
                         "win.subs_lines",
                         range(1.0, 8.0, 1.0),
                         "",
+                        true,
+                    ),
+                    dial(
+                        s,
+                        "subtitles.transparency",
+                        "win.subs_transparency",
+                        range(0.0, 90.0, 5.0),
+                        "%",
                         true,
                     ),
                     color(s, "subtitles.text_color", "win.subs_text_color", true),
@@ -443,19 +462,20 @@ fn preview(s: &App) -> El {
             (box_width - text * 1.2, line_height),
         ));
     }
+    let ground = (height * 0.62).round();
+    let behind = [
+        (0.0, 0.0, width, ground, 0x3B7AB8),
+        (0.0, ground, width, height - ground, 0x22508A),
+    ];
     let picture = el()
         .absolute(2.0, 2.0)
         .size(width, height)
         .clip_x()
         .clip_y()
-        .fill(hx(0x3B7AB8))
-        .child(
-            el().absolute(0.0, height * 0.62)
-                .size(width, height * 0.38)
-                .fill(hx(0x22508A)),
-        )
+        .child(scenery(behind, 1.0))
         .child(shade)
-        .child(body);
+        .child(body)
+        .child(scenery(behind, look.transparency as f32 / 100.0));
     row().w_full().justify_center().shrink_by(0.0).child(
         el().key("subtitles-picture")
             .size(width + 4.0, height + 4.0)

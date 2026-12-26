@@ -13,6 +13,7 @@ pub mod infer;
 pub mod localization;
 pub mod logging;
 pub mod models;
+pub mod own_models;
 #[cfg(target_os = "android")]
 pub mod phone;
 pub mod provider_discovery;

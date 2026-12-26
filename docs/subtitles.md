@@ -6,7 +6,7 @@ their own model and their own choice of CPU or GPU, and never change the ones fo
 ## Using them
 
 Turn them on in Settings, from the tray menu, with a shortcut, with
-`smalltalkai-ctl subtitles on`, or on a phone from the quick settings.
+`smalltalkai-ctl subtitles on`, by asking an AI agent that has the [skill](cli.md#agent-skills), or on a phone from the quick settings.
 
 They stay on top of other windows. On a computer clicks go through the words. Point at them and
 three small marks show: a line to move them, a corner to resize them, and a lock. The marks leave
@@ -14,6 +14,7 @@ when the pointer rests. On a phone one finger moves the subtitles and two finger
 
 The color of the words can be chosen, and what is around them: an outline, a shadow or nothing,
 with its own color and thickness. There can also be a box behind them, in any color and strength.
+Transparency fades all of it together, up to 90%, so that what is behind stays visible.
 
 The lock is optional. It keeps them in place and lets everything through. Lock them on the
 subtitles, in Settings or with a shortcut; unlock them in Settings or with a shortcut.

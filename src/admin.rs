@@ -13,12 +13,12 @@ const MAX_SECRET_BYTES: usize = 1024 * 1024;
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
-    /// Inspect or edit the complete JSON configuration without starting a model.
+    /// Find the settings file, and check it after a change. The running app reloads it by itself.
     Config {
         #[command(subcommand)]
         command: ConfigCommand,
     },
-    /// Discover stable model/runtime IDs, install their dependencies, or select them.
+    /// List, download or remove models and engines.
     Assets {
         #[command(subcommand)]
         command: AssetCommand,
@@ -28,12 +28,13 @@ pub enum Command {
         #[command(subcommand)]
         command: CredentialCommand,
     },
-    /// Discover local agents or install the SmallTalkAI media skill.
+    /// Discover local agents or install the SmallTalkAI skill, also over an older one.
     Skills {
         #[command(subcommand)]
         command: SkillCommand,
     },
     /// Run one Settings window operation and print its JSON result. Without a name, list them.
+    #[command(hide = true)]
     Settings {
         operation: Option<String>,
         /// JSON input, or - to read it from stdin.
@@ -75,29 +76,10 @@ pub enum SkillCommand {
 pub enum ConfigCommand {
     /// Print where the settings file is.
     Path,
-    Show,
-    /// Check the settings file and name the line of a mistake.
+    /// Name mistakes in the settings file, also settings that do not exist.
     Check,
-    /// Show the default values.
+    /// Show every setting with its default value.
     Defaults,
-    Get {
-        key: String,
-    },
-    /// Set a dot-separated key to a JSON value, e.g. reading.server.enabled true.
-    Set {
-        key: String,
-        value: String,
-    },
-    /// Bring back the defaults of a section or key, e.g. output.
-    Reset {
-        key: String,
-    },
-    /// Replace all settings with those from another settings file.
-    Import {
-        path: PathBuf,
-    },
-    /// Open the settings file in VISUAL/EDITOR and check it afterwards.
-    Edit,
 }
 
 #[derive(Debug, Subcommand)]
@@ -106,25 +88,28 @@ pub enum AssetCommand {
     StageBundled {
         directory: PathBuf,
     },
-    /// JSON inventory includes stable IDs, dependencies, install status and assignments.
-    List,
+    /// List models, or everything there is to install, as JSON.
+    List {
+        /// Only the models for this, in short.
+        #[arg(long = "for", value_enum)]
+        feature: Option<Feature>,
+    },
     /// Wait for verified installation, including dependencies. Ctrl+C cancels safely.
     Install {
         id: String,
     },
+    /// Add a model you downloaded yourself. The engine it needs is found from the file.
+    Add {
+        /// A .gguf or Whisper .bin file; for tts and ocr the model's folder or archive.
+        path: PathBuf,
+        #[arg(long = "for", value_enum)]
+        feature: Feature,
+        /// Only for a speech file that is not recognized.
+        #[arg(long, value_parser = crate::own_models::ENGINES)]
+        engine: Option<String>,
+    },
     Remove {
         id: String,
-    },
-    /// Assign installed model/runtime IDs. Omit --language to select single-model mode.
-    Select {
-        #[arg(value_enum)]
-        feature: Feature,
-        #[arg(long)]
-        model: String,
-        #[arg(long)]
-        runtime: String,
-        #[arg(long)]
-        language: Option<String>,
     },
 }
 
@@ -185,9 +170,14 @@ pub enum RemovableCredentialKind {
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
 pub enum Feature {
+    /// Voice typing
     Stt,
+    /// Reading aloud
     Tts,
+    /// Text in pictures
     Ocr,
+    /// Live subtitles
+    Subtitles,
 }
 
 pub fn dispatch(command: Command) -> Result<()> {
@@ -295,45 +285,16 @@ fn config(command: ConfigCommand) -> Result<()> {
     let path = AppConfig::config_path();
     match command {
         ConfigCommand::Path => print(&json!(path)),
-        ConfigCommand::Show => print(&serde_json::to_value(AppConfig::load()?)?),
         ConfigCommand::Check => {
-            AppConfig::load()?;
+            let unknown = AppConfig::unknown_settings()?;
+            anyhow::ensure!(
+                unknown.is_empty(),
+                "these settings do not exist: {}",
+                unknown.join(", ")
+            );
             print(&json!({"ok": true, "path": path}))
         }
         ConfigCommand::Defaults => print(&serde_json::to_value(AppConfig::default())?),
-        ConfigCommand::Get { key } => print(&AppConfig::load()?.get(&key)?),
-        ConfigCommand::Set { key, value } => {
-            let value: Value = serde_json::from_str(&value)
-                .context("value must be JSON; quote strings, e.g. '\"Space\"'")?;
-            AppConfig::update(|config| config.set([(key.as_str(), value)]))?;
-            print(&json!({"saved": true, "path": path}))
-        }
-        ConfigCommand::Reset { key } => {
-            AppConfig::update(|config| config.reset(&[&key]))?;
-            print(&json!({"saved": true, "path": path}))
-        }
-        ConfigCommand::Import { path: source } => {
-            let next = AppConfig::parse(&std::fs::read_to_string(source)?)?;
-            let _lock = crate::config::lock_config()?;
-            next.save()?;
-            print(&json!({"saved": true, "path": path}))
-        }
-        ConfigCommand::Edit => {
-            if !path.exists() {
-                AppConfig::load()?;
-            }
-            let editor = std::env::var("VISUAL")
-                .or_else(|_| std::env::var("EDITOR"))
-                .context("set VISUAL or EDITOR, or use config path to find the file")?;
-            let mut words = editor.split_whitespace();
-            let status = std::process::Command::new(words.next().context("EDITOR is empty")?)
-                .args(words)
-                .arg(&path)
-                .status()?;
-            anyhow::ensure!(status.success(), "editor exited with {status}");
-            AppConfig::load()?;
-            print(&json!({"ok": true, "path": path}))
-        }
     }
 }
 
@@ -538,7 +499,10 @@ fn generated_server_token(existing: Option<&str>, replace: bool) -> String {
 fn assets(command: AssetCommand) -> Result<()> {
     match command {
         AssetCommand::StageBundled { directory } => crate::assets::stage_bundled(&directory),
-        AssetCommand::List => {
+        AssetCommand::List {
+            feature: Some(feature),
+        } => print(&models_for(feature)?),
+        AssetCommand::List { feature: None } => {
             let config = crate::config::AppConfig::load()?;
             let root = crate::assets::root();
             let catalog: Vec<_> = crate::assets::catalog()
@@ -600,7 +564,7 @@ fn assets(command: AssetCommand) -> Result<()> {
                         return print(&json!({
                             "installed": id,
                             "directory": crate::assets::directory(&id),
-                            "hint": "Use assets list for model/runtime IDs; assets select makes an explicit assignment."
+                            "hint": "Name it in the settings file to use it."
                         }));
                     }
                     "failed" => bail!("{}", progress.error),
@@ -609,24 +573,111 @@ fn assets(command: AssetCommand) -> Result<()> {
                 }
             }
         }
+        AssetCommand::Add {
+            path,
+            feature,
+            engine,
+        } => {
+            use reader_core::routing::Feature as Kind;
+            let feature = match feature {
+                Feature::Stt | Feature::Subtitles => Kind::Stt,
+                Feature::Tts => Kind::Tts,
+                Feature::Ocr => Kind::Ocr,
+            };
+            let id = crate::own_models::add(feature, &path, engine.as_deref())?;
+            print(&json!({
+                "added": id,
+                "hint": "Name it in the settings file to use it."
+            }))
+        }
         AssetCommand::Remove { id } => {
-            if crate::models::is_model_filename(&id) {
+            if crate::own_models::is_folder(&id) {
+                crate::own_models::remove(&id)?;
+            } else if crate::models::is_model_filename(&id) {
                 crate::models::remove_model(&id)?;
             } else {
                 crate::assets::Manager::default().remove(&id)?;
             }
             print(&json!({"removed": id}))
         }
-        AssetCommand::Select {
-            feature,
-            model,
-            runtime,
-            language,
-        } => {
-            select_assets(feature, &model, Some(&runtime), language.as_deref(), true)?;
-            print(&json!({"selected": true}))
-        }
     }
+}
+
+/// What somebody needs to choose a model for `feature`.
+fn models_for(feature: Feature) -> Result<Value> {
+    use reader_core::routing::SelectionMode;
+    let config = crate::config::AppConfig::load()?;
+    let subtitles = matches!(feature, Feature::Subtitles);
+    let (kind, used) = match feature {
+        Feature::Stt | Feature::Subtitles => ("stt", Value::Null),
+        Feature::Tts | Feature::Ocr => {
+            let (kind, selection) = match feature {
+                Feature::Tts => ("tts", &config.reading.speech.selection),
+                _ => ("ocr", &config.reading.ocr.selection),
+            };
+            let used = match selection.mode {
+                SelectionMode::SingleModel => json!([selection.single]),
+                _ => json!(selection.languages),
+            };
+            (kind, used)
+        }
+    };
+    let speech = &config.speech;
+    let used: Vec<String> = match feature {
+        Feature::Subtitles => vec![crate::subtitles::model(&config).to_owned()],
+        Feature::Stt if speech.selection_mode == crate::config::ModelSelectionMode::SingleModel => {
+            speech.single_model_filename.iter().cloned().collect()
+        }
+        Feature::Stt => speech.language_models.values().flatten().cloned().collect(),
+        _ => {
+            let bindings: Vec<&Value> = match &used {
+                Value::Array(all) => all.iter().collect(),
+                Value::Object(all) => all.values().collect(),
+                _ => Vec::new(),
+            };
+            bindings
+                .iter()
+                .filter_map(|binding| binding["model"].as_str())
+                .map(str::to_owned)
+                .collect()
+        }
+    };
+    let inventory = crate::modules::inventory(&config);
+    let models = inventory["models"].as_array().into_iter().flatten();
+    Ok(models
+        .filter(|model| model["feature"] == kind)
+        .map(|model| {
+            let id = model["id"].as_str().unwrap_or_default();
+            let mut short = json!({
+                "id": id,
+                "size_mb": model["size_mb"],
+                "installed": model["installed"],
+                "in_use": used.iter().any(|used| used == id),
+                "recommended": if subtitles {
+                    json!([crate::subtitles::RECOMMENDED, crate::subtitles::LARGER].contains(&id))
+                } else {
+                    model["recommended"].clone()
+                },
+                "languages": model["languages"],
+            });
+            if model["own"] == true {
+                short["added_by_user"] = json!(true);
+                short["engine"] = model["engine"].clone();
+                if let Some(voices) = model["voices"].as_array() {
+                    let named = voices.iter().enumerate();
+                    short["voices"] = named
+                        .map(|(at, name)| json!([format!("sid:{at}"), name]))
+                        .collect();
+                }
+            }
+            if subtitles {
+                // Others write a line once more words of it were said.
+                let path = config.model_dir_path().join(id);
+                short["word_by_word"] = json!(crate::models::streams(&path));
+            }
+            short
+        })
+        .collect())
 }
 
 fn install_job(jobs: Vec<crate::assets::Progress>, id: &str) -> Result<crate::assets::Progress> {
@@ -635,162 +686,59 @@ fn install_job(jobs: Vec<crate::assets::Progress>, id: &str) -> Result<crate::as
         .context("download job disappeared")
 }
 
-pub(crate) fn select_assets(
-    feature: Feature,
-    model: &str,
-    runtime: Option<&str>,
-    language: Option<&str>,
-    require_installed: bool,
-) -> Result<()> {
+/// Uses a model for everything it can do. The engine stays if it can run the model.
+pub(crate) fn select_model(feature: Feature, model: &str) -> Result<()> {
+    use crate::config::{AppConfig, ModelSelectionMode};
     use reader_core::routing::{self, SelectionMode};
-    let registry = routing::registry();
     let feature_id = match feature {
-        Feature::Stt => routing::Feature::Stt,
+        Feature::Stt | Feature::Subtitles => {
+            let file = crate::models::catalog_for_config(&AppConfig::load()?)
+                .into_iter()
+                .find(|item| item.file == model)
+                .map(|item| item.file)
+                .context("unknown STT model ID; use assets list")?;
+            return AppConfig::update(|config| {
+                config.speech.selection_mode = ModelSelectionMode::SingleModel;
+                config.speech.single_model_filename = Some(file);
+                Ok(())
+            });
+        }
         Feature::Tts => routing::Feature::Tts,
         Feature::Ocr => routing::Feature::Ocr,
     };
-    let runtime = runtime
-        .map(|id| {
+    let registry = routing::registry();
+    let model = registry
+        .models
+        .iter()
+        .find(|m| m.id == model && m.feature == feature_id)
+        .context("unknown model ID for this feature; use assets list")?;
+    AppConfig::update(|config| {
+        let selection = match feature_id {
+            routing::Feature::Tts => &mut config.reading.speech.selection,
+            _ => &mut config.reading.ocr.selection,
+        };
+        selection.mode = SelectionMode::SingleModel;
+        let binding = &mut selection.single;
+        let before = binding.clone();
+        let runtime = before.runtime.clone().filter(|id| {
             registry
                 .runtimes
                 .iter()
-                .find(|r| r.id == id && r.feature == feature_id)
-                .context("unknown runtime ID for this feature; use assets list")
-        })
-        .transpose()?;
-    if let Some(asset) = runtime
-        .and_then(|r| r.asset.as_ref())
-        .filter(|_| require_installed)
-    {
-        ensure_installed(asset)?;
-    }
-    if matches!(feature, Feature::Stt) {
-        let model_file = crate::models::catalog_for_config(&crate::config::AppConfig::load()?)
-            .into_iter()
-            .find(|item| item.file == model)
-            .map(|item| item.file)
-            .context("unknown STT model ID; use assets list")?;
-        crate::config::AppConfig::update(|config| {
-            anyhow::ensure!(
-                !require_installed || config.model_dir_path().join(&model_file).is_file(),
-                "STT model file is not installed"
-            );
-            if let Some(language) = language {
-                anyhow::ensure!(
-                    crate::config::valid_language_id(language),
-                    "invalid language ID"
-                );
-                config.speech.selection_mode = crate::config::ModelSelectionMode::FollowKeyboard;
-                config
-                    .speech
-                    .language_models
-                    .insert(language.to_owned(), Some(model_file));
-                if let Some(runtime) = runtime {
-                    config
-                        .speech
-                        .language_runtimes
-                        .insert(language.to_owned(), Some(runtime.id.clone()));
-                    config
-                        .speech
-                        .language_devices
-                        .insert(language.to_owned(), crate::config::InferenceDevice::Gpu);
-                }
+                .any(|r| r.id == *id && r.feature == feature_id && r.engine == model.engine)
+        });
+        *binding = routing::Binding {
+            model: Some(model.id.clone()),
+            device: if before.runtime == runtime {
+                before.device
             } else {
-                config.speech.selection_mode = crate::config::ModelSelectionMode::SingleModel;
-                config.speech.single_model_filename = Some(model_file);
-                if let Some(asset) = runtime.and_then(|r| r.asset.as_ref()) {
-                    config.speech.runtime_dir = crate::assets::directory(asset)
-                        .to_string_lossy()
-                        .into_owned();
-                    config.speech.inference_device = crate::config::InferenceDevice::Gpu;
-                }
-            }
-            Ok(())
-        })?;
-    } else {
-        let model = registry
-            .models
-            .iter()
-            .find(|m| m.id == model && m.feature == feature_id)
-            .context("unknown model ID for this feature; use assets list")?;
-        anyhow::ensure!(
-            runtime.is_none_or(|runtime| runtime.engine == model.engine),
-            "model and runtime use different engines"
-        );
-        if require_installed {
-            ensure_installed(&model.asset)?;
-        }
-        crate::config::AppConfig::update(|config| {
-            let config = &mut config.reading;
-            let selection = match feature {
-                Feature::Tts => &mut config.speech.selection,
-                Feature::Ocr => &mut config.ocr.selection,
-                Feature::Stt => unreachable!(),
-            };
-            let binding = if let Some(language) = language {
-                anyhow::ensure!(
-                    crate::config::valid_language_id(language),
-                    "invalid language ID"
-                );
-                selection.mode = SelectionMode::FollowKeyboard;
-                selection
-                    .languages
-                    .entry(routing::primary(language))
-                    .or_default()
-            } else {
-                selection.mode = SelectionMode::SingleModel;
-                &mut selection.single
-            };
-            let selection_runtime = runtime.map(|r| r.id.clone()).or_else(|| {
-                binding
-                    .runtime
-                    .as_ref()
-                    .filter(|id| {
-                        registry.runtimes.iter().any(|r| {
-                            r.id == **id && r.feature == feature_id && r.engine == model.engine
-                        })
-                    })
-                    .cloned()
-            });
-            let same_runtime = binding.runtime == selection_runtime;
-            let device = runtime.map_or(
-                if same_runtime {
-                    binding.device
-                } else {
-                    routing::Device::Cpu
-                },
-                |runtime| {
-                    if runtime.backend == "cpu" {
-                        routing::Device::Cpu
-                    } else {
-                        routing::Device::Gpu
-                    }
-                },
-            );
-            *binding = routing::Binding {
-                model: Some(model.id.clone()),
-                runtime: selection_runtime,
-                device,
-                webgpu_adapter: same_runtime.then_some(binding.webgpu_adapter).flatten(),
-                ..Default::default()
-            };
-            Ok(())
-        })?;
-    }
-    Ok(())
-}
-
-fn ensure_installed(id: &str) -> Result<()> {
-    anyhow::ensure!(
-        crate::assets::catalog().iter().any(|asset| {
-            asset.id == id
-                && crate::assets::available(asset)
-                && (crate::assets::installed_at(&crate::assets::root(), asset)
-                    || reader_core::routing::bundled_asset(id).is_some())
-        }),
-        "asset {id} is not installed; run assets install {id}"
-    );
-    Ok(())
+                routing::Device::Cpu
+            },
+            webgpu_adapter: before.webgpu_adapter.filter(|_| before.runtime == runtime),
+            runtime,
+            ..Default::default()
+        };
+        Ok(())
+    })
 }
 
 #[cfg(test)]

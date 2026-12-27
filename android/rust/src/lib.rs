@@ -280,8 +280,21 @@ pub extern "system" fn Java_ai_smalltalk_android_Native_excerpt(
     new_string(&mut env, &recording_excerpt(&text))
 }
 
+/// How much of the file is done, in percent.
+static DONE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+
+#[no_mangle]
+pub extern "system" fn Java_ai_smalltalk_android_Native_done(_env: JNIEnv, _class: JClass) -> jint {
+    DONE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// A whole recording with the times of its words, as JSON.
 fn transcribe_timed(engine: &Engine, samples: &[i16], one_shot: bool) -> anyhow::Result<String> {
+    let done = |part: usize| {
+        let percent = part as u64 * 100 / samples.len().max(1) as u64;
+        DONE.store(percent as i32, std::sync::atomic::Ordering::Relaxed);
+    };
+    done(0);
     let mut whole = Transcript::default();
     let mut start = 0;
     while start < samples.len() {
@@ -302,6 +315,7 @@ fn transcribe_timed(engine: &Engine, samples: &[i16], one_shot: bool) -> anyhow:
         let seconds = |at: usize| at as f64 / 16_000.0;
         whole.append(part, seconds(start), seconds(start + count));
         start += count;
+        done(start);
     }
     Ok(serde_json::to_string(&whole)?)
 }

@@ -116,6 +116,7 @@ pub extern "system" fn Java_ai_smalltalk_android_Native_bring(
         "sentences" => Arrival::Sentences,
         "ocr-models" => Arrival::Models(2),
         "opening" => Arrival::Opening,
+        "progress" => Arrival::Progress(text.parse().unwrap_or(0)),
         "text" | "transcript" => Arrival::Text {
             name,
             said: match what.as_str() {

@@ -6,7 +6,7 @@ Priority: optional
 Maintainer: SmallTalkAI contributors
 Homepage: https://github.com/yosef0H4/SmallTalkAI
 Depends: at-spi2-core, ca-certificates, fonts-noto-color-emoji, fonts-noto-core, libfontconfig1, libfreetype6, libsecret-tools, libvulkan1, libwayland-client0, libx11-6, libxkbcommon0, slurp, systemd, wl-clipboard, xclip, xdg-utils
-Recommends: ffmpeg
+Suggests: ffmpeg
 Description: Local dictation, read aloud, and screen text for Linux desktops
  SmallTalkAI provides local microphone dictation, reading aloud, and screen text
  recognition. Speech and OCR models are optional downloads, with isolated

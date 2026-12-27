@@ -20,6 +20,10 @@ SmallTalkAI is open source and runs on Windows and Linux. Speech and screenshots
 
 Windows uses AutoHotkey for shortcuts and text delivery. You can even stop Caps Lock from toggling caps so it’s free for shortcuts. On Wayland, SmallTalkAI uses the desktop’s Global Shortcuts and Remote Desktop portals.
 
+## Recordings and videos
+
+Open any recording or video in **General → Text and files**, on a computer or a phone, and get what is said in it. With most speech models you also get the time of every word, and can save captions (SRT or VTT) or JSON. From the [command line](docs/cli.md#media): `smalltalkai-ctl media transcribe video.mp4`.
+
 ## Android keyboard
 
 SmallTalkAI for Android is a full keyboard with a talk key that is always there. It types English and Arabic, suggests and corrects words, writes words you swipe, finds emoji by what you call them, and has undo, redo, copy, cut and paste one tap away. A smaller voice-only keyboard comes with it, for people who type with another one. [More about the Android app](android/README.md).

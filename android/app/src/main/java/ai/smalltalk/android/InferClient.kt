@@ -37,6 +37,7 @@ class InferClient(
         fun onModelUnloaded()
         fun onModelFailed(error: String)
         fun onTranscript(session: Int, text: String)
+        fun onProgress(percent: Int) {}
         fun onTranscriptFailed(session: Int, error: String)
         fun onRemoteStatus(fallingBack: Boolean) {}
         fun onGpuFallback() {}
@@ -341,6 +342,7 @@ class InferClient(
                 pump()
                 scheduleIdle()
             }
+            InferService.MSG_PROGRESS -> listener.onProgress(message.arg1)
             InferService.MSG_RESULT -> {
                 val job = running?.takeIf { it.session == message.arg1 } ?: return
                 stopWatch()
@@ -472,7 +474,8 @@ class InferClient(
         disconnect()
     }
 
-    private fun stopNow() {
+    /** Ends the worker, also in the middle of its work. */
+    fun stopNow() {
         main.removeCallbacks(idle)
         val jobs = listOfNotNull(running, pending)
         pending = null

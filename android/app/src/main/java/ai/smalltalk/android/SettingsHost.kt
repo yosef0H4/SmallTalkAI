@@ -196,6 +196,7 @@ class SettingsHost(private val context: Context) {
             "share_log" -> share("SmallTalkAI log", Log.report(context, prefs))
             "share_text" -> share(body.text("name"), body.getString("text"))
             "open_file" -> screen.pick()
+            "stop_open" -> screen.stopOpening()
             "export_config" -> screen.exportSettings()
             "import_config" -> screen.importSettings()
             "unload_models" -> unload()

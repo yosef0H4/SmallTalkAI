@@ -36,6 +36,10 @@ pub(crate) fn text_page(s: &App) -> El {
                 if let Some(opening) = &s.opening {
                     opening.stop.store(true, Ordering::Relaxed);
                 }
+                if phone() {
+                    let body = json!({"action":"stop_open"});
+                    s.act("stop-open", "platform-action", body, |_, _, _| {});
+                }
             });
             top.child(line(words, theme().ink))
                 .child(stop.hidden(s.opening.is_none()))

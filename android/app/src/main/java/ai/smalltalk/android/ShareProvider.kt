@@ -7,6 +7,7 @@ import android.database.Cursor
 import android.database.MatrixCursor
 import android.net.Uri
 import android.os.ParcelFileDescriptor
+import android.os.Environment
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import java.io.File
@@ -61,6 +62,8 @@ class ShareProvider : ContentProvider() {
             val target = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, ContentValues().apply {
                 put(MediaStore.Downloads.DISPLAY_NAME, name)
                 put(MediaStore.Downloads.MIME_TYPE, type(name))
+                // Android puts captions into Movies when nothing is said.
+                put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
             }) ?: error("Downloads is unavailable")
             resolver.openOutputStream(target)!!.use(write)
             return target to (resolver.query(target, arrayOf(MediaStore.Downloads.DISPLAY_NAME), null, null, null)

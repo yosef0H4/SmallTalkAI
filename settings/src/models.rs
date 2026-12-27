@@ -1081,7 +1081,7 @@ fn actions(s: &App, feature: &'static str) -> El {
                 "win.use_model"
             }),
             "",
-            !s.is("model-use"),
+            !s.is(using(feature)),
             move |s, _| {
                 if stops {
                     stop_using(s, feature, &chosen)
@@ -1329,6 +1329,13 @@ pub fn remove(s: &mut App, feature: &str, id: &str) {
     }
 }
 /// Uses a model for everything it can do.
+fn using(feature: &str) -> &'static str {
+    match feature {
+        "tts" => "use-tts",
+        "ocr" => "use-ocr",
+        _ => "model-use",
+    }
+}
 fn choose(s: &mut App, feature: &'static str, model: &Value) {
     let (id, name) = (text(model, "id").to_owned(), full_name(model));
     // A model from the folder came without the engine it needs.
@@ -1349,7 +1356,8 @@ fn choose(s: &mut App, feature: &'static str, model: &Value) {
         return s.say(with("win.now_using", &[("name", &name)]));
     }
     s.act(
-        "model-use",
+        // One key for each, as the welcome chooses several at once.
+        using(feature),
         "choose-model",
         json!({"feature":feature,"model":id}),
         move |s, _, _| {
@@ -2619,12 +2627,10 @@ pub fn welcome(s: &App) -> El {
                 if total > 0.0 { "down16" } else { "" },
                 !waiting,
                 |s, tx| {
-                    for (feature, ..) in FEATURES {
-                        if let Some(model) = starter(s, feature)
-                            .filter(|model| model["installed"] != true && wanted(s, feature))
-                            .cloned()
-                        {
-                            download(s, feature, &model);
+                    for (feature, model) in first_models(s) {
+                        match model["installed"] == true {
+                            true => choose(s, feature, &model),
+                            false => download(s, feature, &model),
                         }
                     }
                     start(s, tx);
@@ -2633,6 +2639,13 @@ pub fn welcome(s: &App) -> El {
             button(s, "dialog:cancel", &t("win.skip"), "", true, start),
         ],
     )
+}
+/// What was ticked. A model that is here already, as after a reset, is only put to use.
+fn first_models(s: &App) -> Vec<(&'static str, Value)> {
+    let ticked = FEATURES.iter().filter(|one| wanted(s, one.0));
+    ticked
+        .filter_map(|one| Some((one.0, starter(s, one.0)?.clone())))
+        .collect()
 }
 /// Leaves the welcome for the first page someone needs.
 fn start(s: &mut App, tx: &mut Tx) {
@@ -2704,6 +2717,17 @@ mod tests {
         assert_eq!(ticked(&s), ["stt"]);
         s.draft = json!({"ocr":true,"stt":false});
         assert_eq!(ticked(&s), ["ocr"]);
+
+        // After a reset the models are still here, and have to be chosen again.
+        let model = |id: &str, feature: &str, here: bool| json!({"id":id,"feature":feature,"installed":here,"recommendation":"small"});
+        s.modules = json!({"models":[model("a", "stt", true), model("b", "tts", true), model("c", "ocr", false)]});
+        s.draft = json!({"ocr":true});
+        let first = first_models(&s);
+        let first: Vec<_> = first
+            .iter()
+            .map(|one| (one.0, text(&one.1, "id")))
+            .collect();
+        assert_eq!(first, [("stt", "a"), ("ocr", "c")]);
     }
     #[test]
     fn the_typing_window_shares_the_reading_voice_until_it_gets_its_own() {

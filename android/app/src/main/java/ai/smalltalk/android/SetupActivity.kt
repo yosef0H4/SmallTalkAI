@@ -16,7 +16,7 @@ import java.io.File
 /** The Settings window, which is the same Rust program as on a computer. This adds permissions and files. */
 class SetupActivity : RuneActivity() {
     private val prefs by lazy { Prefs(this) }
-    private val opener by lazy { Opener(this, prefs, Strings(this)) }
+    private val opener by lazy { Opener(this, prefs, Strings(this)) { Native.bring("progress", "", "$it", 2) } }
 
     override fun nativeLibraryName() = "smalltalkai_android"
 
@@ -140,6 +140,8 @@ class SetupActivity : RuneActivity() {
             }
         }
     }
+
+    fun stopOpening() = opener.stop()
 
     private fun document(action: String, type: String) = Intent(action).addCategory(Intent.CATEGORY_OPENABLE).setType(type)
 

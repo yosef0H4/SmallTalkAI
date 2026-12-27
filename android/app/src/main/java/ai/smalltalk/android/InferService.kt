@@ -31,6 +31,7 @@ open class InferService : Service() {
         const val MSG_RESULT = 5
         const val MSG_ERROR = 6
         const val MSG_REMOTE = 7
+        const val MSG_PROGRESS = 8
 
         fun writePcm(file: File, pcm: ShortArray) {
             val bytes = ByteBuffer.allocate(pcm.size * 2).order(ByteOrder.LITTLE_ENDIAN)
@@ -127,6 +128,13 @@ open class InferService : Service() {
                 Log.add(this, "Transcribing ${samples / 16} ms of audio, language $language, " +
                     if (what == MSG_REMOTE) "remote" else loadedKey.orEmpty().substringAfterLast('/').replace("|true", " on GPU").replace("|false", " on CPU"))
                 val timed = data.getBoolean("timed")
+                val clock = Handler(Looper.getMainLooper())
+                if (timed && what == MSG_TRANSCRIBE) object : Runnable {
+                    override fun run() {
+                        send(reply, MSG_PROGRESS, Native.done())
+                        clock.postDelayed(this, 1000)
+                    }
+                }.let { clock.postDelayed(it, 1000) }
                 val text = when {
                     what == MSG_REMOTE -> runCatching {
                         Native.ask("transcribe-online", JSONObject().put("connection", JSONObject(data.getString("connection").orEmpty()))
@@ -138,6 +146,7 @@ open class InferService : Service() {
                     }
                     else -> Native.transcribe(file.path, language, data.getBoolean("oneShot"), data.getLong("start"), timed)
                 }
+                clock.removeCallbacksAndMessages(null)
                 if (!data.getBoolean("keep")) file.delete()
                 val took = SystemClock.elapsedRealtime() - started
                 Log.add(this, if (text.startsWith("\u0001")) "Transcription failed after $took ms: ${text.substring(1)}"

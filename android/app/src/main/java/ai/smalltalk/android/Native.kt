@@ -32,6 +32,9 @@ object Native {
     /** Transcribes a file of 16 kHz mono samples. Returns the text, or with [timed] JSON with the time of every word, or "\u0001" followed by an error. */
     external fun transcribe(pcm: String, language: String, oneShot: Boolean, start: Long, timed: Boolean): String
 
+    /** How much of a file [transcribe] has done with [timed], in percent. */
+    external fun done(): Int
+
     /** Samples in the next slice of a running recording, or 0. [start] is what earlier slices took. */
     external fun nextChunk(pcm: ShortArray, start: Long): Int
     external fun speechHasEnded(pcm: ShortArray): Boolean

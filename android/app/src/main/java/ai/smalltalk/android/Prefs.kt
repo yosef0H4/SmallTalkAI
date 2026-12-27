@@ -86,25 +86,6 @@ class Prefs(private val context: Context) {
         if (fixedLanguage == null && typed in languages) language = typed
     }
 
-    /** Older versions saved the computer's default, a space after every dictation. Both keyboards put one where it is needed. */
-    fun dropTrailingSpace() {
-        if (state.getBoolean("no_trailing_space", false)) return
-        if (trailingSpace) runCatching { Native.ask("set", JSONObject().put("output.trailing_space", false)) }.onFailure { return }
-        state.edit().putBoolean("no_trailing_space", true).apply()
-        file.reload(force = true)
-    }
-
-    /** The first versions of the full keyboard saved these, which now stand in the menu or on other keys. */
-    fun calmKeyboard() {
-        if (state.getBoolean("calm_keyboard", false)) return
-        runCatching {
-            Native.ask("set", JSONObject().put("android.number_row", false).put("android.tools_row", false)
-                .put("android.emoji_key", false).put("android.ctrl_key", true))
-        }.onFailure { return }
-        state.edit().putBoolean("calm_keyboard", true).apply()
-        file.reload(force = true)
-    }
-
     val watchdogEnabled get() = speech.getJSONObject("watchdog").getBoolean("enabled")
     val patience get() = speech.getJSONObject("watchdog").getInt("patience_percent")
 

@@ -6,16 +6,17 @@ import java.util.concurrent.SynchronousQueue
 import java.util.concurrent.TimeUnit
 
 /** One recording or file that Settings wants as text, away from the keyboard. Called from Settings' own threads. */
-class DictationTest(private val context: Context, only: String? = null) {
+class DictationTest(private val context: Context, only: String? = null, private val onProgress: (Int) -> Unit = {}) {
     private val prefs = Prefs(context)
     private val strings = Strings(context)
     private val answer = SynchronousQueue<Pair<String?, String>>()
     @Volatile var level = 0f
         private set
     private val recorder = Recorder { level = it }
+    private fun offer(text: String?, error: String = "") = Opener.background.execute { answer.offer(text to error, 5, TimeUnit.SECONDS) }
     private val client = onMain {
         InferClient(context, prefs, object : InferClient.Listener {
-            private fun offer(text: String?, error: String = "") = Opener.background.execute { answer.offer(text to error, 5, TimeUnit.SECONDS) }
+            override fun onProgress(percent: Int) = this@DictationTest.onProgress(percent)
             override fun onModelLoading() {}
             override fun onModelReady(loadMs: Long) {
                 loaded = System.nanoTime()
@@ -57,11 +58,11 @@ class DictationTest(private val context: Context, only: String? = null) {
         return text ?: error(error)
     }
 
+    /** Ends [transcribe] with an empty error, which nobody has to read. */
+    fun cancel() = offer(null)
+
     fun close() {
         recorder.cancel()
-        onMain {
-            client.dropPending()
-            client.unload()
-        }
+        onMain { client.stopNow() }
     }
 }

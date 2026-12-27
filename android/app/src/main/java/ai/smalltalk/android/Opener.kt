@@ -21,14 +21,24 @@ import java.util.concurrent.SynchronousQueue
 import kotlin.math.sqrt
 
 /** Turns a picked or shared file into text: text as it is, pictures and audio with the local models or servers. */
-class Opener(private val context: Context, private val prefs: Prefs, private val strings: Strings) {
+class Opener(private val context: Context, private val prefs: Prefs, private val strings: Strings, private val onProgress: (Int) -> Unit = {}) {
     /** [timed] is the same as JSON with the time of every word, for one recording or video. */
     class Opened(val name: String, val text: String, val extracted: String?, val timed: String?)
 
     private val resolver = context.contentResolver
 
+    @Volatile private var stopped = false
+    @Volatile private var listening: DictationTest? = null
+
+    /** Ends [open] with an empty problem. */
+    fun stop() {
+        stopped = true
+        listening?.cancel()
+    }
+
     /** Blocking; call it from [background]. */
     fun open(files: List<Uri>): Opened {
+        stopped = false
         var timed: String? = null
         val parts = files.map { file ->
             if (kind(file) == "audio") transcribe(file).let { timed = it; JSONObject(it).getString("text") } else text(file)
@@ -92,8 +102,11 @@ class Opener(private val context: Context, private val prefs: Prefs, private val
         try {
             val samples = BufferedOutputStream(sound.outputStream(), 1 shl 16).use { decode(file, it) }
             check(samples > Recorder.RATE / 3) { strings.t("notice.recordingShort") }
-            return DictationTest(context).transcribe(sound, timed = true).first
+            val listener = DictationTest(context, onProgress = onProgress).also { listening = it }
+            if (stopped) listener.cancel()
+            return listener.transcribe(sound, timed = true).first
         } finally {
+            listening = null
             sound.delete()
         }
     }
@@ -115,6 +128,7 @@ class Opener(private val context: Context, private val prefs: Prefs, private val
             val info = MediaCodec.BufferInfo()
             var fed = false
             while (true) {
+                check(!stopped) { "" }
                 if (!fed) codec.dequeueInputBuffer(10_000).takeIf { it >= 0 }?.let { slot ->
                     val size = source.readSampleData(codec.getInputBuffer(slot)!!, 0)
                     fed = size < 0

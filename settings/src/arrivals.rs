@@ -1,10 +1,11 @@
 //! What other parts of the app bring into the window: on a phone, a file that was picked or that
 //! another app shared, once Android has turned it into text.
 use crate::pages::area_key;
-use crate::state::{App, Post};
+use crate::state::{App, Opening, Post};
 use crate::words::t;
 use rune::Tx;
 use smalltalkai::transcript::Transcript;
+use std::sync::atomic::Ordering;
 use std::sync::{Mutex, PoisonError};
 
 pub enum Arrival {
@@ -18,6 +19,8 @@ pub enum Arrival {
     Talk,
     Sentences,
     Opening,
+    /// How much of the recording is text by now, in percent.
+    Progress(u32),
     /// `aloud` is `None` when the setting for opened files decides.
     Text {
         name: String,
@@ -66,6 +69,12 @@ fn receive(s: &mut App, tx: &mut Tx) {
             Arrival::Opening => {
                 s.visit("win.text_and_files");
                 s.busy.insert("open");
+                s.opening = Some(Opening::default());
+            }
+            Arrival::Progress(done) => {
+                if let Some(opening) = &s.opening {
+                    opening.done.store(done, Ordering::Relaxed);
+                }
             }
             Arrival::Text { name, said, aloud } => {
                 s.visit("win.text_and_files");

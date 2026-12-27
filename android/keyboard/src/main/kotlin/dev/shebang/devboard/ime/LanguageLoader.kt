@@ -12,30 +12,54 @@ import dev.shebang.devboard.dict.PersonalWords
 import dev.shebang.devboard.dict.Suggester
 import dev.shebang.devboard.dict.WordPacks
 import dev.shebang.devboard.glide.GlideModel
-import java.util.concurrent.Executors
+import java.io.File
+import java.io.InputStream
+import java.lang.ref.SoftReference
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Loads the word list, then the n-gram data, the user's learned words and Android's user dictionary, and
  * builds a [LanguageBundle], all on one background thread. The keyboard appears immediately: suggestions
- * start when the word list arrives ([onDictionary]), glide when the bundle does ([onLanguage]). [rebuild]
- * makes a new bundle when the personal vocabulary changed. Callbacks run on the loader thread.
+ * start when the word list arrives ([Listener.onDictionary]), glide when the bundle does ([Listener.onLanguage]).
+ * [rebuild] makes a new bundle when the personal vocabulary changed.
+ *
+ * There is one for each alphabet in the process ([shared]). Android makes a new keyboard each time the user changes
+ * to it and can keep the old one in memory for minutes, so words that belonged to a keyboard filled the memory.
  */
-class LanguageLoader(
-    private val context: Context,
+class LanguageLoader internal constructor(
+    filesDir: File,
     private val personal: PersonalWords,
     val lang: Lang,
-    private val onDictionary: (Suggester) -> Unit,
-    private val onLanguage: (LanguageBundle) -> Unit,
+    private val open: (asset: String) -> InputStream,
+    private val systemWords: () -> List<SystemUserDictionary.Word>,
 ) {
-    private val executor = Executors.newSingleThreadExecutor { r -> Thread(r, "devboard-language").apply { isDaemon = true } }
+    /** Called on the loader's thread, or at once from [add]. */
+    interface Listener {
+        fun onDictionary(suggester: Suggester)
+        fun onLanguage(bundle: LanguageBundle)
+    }
+
+    /** The thread ends when there is nothing to do: a running thread would keep all this in memory. */
+    private val executor = ThreadPoolExecutor(1, 1, 5, TimeUnit.SECONDS, LinkedBlockingQueue()) { r ->
+        Thread(r, "devboard-language").apply { isDaemon = true }
+    }.apply { allowCoreThreadTimeOut(true) }
+    private val listeners = LinkedHashSet<Listener>()
+    /** The newest of each, for a keyboard that comes later. Guarded by [listeners]. */
+    private var suggester: Suggester? = null
+    private var bundle: LanguageBundle? = null
+    /** What [bundle] was built with, besides the versions it has itself. On the loader thread. */
+    private var builtSystem = emptyList<SystemUserDictionary.Word>()
+    private var builtLearnWords = true
     private val started = AtomicBoolean(false)
     /** Built-in words the user removed (Settings > Learning and privacy > Built-in dictionary). */
-    val removedWords = dev.shebang.devboard.dict.RemovedWords.get(context.filesDir)
+    val removedWords = dev.shebang.devboard.dict.RemovedWords.get(filesDir)
     /** Slurs, never offered from any list ([BlockedWords]); read with the word list. */
     private var blocked = BlockedWords.NONE
     /** Which word packs are on, and the lists the user imported (Settings > Dictionaries). */
-    val packs = dev.shebang.devboard.dict.WordPackStore.get(context.filesDir)
+    val packs = dev.shebang.devboard.dict.WordPackStore.get(filesDir)
     /** [packs]' version the current word list reflects. */
     @Volatile
     var packsVersion = -1
@@ -52,22 +76,53 @@ class LanguageLoader(
     @Volatile
     var learnWords = true
 
+    /** [listener] hears of every build from now on, and gets what is there already. */
+    fun add(listener: Listener) {
+        synchronized(listeners) {
+            if (!listeners.add(listener)) return
+            bundle?.let(listener::onLanguage) ?: suggester?.let(listener::onDictionary)
+        }
+        if (started.get()) executor.execute(::refresh)
+    }
+
+    fun remove(listener: Listener) = synchronized(listeners) { listeners.remove(listener) }
+
+    /** Builds again if the words changed while no keyboard was there to notice. */
+    private fun refresh() {
+        val b = synchronized(listeners) { bundle } ?: return
+        if (packs.version != packsVersion) return reloadBase()
+        if (b.vocabularyVersion != personal.vocabularyVersion || b.removedVersion != removedWords.version ||
+            builtLearnWords != learnWords || builtSystem != systemWords()
+        ) rebuild()
+    }
+
+    private fun publish(words: Suggester) = synchronized(listeners) {
+        suggester = words
+        listeners.forEach { it.onDictionary(words) }
+    }
+
+    private fun publish(built: LanguageBundle) = synchronized(listeners) {
+        bundle = built
+        suggester = null
+        listeners.forEach { it.onLanguage(built) }
+    }
+
     fun ensureLoading() {
         if (!started.compareAndSet(false, true)) return
         executor.execute {
             val t0 = SystemClock.elapsedRealtime()
-            blocked = runCatching { context.assets.open(BlockedWords.ASSET).bufferedReader().useLines { BlockedWords.parse(it) } }
+            blocked = runCatching { open(BlockedWords.ASSET).bufferedReader().useLines { BlockedWords.parse(it) } }
                 .onFailure { Log.w(TAG, "no blocked words", it) }.getOrDefault(BlockedWords.NONE)
             val dict = loadBase()
             base = dict
             val t1 = SystemClock.elapsedRealtime()
-            onDictionary(Suggester(dict.withoutWords(removedWords.snapshot(), blocked)))
-            data = context.assets.open(lang.ngrams).use { NgramData.load(it) }
+            publish(Suggester(dict.withoutWords(removedWords.snapshot(), blocked)))
+            data = open(lang.ngrams).use { NgramData.load(it) }
             glideModel = lang.glideModel?.let { asset ->
-                runCatching { context.assets.open(asset).use { GlideModel.load(it) } }.onFailure { Log.w(TAG, "no glide model", it) }.getOrNull()
+                runCatching { open(asset).use { GlideModel.load(it) } }.onFailure { Log.w(TAG, "no glide model", it) }.getOrNull()
             }
             nextWord = lang.nextWord?.let { asset ->
-                runCatching { context.assets.open(asset).use { NextWordModel.load(it) } }.onFailure { Log.w(TAG, "no next-word model", it) }.getOrNull()
+                runCatching { open(asset).use { NextWordModel.load(it) } }.onFailure { Log.w(TAG, "no next-word model", it) }.getOrNull()
             }
             personal.load()
             buildNow("load", t1)
@@ -102,7 +157,7 @@ class LanguageLoader(
     }
 
     private fun parseAsset(asset: String, pack: Int): Dictionary =
-        context.assets.open(asset).bufferedReader(Charsets.UTF_8).useLines { Dictionary.parse(it, pack) }
+        open(asset).bufferedReader(Charsets.UTF_8).useLines { Dictionary.parse(it, pack) }
 
     /** The word packs changed: the word list is put together again, then the bundle rebuilt. */
     fun reloadBase() {
@@ -110,7 +165,7 @@ class LanguageLoader(
         executor.execute {
             val t0 = SystemClock.elapsedRealtime()
             base = loadBase()
-            base?.let { onDictionary(Suggester(it.withoutWords(removedWords.snapshot(), blocked))) }
+            base?.let { publish(Suggester(it.withoutWords(removedWords.snapshot(), blocked))) }
             buildNow("packs", t0)
         }
     }
@@ -128,16 +183,19 @@ class LanguageLoader(
     private fun buildNow(why: String, t0: Long) {
         val b = base ?: return
         val d = data ?: return
+        val learning = learnWords
         val vocab = personal.vocabularyVersion
         val counts = personal.countsVersion
-        val snapshot = if (learnWords) personal.snapshot().of(lang) else PersonalSnapshot.EMPTY
-        val system = SystemUserDictionary.read(context, lang.code)
+        val snapshot = if (learning) personal.snapshot().of(lang) else PersonalSnapshot.EMPTY
+        val system = systemWords()
         val removedVersion = removedWords.version
         val bundle = LanguageBuilder.build(b, d, snapshot, system, vocab, counts, glideModel, nextWord, removedWords.snapshot(), removedVersion, packsVersion, blocked)
         Log.i(TAG, "$why: ${bundle.dictionary.size} words (${bundle.dictionary.size - b.size} personal or system, " +
             "${bundle.systemWords} from the system dictionary), trie ${bundle.glide.trie.nodeCount} nodes in " +
             "${SystemClock.elapsedRealtime() - t0} ms")
-        onLanguage(bundle)
+        builtSystem = system
+        builtLearnWords = learning
+        publish(bundle)
     }
 
     /** What was learned in one alphabet, with its share of the total. */
@@ -149,6 +207,15 @@ class LanguageLoader(
     }
 
     companion object {
+        /** Soft: when memory runs out and no keyboard uses them, the words go, to be read again. */
+        private val loaders = HashMap<Lang, SoftReference<LanguageLoader>>()
+
+        fun shared(context: Context, lang: Lang): LanguageLoader = synchronized(loaders) {
+            loaders[lang]?.get() ?: context.applicationContext.let { app ->
+                LanguageLoader(app.filesDir, PersonalWords.get(app.filesDir), lang, app.assets::open) { SystemUserDictionary.read(app, lang.code) }
+            }.also { loaders[lang] = SoftReference(it) }
+        }
+
         /** The regular words; the packs are listed in [WordPacks]. */
         const val DICTIONARY_ASSET = WordPacks.REGULAR_ASSET
         /** Tier of a word from the user's own lists: offered and glidable, never autocorrected to. */

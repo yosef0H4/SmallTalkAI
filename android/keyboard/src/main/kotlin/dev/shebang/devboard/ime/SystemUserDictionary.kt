@@ -10,7 +10,7 @@ import android.util.Log
  * process. Never written to.
  */
 object SystemUserDictionary {
-    class Word(val word: String, /** 1..255, higher is more frequent. */ val frequency: Int)
+    data class Word(val word: String, /** 1..255, higher is more frequent. */ val frequency: Int)
 
     fun read(context: Context, language: String = "en"): List<Word> {
         return try {

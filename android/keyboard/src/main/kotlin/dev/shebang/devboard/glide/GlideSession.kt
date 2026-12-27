@@ -102,6 +102,14 @@ class GlideSession(private val listener: Listener) {
 
     fun release() {
         worker.removeCallbacksAndMessages(null)
+        language = null
+        // The decoders hold the words, and this session can outlive its keyboard for a while.
+        worker.post {
+            decoder = null
+            decoderLanguage = null
+            observer = null
+            observerLanguage = null
+        }
         thread.quitSafely()
     }
 

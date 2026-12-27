@@ -1,7 +1,7 @@
 """Check the work so far, on Windows and Linux.
 
     python scripts/check.py            while working: formatting, Rust tests, facts about the source
-    python scripts/check.py --commit   before a commit: also Clippy and the tests that start the real programs
+    python scripts/check.py --commit   before a commit: also Clippy, the phone app and the tests that start the real programs
     python scripts/check.py --list     only show the commands
 
 Everything runs even when something fails. Only failures print their output.
@@ -23,7 +23,8 @@ CLIPPY = ["cargo", "clippy", "--workspace", "--all-targets", "--all-features", "
 PROGRAMS = ["cargo", "build", "-p", "smalltalkai", "-p", "smalltalkai-settings", "--bin", "smalltalkai-settings",
             "--bin", "smalltalkai-capture", "--bin", "smalltalkai-ctl", "--features", "smalltalkai-settings/look"]
 # Each has its own profile folder and port, so they can run together.
-REAL = [[*PY, "scripts/test-settings-selection-api.py"], [*PY, "scripts/test-cleanup-settings-e2e.py"], [*PY, "tools/ipc-poc/test_poc.py"]]
+REAL = [[*PY, "scripts/test-settings-selection-api.py"], [*PY, "scripts/test-cleanup-settings-e2e.py"], [*PY, "tools/ipc-poc/test_poc.py"],
+        [*PY, "android/build-apk.py", "--check"]]
 REAL += [[*PY, "scripts/test-windows-package-source.py"], [*PY, "scripts/test-settings-windows.py"]] if sys.platform == "win32" else [
     [*PY, "scripts/test-linux-static.py"], [*PY, "scripts/test-linux-package-source.py"]]
 

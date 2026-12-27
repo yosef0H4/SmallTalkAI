@@ -1,6 +1,6 @@
 """Build the SmallTalkAI Android dictation APK.
 
-Usage: python android/build-apk.py [--quick]
+Usage: python android/build-apk.py [--quick | --check]
 Fetches the CrispASR Android runtime (same release as the desktop catalog),
 builds the shared Rust code with cargo-ndk, copies the desktop's strings,
 then runs Gradle. Output: artifacts/android/smalltalkai-android.apk
@@ -8,6 +8,7 @@ Use --quick while trying things out: a larger app that builds in a fraction of t
 """
 
 import argparse
+import contextlib
 import hashlib
 import json
 import os
@@ -44,6 +45,27 @@ def run(*args, **kw):
     subprocess.run(list(map(str, args)), check=True, timeout=1800, **kw)
 
 
+@contextlib.contextmanager
+def fresh_if_moved(build: Path):
+    """CMake refuses a build folder that was made at another place, as after moving the project. The old one is
+    kept until the new one works."""
+    cache, old = build / "CMakeCache.txt", build.with_name(build.name + "-moved")
+    made = re.search(r"^CMAKE_CACHEFILE_DIR:INTERNAL=(.*)$", cache.read_text(encoding="utf-8"), re.M) if cache.is_file() else None
+    if not made or (os.path.exists(made[1]) and os.path.samefile(made[1], build)):
+        yield
+        return
+    print(f"{build} was made in {made[1]}: building it again")
+    shutil.rmtree(old, ignore_errors=True)
+    build.rename(old)
+    try:
+        yield
+    except BaseException:
+        shutil.rmtree(build, ignore_errors=True)
+        old.rename(build)
+        raise
+    shutil.rmtree(old)
+
+
 def package_dawn(runtime: Path, strip: Path, jni: Path, cache: Path) -> None:
     """The desktop's Dawn runtime, and Sherpa patched to use it. Both also serve the processor."""
     source, build = cache / "sherpa-onnx", cache / "sherpa-arm64"
@@ -67,12 +89,13 @@ def package_dawn(runtime: Path, strip: Path, jni: Path, cache: Path) -> None:
         shutil.copy2(header, headers / header.name)  # An unchanged time spares a full rebuild.
     env = dict(os.environ, SHERPA_ONNXRUNTIME_INCLUDE_DIR=headers.as_posix(), SHERPA_ONNXRUNTIME_LIB_DIR=runtime.parent.as_posix())
     # API 26 leaves out NNAPI, which Android has retired and this runtime does not contain.
-    run("cmake", "-S", source, "-B", build, "-G", "Ninja", f"-DCMAKE_TOOLCHAIN_FILE={(ndk() / 'build/cmake/android.toolchain.cmake').as_posix()}",
-        "-DANDROID_ABI=arm64-v8a", "-DANDROID_PLATFORM=android-26", "-DCMAKE_BUILD_TYPE=Release", "-DBUILD_SHARED_LIBS=ON",
-        "-DSHERPA_ONNX_ENABLE_C_API=ON", "-DSHERPA_ONNX_ENABLE_JNI=OFF", "-DSHERPA_ONNX_ENABLE_BINARY=OFF",
-        "-DSHERPA_ONNX_ENABLE_PORTAUDIO=OFF", "-DSHERPA_ONNX_ENABLE_WEBSOCKET=OFF", "-DSHERPA_ONNX_ENABLE_SPEAKER_DIARIZATION=OFF",
-        "-DBUILD_ESPEAK_NG_EXE=OFF", "-DBUILD_ESPEAK_NG_TESTS=OFF", "-DBUILD_PIPER_PHONMIZE_EXE=OFF", "-DBUILD_PIPER_PHONMIZE_TESTS=OFF", env=env)
-    run("cmake", "--build", build, "--parallel", os.environ.get("CARGO_BUILD_JOBS", "6"), "--target", "sherpa-onnx-c-api", env=env)
+    with fresh_if_moved(build):
+        run("cmake", "-S", source, "-B", build, "-G", "Ninja", f"-DCMAKE_TOOLCHAIN_FILE={(ndk() / 'build/cmake/android.toolchain.cmake').as_posix()}",
+            "-DANDROID_ABI=arm64-v8a", "-DANDROID_PLATFORM=android-26", "-DCMAKE_BUILD_TYPE=Release", "-DBUILD_SHARED_LIBS=ON",
+            "-DSHERPA_ONNX_ENABLE_C_API=ON", "-DSHERPA_ONNX_ENABLE_JNI=OFF", "-DSHERPA_ONNX_ENABLE_BINARY=OFF",
+            "-DSHERPA_ONNX_ENABLE_PORTAUDIO=OFF", "-DSHERPA_ONNX_ENABLE_WEBSOCKET=OFF", "-DSHERPA_ONNX_ENABLE_SPEAKER_DIARIZATION=OFF",
+            "-DBUILD_ESPEAK_NG_EXE=OFF", "-DBUILD_ESPEAK_NG_TESTS=OFF", "-DBUILD_PIPER_PHONMIZE_EXE=OFF", "-DBUILD_PIPER_PHONMIZE_TESTS=OFF", env=env)
+        run("cmake", "--build", build, "--parallel", os.environ.get("CARGO_BUILD_JOBS", "6"), "--target", "sherpa-onnx-c-api", env=env)
     run(strip, "--strip-unneeded", "-o", jni / "libonnxruntime.so", runtime)
     run(strip, "--strip-unneeded", "-o", jni / "libsherpa-onnx-c-api.so", build / "lib/libsherpa-onnx-c-api.so")
 
@@ -166,6 +189,13 @@ def rune_sources() -> Path:
     return copy
 
 
+def gradle(*tasks: str) -> None:
+    (ANDROID / "local.properties").write_text(f"sdk.dir={SDK.as_posix()}\n", encoding="utf-8")
+    env = dict(os.environ, JAVA_HOME=str(JAVA), ANDROID_HOME=str(SDK))
+    program = ANDROID / ("gradlew.bat" if os.name == "nt" else "gradlew")
+    run(program, *tasks, f"-PruneSources={rune_sources().as_posix()}", "--console=plain", cwd=ANDROID, env=env)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     engines = ANDROID / ".cache"
@@ -180,7 +210,15 @@ def main() -> None:
                         "read aloud and image text can then use the GPU")
     parser.add_argument("--worker-abi", default="arm64-v8a", choices=("arm64-v8a", "x86_64"),
                         help="x86_64 only for the emulator, whose ARM translation cannot run ONNX Runtime")
+    parser.add_argument("--check", action="store_true", help="Build no app: only compile its Kotlin and run the keyboard's tests")
     args = parser.parse_args()
+    if args.check:
+        if not SDK.is_dir() or not JAVA.is_dir():
+            print("skipped: no Android SDK or Java here")
+            return
+        copy_assets()
+        gradle(":app:compileReleaseKotlin", ":keyboard:testDebugUnitTest", "--max-workers=2", "--priority=low")
+        return
     tools = ndk() / "toolchains" / "llvm" / "prebuilt" / HOST
     strip = tools / "bin" / f"llvm-strip{EXE}"
     jni = ANDROID / "app" / "src" / "main" / "jniLibs" / "arm64-v8a"
@@ -248,10 +286,7 @@ def main() -> None:
         package_dawn(args.dawn.resolve(), strip, jni, cache)
 
     copy_assets()
-    (ANDROID / "local.properties").write_text(f"sdk.dir={SDK.as_posix()}\n", encoding="utf-8")
-    env = dict(os.environ, JAVA_HOME=str(JAVA), ANDROID_HOME=str(SDK))
-    gradle = ANDROID / ("gradlew.bat" if os.name == "nt" else "gradlew")
-    run(gradle, "assembleRelease", f"-PversionCode={int(time.time() // 60)}", f"-PruneSources={rune_sources().as_posix()}", "--console=plain", cwd=ANDROID, env=env)
+    gradle("assembleRelease", f"-PversionCode={int(time.time() // 60)}")
 
     apk = ANDROID / "app" / "build" / "outputs" / "apk" / "release" / "app-release.apk"
     out = ROOT / "artifacts" / "android"

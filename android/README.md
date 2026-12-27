@@ -33,6 +33,8 @@ The APK is signed with the debug key of the computer that built it. A phone refu
 cd android && ./gradlew :keyboard:testDebugUnitTest
 ```
 
+`python scripts/check.py --commit` runs them too, and compiles the app.
+
 They include benchmarks of corrections and swiping with the words the app ships, in English and Arabic.
 
 ## Defaults of the keyboard

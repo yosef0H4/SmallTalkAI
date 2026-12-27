@@ -82,7 +82,9 @@ open class KeyboardIme : DevBoardService(), Dictation.Host {
         strings = Strings(this)
         palette = Palette.of(this, prefs)
         voice = Dictation(this, prefs, this)
-        KeyIcons.source = { getDrawable(drawable(it)) }
+        // Not this keyboard: the icons outlive it.
+        val app = applicationContext
+        KeyIcons.source = { app.getDrawable(drawable(it)) }
         super.onCreate()
     }
 

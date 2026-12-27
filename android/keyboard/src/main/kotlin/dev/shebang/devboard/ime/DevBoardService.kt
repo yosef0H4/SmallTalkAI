@@ -31,6 +31,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import dev.shebang.devboard.dict.Dictionary
 import dev.shebang.devboard.dict.PersonalWords
+import dev.shebang.devboard.dict.Suggester
 import dev.shebang.devboard.glide.SpaceHabit
 import dev.shebang.devboard.glide.GlideOutcomes
 import dev.shebang.devboard.glide.GlideAdaptation
@@ -271,6 +272,34 @@ abstract class DevBoardService : InputMethodService(), KeyboardView.Listener, Te
         super.onDestroy()
         glideSession.release()
         background.shutdown()
+        letGo()
+    }
+
+    private var stopped = false
+
+    /** The system can hold on to a stopped keyboard for minutes: its words and views must not wait for that. */
+    private fun letGo() {
+        stopped = true
+        for ((of, loader) in loaders) loader.remove(words(of))
+        loaders.clear()
+        wordListeners.clear()
+        bundles.clear()
+        bundle = null
+        pendingBundle = null
+        glideLanguage = null
+        text.suggester = null
+        text.predictionModel = null
+        text.nextWordModel = null
+        root?.removeAllViews()
+        root = null
+        strip = null
+        keyboard = null
+        keysRow = null
+        oneHandPanel = null
+        popup = null
+        emojiPanel = null
+        emojiGroups = null
+        clipPanel = null
     }
 
     // ---- Settings ------------------------------------------------------------------------------------
@@ -368,14 +397,26 @@ abstract class DevBoardService : InputMethodService(), KeyboardView.Listener, Te
     private fun loader(): LanguageLoader {
         val of = lang
         return loaders.getOrPut(of) {
-            LanguageLoader(
-                this, personal, of,
-                onDictionary = { suggester -> main.post { if (lang == of && bundle == null) text.suggester = suggester } },
-                onLanguage = { b -> main.post {
-                    bundles[of] = b
-                    if (lang == of) offerBundle(b)
-                } },
-            ).also { it.learnWords = settings.learnWords }
+            LanguageLoader.shared(this, of).also {
+                it.learnWords = settings.learnWords
+                it.add(words(of))
+            }
+        }
+    }
+
+    private val wordListeners = HashMap<Lang, LanguageLoader.Listener>()
+    private fun words(of: Lang) = wordListeners.getOrPut(of) {
+        object : LanguageLoader.Listener {
+            override fun onDictionary(suggester: Suggester) {
+                main.post { if (!stopped && lang == of && bundle == null) text.suggester = suggester }
+            }
+            override fun onLanguage(bundle: LanguageBundle) {
+                main.post {
+                    if (stopped) return@post
+                    bundles[of] = bundle
+                    if (lang == of) offerBundle(bundle)
+                }
+            }
         }
     }
 

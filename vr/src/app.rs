@@ -1,5 +1,5 @@
 //! Puts everything together: one loop that sleeps as long as nothing needs it.
-use crate::board::{Language, Modifier, Named, Out, Press, Talk};
+use crate::board::{Language, Named, Out, Press, Talk};
 use crate::buttons::{Button, On};
 use crate::captions::Captions;
 use crate::draw::{Palette, DARK, LIGHT, OLED};
@@ -11,12 +11,13 @@ use crate::pose::Pose;
 use crate::speech::{self, Heard, Say};
 use crate::texture::Card;
 use crate::wrist::WristAndPage;
-use crate::writer::{self, Chat};
+use crate::writer;
 use anyhow::Result;
 use crossbeam_channel::{Receiver, Sender};
 use smalltalkai::config::{AppConfig, TypingLanguage, UiLanguage, UiTheme, VrConfig, Wrist};
 use smalltalkai::localization::{tr, Locale};
 use smalltalkai::subtitles::live::Caption;
+use smalltalkai::subtitles::Words;
 use std::time::{Duration, Instant};
 
 /// Changes made with the keyboard's own buttons are saved this long after the last one.
@@ -31,16 +32,15 @@ pub struct App {
     keyboard: Keyboard,
     buttons: WristAndPage,
     captions: Captions,
+    /// What the user says in live talking.
+    own_words: Captions,
     hands: Hands,
     lasers: Lasers,
     heard: Receiver<Heard>,
     say: Sender<Say>,
-    chat: Chat,
     /// The window in front and its program.
     front: Option<(isize, String)>,
     looked: f64,
-    /// The user wants the chat of games that have one, and not their text boxes.
-    wants_chat: bool,
     talk: Talk,
     waveform: String,
     subtitles: (bool, Caption),
@@ -99,15 +99,14 @@ impl App {
         Ok(Self {
             keyboard: Keyboard::new(&vr, &card, colors(config.general.ui_theme), language, typed)?,
             buttons: WristAndPage::new(&vr, &card)?,
-            captions: Captions::new(&vr, &card, &config)?,
+            captions: Captions::new(&vr, &card, &config, Words::Others)?,
+            own_words: Captions::new(&vr, &card, &config, Words::Own)?,
             say: speech::dictation(tell),
             hands: Hands::new(&vr),
             lasers: Lasers::new(&vr)?,
             heard,
-            chat: Chat::new(),
             front: None,
             looked: f64::MIN,
-            wants_chat: false,
             talk: Talk::Off,
             waveform: String::new(),
             subtitles: Default::default(),
@@ -143,13 +142,20 @@ impl App {
     }
     /// With each picture while something moves, and now and then while nothing is shown.
     fn wait(&self) {
-        let close = self.keyboard.busy() || self.buttons.busy() || self.captions.is_moving();
+        let close = self.keyboard.busy()
+            || self.buttons.busy()
+            || self.captions.is_moving()
+            || self.own_words.is_moving();
         if close && self.vr.wait_frame(30) {
             return;
         }
         let milliseconds = if close {
             10
-        } else if self.keyboard.is_open() || self.buttons.is_shown() || self.captions.is_shown() {
+        } else if self.keyboard.is_open()
+            || self.buttons.is_shown()
+            || self.captions.is_shown()
+            || self.own_words.is_shown()
+        {
             25
         } else {
             100
@@ -163,7 +169,9 @@ impl App {
     fn step(&mut self) -> Result<()> {
         let now = self.started.elapsed().as_secs_f64() * 1000.0;
         let passed = now - std::mem::replace(&mut self.last, now);
-        self.chat.tick();
+        if let Some(problem) = writer::problem() {
+            self.note = Some((problem, now + NOTE));
+        }
         let poses = self.vr.poses();
         if !poses[0].valid {
             return Ok(());
@@ -246,6 +254,7 @@ impl App {
         self.lasers.draw(&self.vr, &hands, spots, head.at)?;
         self.show(now)?;
         self.captions.step(&self.vr, &head, &self.config, passed)?;
+        self.own_words.step(&self.vr, &head, &self.config, passed)?;
         if self.unsaved.is_some_and(|since| now - since > SAVE) {
             self.save(false);
         }
@@ -264,10 +273,6 @@ impl App {
         if let Some(key) = button.key() {
             self.keyboard.board.tap(&key);
             return self.obey_all(now);
-        }
-        if button == Button::Chat {
-            self.change_target();
-            return Ok(());
         }
         let vr = &mut self.config.vr;
         match button {
@@ -311,6 +316,8 @@ impl App {
             self.unsaved = Some(now);
             self.captions
                 .configure(&self.vr, &self.card, &self.config)?;
+            self.own_words
+                .configure(&self.vr, &self.card, &self.config)?;
         }
         Ok(())
     }
@@ -334,38 +341,19 @@ impl App {
     }
     fn obey(&mut self, out: Out, now: f64) -> Result<()> {
         match out {
-            Out::Text(text) => self.write(&text),
-            Out::Back(count) if self.to_chat() => self.chat.back(count),
+            Out::Text(text) => writer::text(&text),
             Out::Back(count) => {
                 let back = Press::Named(Named::Backspace);
                 (0..count).for_each(|_| writer::press(&back, &[]));
             }
-            Out::Enter if self.to_chat() => self.chat.send(),
             Out::Enter => writer::text("\n"),
-            // The chat has no cursor and few shortcuts.
-            Out::Key(key, with) if self.to_chat() && !writer::beyond_text(&key, &with) => {
-                if with == [Modifier::Ctrl] {
-                    match key {
-                        Press::Char('v') => self.chat.paste(),
-                        Press::Char('z') => self.chat.undo(),
-                        Press::Named(Named::Backspace) => self.chat.back_word(),
-                        _ => {}
-                    }
-                }
-            }
             Out::Key(key, with) => writer::press(&key, &with),
             Out::Talk => self.press_talk(),
             Out::CancelTalk => drop(self.say.send(Say::Cancel)),
             // As on the phone: one place to say it again, or to stop saying it.
             Out::Repeat if self.talk != Talk::Off => drop(self.say.send(Say::Cancel)),
             Out::Repeat => drop(self.say.send(Say::Repeat)),
-            Out::Target => {
-                self.change_target();
-            }
-            Out::Close => {
-                self.chat.clear();
-                self.keyboard.close(&self.vr, now)?;
-            }
+            Out::Close => self.keyboard.close(&self.vr, now)?,
             Out::Bigger(by) => {
                 bigger(&mut self.config.vr.keyboard_size, by);
                 self.changed_keyboard(now)?;
@@ -403,20 +391,15 @@ impl App {
             Talk::Listening => Some(self.waveform.clone()),
             Talk::Writing => Some(tr("vr.writing")),
         };
-        let chat = self.to_chat();
         let line = match &self.note {
             Some((note, _)) => note.clone(),
-            None if chat => self.chat.text().to_owned(),
             None => self.keyboard.board.typed().to_owned(),
         };
         let target = match &self.front {
-            _ if chat => tr("vr.chat"),
             Some((_, program)) => program.clone(),
-            None => "—".into(),
+            None => tr("vr.active_window"),
         };
         let on = On {
-            chat,
-            has_chat: self.has_chat(),
             target: smalltalkai::localization::format("vr.target", &[("place", &target)]),
             edit: talk.is_some() || self.note.is_none() && !line.is_empty(),
             line,
@@ -433,10 +416,8 @@ impl App {
             self.buttons.draw(&self.vr, &self.card, &on, colors)?;
         }
         if self.keyboard.is_open() {
-            self.keyboard.board.chat = chat;
             let around = &mut self.keyboard.around;
             around.target = target;
-            around.text = chat.then(|| self.chat.text().to_owned());
             around.note = self.note.as_ref().map_or(String::new(), |(n, _)| n.clone());
             around.waveform.clone_from(&self.waveform);
             self.keyboard.draw(&self.vr, &self.card)?;
@@ -455,36 +436,6 @@ impl App {
         if front != self.front {
             self.front = front;
             self.keyboard.board.forget_line();
-        }
-    }
-    fn has_chat(&self) -> bool {
-        self.front
-            .as_ref()
-            .is_some_and(|(_, program)| writer::has_chat(program))
-    }
-    fn to_chat(&self) -> bool {
-        // Without a way to type, a chat is all there is.
-        cfg!(not(windows)) || self.wants_chat && self.has_chat()
-    }
-    /// Between the chat and the text boxes. What was written comes along into the chat, as no box may
-    /// have been open for it.
-    fn change_target(&mut self) {
-        if !self.has_chat() {
-            return;
-        }
-        let written = self.keyboard.board.typed().trim_end().to_owned();
-        self.chat.clear();
-        self.wants_chat = !self.to_chat();
-        if self.to_chat() && !written.is_empty() {
-            self.chat.write(&written);
-        }
-        self.keyboard.board.forget_line();
-    }
-    fn write(&mut self, text: &str) {
-        if self.to_chat() {
-            self.chat.write(text);
-        } else {
-            writer::text(text);
         }
     }
 
@@ -521,7 +472,13 @@ impl App {
                     self.note = Some((note, now + NOTE));
                 }
             }
-            Heard::Caption(on, caption) => self.subtitles = (on, caption),
+            Heard::Caption(on, caption, mut own) => {
+                self.subtitles = (on, caption);
+                if !Words::Own.shown(&self.config) {
+                    own = Caption::default();
+                }
+                self.own_words.show(&self.vr, &self.card, own)?;
+            }
             Heard::Settings => return self.reload(),
         }
         self.show_captions()
@@ -536,10 +493,6 @@ impl App {
         let now = self.started.elapsed().as_secs_f64() * 1000.0;
         if let Err(error) = self.obey_all(now) {
             tracing::warn!(%error, "what was said could not be written");
-        }
-        if self.to_chat() && self.config.vr.wrist == Wrist::Off {
-            // Nobody could press "Send".
-            self.chat.send();
         }
     }
     /// The subtitles, or what dictation is doing while no keyboard shows it.
@@ -583,6 +536,8 @@ impl App {
         self.config = config;
         self.keyboard.look(&self.vr, &self.card, &self.config.vr)?;
         self.captions
+            .configure(&self.vr, &self.card, &self.config)?;
+        self.own_words
             .configure(&self.vr, &self.card, &self.config)?;
         self.show_captions()
     }

@@ -5,13 +5,13 @@
 //! This reader is one blocked thread, and it asks for larger packets while nothing records.
 use anyhow::{bail, ensure, Context, Result};
 use pulseaudio::protocol::{
-    self, stream::BufferAttr, stream::StreamFlags, AuthParams, AuthReply, ChannelMap, Command,
-    CreateRecordStreamReply, Prop, Props, RecordStreamParams, SampleFormat, SampleSpec,
-    SetClientNameReply, SetRecordStreamBufferAttrParams, SubscriptionEventFacility,
-    SubscriptionEventType, SubscriptionMask,
+    self, stream::BufferAttr, stream::StreamFlags, ChannelMap, Command, CreateRecordStreamReply,
+    Prop, Props, RecordStreamParams, SampleFormat, SampleSpec, SetRecordStreamBufferAttrParams,
+    SubscriptionEventFacility, SubscriptionEventType, SubscriptionMask,
 };
+use reader_core::pulse::Connection;
 use std::ffi::CString;
-use std::io::{BufReader, Read, Write};
+use std::io::Read;
 use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
 use std::sync::{
@@ -19,78 +19,13 @@ use std::sync::{
     Arc,
 };
 use std::thread::JoinHandle;
-use std::time::Duration;
 
 /// Follows the voice closely while recording.
 const RECORDING_PACKET_MS: u32 = 20;
 /// Sound from before the shortcut still arrives with the next packet, so nothing is lost.
 const IDLE_PACKET_MS: u32 = 100;
-const REPLY_TIMEOUT: Duration = Duration::from_secs(3);
 // Replies are only awaited while connecting. Later ones need no answer.
 const LATER: u32 = 100;
-
-struct Connection {
-    socket: UnixStream,
-    reader: BufReader<UnixStream>,
-    version: u16,
-}
-
-impl Connection {
-    fn open() -> Result<Self> {
-        let path = pulseaudio::socket_path_from_env().context("no sound server socket")?;
-        let cookie = pulseaudio::cookie_path_from_env()
-            .and_then(|path| std::fs::read(path).ok())
-            .unwrap_or_default();
-        Self::handshake(UnixStream::connect(path)?, cookie)
-    }
-
-    fn handshake(socket: UnixStream, cookie: Vec<u8>) -> Result<Self> {
-        socket.set_read_timeout(Some(REPLY_TIMEOUT))?;
-        socket.set_write_timeout(Some(REPLY_TIMEOUT))?;
-        let mut connection = Self {
-            reader: BufReader::with_capacity(32 * 1024, socket.try_clone()?),
-            socket,
-            version: protocol::MAX_VERSION,
-        };
-        let auth: AuthReply = connection.ask(
-            0,
-            &Command::Auth(AuthParams {
-                version: protocol::MAX_VERSION,
-                supports_shm: false,
-                supports_memfd: false,
-                cookie,
-            }),
-        )?;
-        connection.version = protocol::MAX_VERSION.min(auth.version);
-        let mut props = Props::new();
-        props.set(Prop::ApplicationName, c"SmallTalkAI");
-        props.set(
-            Prop::ApplicationProcessId,
-            CString::new(std::process::id().to_string())?,
-        );
-        let _: SetClientNameReply = connection.ask(1, &Command::SetClientName(props))?;
-        Ok(connection)
-    }
-
-    fn send(&mut self, sequence: u32, command: &Command) -> Result<()> {
-        let mut message = Vec::new();
-        protocol::write_command_message(&mut message, sequence, command, self.version)?;
-        Ok(self.socket.write_all(&message)?)
-    }
-
-    fn ask<T: protocol::CommandReply>(&mut self, sequence: u32, command: &Command) -> Result<T> {
-        self.send(sequence, command)?;
-        let (actual, reply) = protocol::read_reply_message(&mut self.reader, self.version)?;
-        ensure!(actual == sequence, "unexpected sound server reply");
-        Ok(reply)
-    }
-
-    /// From here on the connection waits as long as it takes. Closing it ends the wait.
-    fn wait_without_limit(&self) -> Result<UnixStream> {
-        self.socket.set_read_timeout(None)?;
-        Ok(self.socket.try_clone()?)
-    }
-}
 
 /// Closing the connection wakes the blocked thread, which then ends.
 struct Worker {
@@ -327,6 +262,8 @@ pub fn wait_for_source_changes(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pulseaudio::protocol::{AuthReply, SetClientNameReply};
+    use std::io::BufReader;
     use std::sync::mpsc::channel;
 
     #[test]

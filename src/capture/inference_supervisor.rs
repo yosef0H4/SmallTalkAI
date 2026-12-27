@@ -32,6 +32,8 @@ pub struct WorkerConfig {
     pub vulkan_adapter: Option<String>,
     /// Processor threads, when the usual number is more than the job is worth.
     pub threads: Option<usize>,
+    /// Someone waits for the answer, so a busy computer serves this worker first.
+    pub urgent: bool,
     pub speech_language: String,
     /// Language given to the model: "auto" or a supported ISO 639-1 code.
     pub transcription_language: String,
@@ -57,6 +59,7 @@ impl WorkerConfig {
         Ok(Self {
             executable,
             threads: None,
+            urgent: true,
             vulkan_adapter: crate::modules::dictation_vulkan_adapter(config, &runtime_dir),
             runtime_dir,
             transcription_language: crate::models::transcription_language(
@@ -470,6 +473,15 @@ impl WorkerSupervisor {
                 command.env("PARAKEET_DEVICE", "Vulkan0");
             }
         }
+        // The threads of a processor model wait for each other. When another program takes even
+        // one of their cores, all of them stand still: with every core busy, 2.5 seconds of
+        // speech took 51 seconds, and 0.6 seconds one step above normal. Linux: `ahead_of_others`.
+        #[cfg(windows)]
+        if self.config.urgent && self.config.inference_device == InferenceDevice::Cpu {
+            use std::os::windows::process::CommandExt;
+            command
+                .creation_flags(windows_sys::Win32::System::Threading::ABOVE_NORMAL_PRIORITY_CLASS);
+        }
         let mut child = match command.spawn() {
             Ok(child) => child,
             Err(error) => {
@@ -479,6 +491,11 @@ impl WorkerSupervisor {
             }
         };
         self.pid_tracker.store(child.id(), Ordering::SeqCst);
+        #[cfg(target_os = "linux")]
+        if self.config.urgent && self.config.inference_device == InferenceDevice::Cpu {
+            let id = child.id();
+            std::thread::spawn(move || ahead_of_others(id));
+        }
         let stdin = match child.stdin.take() {
             Some(stdin) => stdin,
             None => {
@@ -620,9 +637,53 @@ pub fn shutdown_shared_if_current(
     }
 }
 
+/// Linux lets no normal user raise a priority, but systemd shares the cores by weight, and a user may ask
+/// for a heavier share for an own program. With every core busy, 7 seconds of speech took 4 to 14
+/// seconds without it and 0.4 with it. Where there is no systemd, nothing changes.
+#[cfg(target_os = "linux")]
+fn ahead_of_others(worker: u32) -> bool {
+    let id = worker.to_string();
+    let asked = Command::new("busctl")
+        .args(["--user", "--quiet", "--timeout=5", "call"])
+        .args(["org.freedesktop.systemd1", "/org/freedesktop/systemd1"])
+        .args(["org.freedesktop.systemd1.Manager", "StartTransientUnit"])
+        .arg("ssa(sv)a(sa(sv))")
+        .arg(format!("smalltalkai-speech-{id}.scope"))
+        .args(["fail", "3", "PIDs", "au", "1", &id])
+        .args(["CPUWeight", "t", "1000"])
+        .args(["CollectMode", "s", "inactive-or-failed", "0"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    let done = asked.is_ok_and(|status| status.success());
+    if !done {
+        tracing::info!("no systemd to put the speech worker ahead of other programs");
+    }
+    done
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_worker_gets_a_heavier_share_where_there_is_systemd() {
+        let mut child = Command::new("sleep").arg("20").spawn().unwrap();
+        let group = format!("/proc/{}/cgroup", child.id());
+        let asked = ahead_of_others(child.id());
+        let name = format!("smalltalkai-speech-{}.scope", child.id());
+        // The answer comes before the move.
+        let moved = (0..100).any(|_| {
+            std::thread::sleep(Duration::from_millis(20));
+            std::fs::read_to_string(&group).is_ok_and(|text| text.contains(&name)) || !asked
+        });
+        let alive = child.try_wait().unwrap().is_none();
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(moved && alive);
+    }
+
     #[test]
     fn policy_launches_lazily_then_reuses() {
         let mut p = LifecyclePolicy::default();

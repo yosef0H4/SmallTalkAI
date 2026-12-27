@@ -8,10 +8,10 @@ use crate::openvr::OpenVr;
 use crate::panel::{feel, Do, Grab, Hand, Hands, Panel, Pointers};
 use crate::pose::Pose;
 use crate::texture::Card;
-use crate::words::Words;
 use anyhow::Result;
 use crossbeam_channel::{Receiver, Sender};
 use smalltalkai::config::{AppConfig, VrConfig};
+use smalltalkai::words::Words;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -41,16 +41,6 @@ pub struct Keyboard {
     saved: Uses,
 }
 type Loaded = (Language, Result<Engine>);
-
-/// Next to the program, or in the source folder while developing.
-fn words_folder() -> Option<PathBuf> {
-    let program = std::env::current_exe().ok()?;
-    let beside = program.with_file_name("words");
-    let source = |folder: &std::path::Path| folder.join("android/keyboard/src/main/assets/dict");
-    std::iter::once(beside)
-        .chain(program.ancestors().map(source))
-        .find(|folder| folder.join("en_words.txt").is_file())
-}
 
 /// Which emoji are used most, as the phone keeps it: only on this computer.
 fn uses_file() -> PathBuf {
@@ -161,6 +151,7 @@ impl Keyboard {
     pub fn look(&mut self, vr: &OpenVr, card: &Card, config: &VrConfig) -> Result<()> {
         self.board.set_width(config.keyboard_width);
         self.board.set_bar(&config.keyboard_bar);
+        self.board.fixes = config.autocorrect;
         self.painter.set_background(config.keyboard_background);
         let size = (self.board.wide(), board::HIGH);
         self.panel.resize(vr, card, size)?;
@@ -181,7 +172,7 @@ impl Keyboard {
         self.loaded = Some(language);
         let tell = self.engines.0.clone();
         std::thread::spawn(move || {
-            let engine = words_folder()
+            let engine = smalltalkai::words::folder()
                 .ok_or_else(|| anyhow::anyhow!("the word lists are missing"))
                 .and_then(|folder| Words::load(&folder, language.code()))
                 .map(Engine::new);

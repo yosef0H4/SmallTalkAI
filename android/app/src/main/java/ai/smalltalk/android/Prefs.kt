@@ -148,7 +148,9 @@ class Prefs(private val context: Context) {
     private fun plans(request: JSONObject) = runCatching { Native.ask("plan", request) }.isSuccess
     /** A model on the phone or a server is ready. */
     val canRecognize get() = plans(JSONObject())
-    val canRead get() = plans(JSONObject().put("warm_voice", true))
+    val canRead get() = canRead(false)
+    /** The same for the voice of Type to talk with [say]. */
+    fun canRead(say: Boolean) = plans(JSONObject().put("warm_voice", true).put("say", say))
 
     /** What the floating icon reacts to. It stays as the user left it. */
     var floatCopies: Boolean get() = android.getBoolean("float_copies"); set(v) { set("float_copies", v) }
@@ -158,6 +160,9 @@ class Prefs(private val context: Context) {
 
     /** The shared switch: also reads what password managers and private browser windows mark as private. */
     val readPrivate get() = section("reading").optJSONObject("privacy")?.optBoolean("read_private_copies") == true
+
+    /** Type to talk: new words wait for those being said, instead of taking their place. */
+    val finishFirst get() = section("reading").optJSONObject("say")?.optBoolean("finish_first") == true
 
     /** Android 17 blocks servers on the local network until the user allows them. */
     fun networkBlocked(url: String) = Build.VERSION.SDK_INT >= 37 && local(url) &&

@@ -24,7 +24,6 @@ mod speech;
 mod text;
 mod texture;
 mod touch;
-mod words;
 mod wrist;
 mod writer;
 

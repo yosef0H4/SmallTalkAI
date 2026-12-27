@@ -72,6 +72,8 @@ fn typing_units(mut text: &str, instant: bool) -> impl Iterator<Item = &str> {
         Some(unit)
     })
 }
+/// How long a connection stays open for the next text where it should not stay for good.
+const UNUSED: Duration = Duration::from_secs(10);
 static BROKER: OnceLock<mpsc::SyncSender<Task>> = OnceLock::new();
 type Requests = HashMap<String, (Instant, Arc<AtomicBool>)>;
 static REQUESTS: OnceLock<Mutex<Requests>> = OnceLock::new();
@@ -140,8 +142,14 @@ pub fn run(action: Action, current: &dyn Fn() -> bool) -> Result<()> {
             .spawn(move || {
                 let mut keyboard: Option<Input> = None;
                 let mut pointer: Option<Input> = None;
+                let mut used = Instant::now();
                 loop {
-                    match rx.recv_timeout(Duration::from_millis(50)) {
+                    let next = if keyboard.is_none() && pointer.is_none() {
+                        rx.recv().map_err(|_| mpsc::RecvTimeoutError::Disconnected)
+                    } else {
+                        rx.recv_timeout(Duration::from_millis(50))
+                    };
+                    match next {
                         Ok(task) => {
                             let started = Instant::now();
                             let current = || {
@@ -182,6 +190,7 @@ pub fn run(action: Action, current: &dyn Fn() -> bool) -> Result<()> {
                             }) {
                                 *slot = None;
                             }
+                            used = Instant::now();
                             let _ = task.reply.send(result);
                         }
                         Err(mpsc::RecvTimeoutError::Timeout) => {
@@ -189,6 +198,8 @@ pub fn run(action: Action, current: &dyn Fn() -> bool) -> Result<()> {
                                 if slot
                                     .as_mut()
                                     .is_some_and(|connection| connection.pump().is_err())
+                                    || used.elapsed() > UNUSED
+                                        && slot.as_ref().is_some_and(Input::should_rest)
                                 {
                                     *slot = None;
                                 }
@@ -272,6 +283,8 @@ struct Connection {
     recording: Option<Device>,
     /// Whether the desktop can type text, once that is known.
     types_text: Option<bool>,
+    /// The next connection asks nothing.
+    remembered: bool,
 }
 impl Connection {
     fn connect(pointer: bool, current: &dyn Fn() -> bool) -> Result<Self> {
@@ -320,6 +333,7 @@ impl Connection {
             granted.devices().contains(device),
             "desktop-control permission was not granted"
         );
+        let remembered = granted.restore_token().is_some();
         if let Some(token) = granted.restore_token() {
             let temporary = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
             let result = (|| -> std::io::Result<()> {
@@ -371,6 +385,7 @@ impl Connection {
             clock: Instant::now(),
             recording: None,
             types_text: None,
+            remembered,
         })
     }
     fn pump(&mut self) -> Result<()> {
@@ -616,6 +631,12 @@ impl Input {
         };
         tracing::info!(method = name, pointer, "desktop input ready");
         Ok(input)
+    }
+    /// GNOME shows an orange sign for as long as a program could type.
+    fn should_rest(&self) -> bool {
+        matches!(self, Self::Portal(input) if input.remembered)
+            && std::env::var("XDG_CURRENT_DESKTOP")
+                .is_ok_and(|name| name.split(':').any(|part| part == "GNOME"))
     }
     fn pump(&mut self) -> Result<()> {
         match self {

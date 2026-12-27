@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Exercise real paste delivery on an isolated X server; never the user desktop."""
+import json
 import os
 from pathlib import Path
 import shutil
@@ -21,6 +22,7 @@ def main():
                 ["Xvfb", "-displayfd", str(display.fileno()), "-screen", "0", "1024x768x24", "-nolisten", "tcp"],
                 pass_fds=(display.fileno(),), stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
             )
+            tests = None
             try:
                 deadline = time.monotonic() + 5
                 while time.monotonic() < deadline:
@@ -40,6 +42,18 @@ def main():
                 env.update(DISPLAY=f":{number}", XDG_SESSION_TYPE="x11", SMALLTALKAI_PASTE_X11_E2E="1",
                            XDG_RUNTIME_DIR=str(runtime), GDK_BACKEND="x11", QT_QPA_PLATFORM="xcb",
                            DBUS_SESSION_BUS_ADDRESS=f"unix:path={runtime}/no-session-bus")
+                # Keys are sent by the reader program, which is looked for next to the running one.
+                built = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")) / "debug"
+                subprocess.run(["cargo", "build", "-p", "smalltalkai-reader"], cwd=ROOT, check=True, timeout=300)
+                listed = subprocess.run(
+                    ["cargo", "test", "--bin", "smalltalkai-linux", "--no-run", "--message-format=json"],
+                    cwd=ROOT, check=True, timeout=300, stdout=subprocess.PIPE, text=True).stdout
+                tests = next(path for path in (json.loads(line).get("executable") for line in listed.splitlines()) if path)
+                for name in ("smalltalkai-reader", "smalltalkai-readerctl"):
+                    beside = Path(tests).with_name(name)
+                    beside.unlink(missing_ok=True)
+                    shutil.copy2(built / name, beside)
+                env["SMALLTALKAI_HOME"] = str(Path(folder) / "home")
                 subprocess.run(
                     ["cargo", "test", "--bin", "smalltalkai-linux", "x11_delayed_paste_end_to_end", "--", "--nocapture"],
                     cwd=ROOT, env=env, check=True, timeout=120,
@@ -54,6 +68,8 @@ def main():
                 )
                 print("PASS: real isolated X11 paste, Unicode, delayed target reads and single insertion")
             finally:
+                if tests:
+                    subprocess.run(["pkill", "-f", str(Path(tests).with_name("smalltalkai-reader"))])
                 server.terminate()
                 server.communicate(timeout=5)
 

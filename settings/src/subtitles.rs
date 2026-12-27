@@ -1,7 +1,7 @@
 //! The Subtitles page: turning them on, what they listen to, and how they look.
 use crate::kit::*;
 use crate::models;
-use crate::pages::{dial, flow, pick, section};
+use crate::pages::{dial, flow, keys_row, pick, section};
 use crate::platform::{phone, shown};
 use crate::state::App;
 use crate::still::{col, el, row};
@@ -10,6 +10,21 @@ use rune::{Color, El};
 use serde_json::{json, Value};
 use smalltalkai::config::{Rgb, SubtitleEdge, SubtitlesConfig};
 use smalltalkai::subtitles::RECOMMENDED;
+
+macro_rules! own_paths {
+    ($($key:literal)*) => {
+        [$((concat!("subtitles.", $key), concat!("live_talk.subtitles.", $key))),*]
+    };
+}
+/// Where the user's own words keep the same settings.
+const OWN: [(&str, &str); 12] = own_paths![
+    "text_size" "lines" "transparency" "text_color" "edge" "edge_color" "edge_size" "box_color"
+    "box_opacity" "x" "y" "width"
+];
+fn own_path(path: &str) -> &'static str {
+    let found = OWN.iter().find(|one| one.0 == path);
+    found.expect("a setting of the subtitles").1
+}
 
 impl App {
     /// Asks whether subtitles are on, and which apps have sound.
@@ -25,6 +40,11 @@ impl App {
                 }
             });
         }
+    }
+    pub fn refresh_live_talk(&mut self) {
+        self.run("live_talk", json!({}), |s, answer, _| {
+            s.subtitles["live_talk"] = answer.map_or(json!("off"), |one| one["state"].clone());
+        });
     }
     fn subtitles_are(&mut self, state: Value) {
         self.subtitles["state"] = state;
@@ -53,33 +73,33 @@ pub fn page(s: &App) -> El {
     } else {
         "win.subs_help"
     };
-    flow(
-        s,
-        [
-            row()
-                .w_full()
-                .gap(14.0)
-                .items_center()
-                .shrink_by(0.0)
-                .child(icon("subs", 32.0))
-                .child(note(t(what)).grow(1.0).w(0.0)),
-            bar([button(
-                s,
-                "subtitles",
-                &t(if on {
-                    "win.subs_stop"
-                } else {
-                    "win.subs_start"
-                }),
-                if on { "stop16" } else { "play16" },
-                (ready || on) && !s.is("subtitles"),
-                move |s, _| change(s, "subtitles", json!({"on":!on})),
-            )]),
-            section(s, "win.subs_lock", "", lock(s)),
-            section(s, "win.subs_listen", "speaker", listen(s, &source)),
-            models::link(s, "subs"),
-        ],
-    )
+    let parts = [
+        section(
+            s,
+            "win.subtitles",
+            "subs",
+            [
+                note(t(what)),
+                bar([button(
+                    s,
+                    "subtitles",
+                    &t(if on {
+                        "win.subs_stop"
+                    } else {
+                        "win.subs_start"
+                    }),
+                    if on { "stop16" } else { "play16" },
+                    (ready || on) && !s.is("subtitles"),
+                    move |s, _| change(s, "subtitles", json!({"on":!on})),
+                )]),
+                keys_row(s, "win.shortcut", "general.subtitles_hotkey"),
+            ],
+        ),
+        section(s, "win.subs_lock", "lock", lock(s)),
+        section(s, "win.subs_listen", "speaker", listen(s, &source)),
+        models::link(s, "subs"),
+    ];
+    flow(s, parts.into_iter().chain(look_of(s, false)))
 }
 fn listen(s: &App, source: &str) -> Vec<El> {
     let ways = [
@@ -155,6 +175,7 @@ fn lock(s: &App) -> Vec<El> {
             true,
             move |s, _| s.set("subtitles.locked", json!(!locked)),
         )]),
+        keys_row(s, "win.shortcut", "general.subtitles_lock_hotkey"),
     ]
 }
 
@@ -164,10 +185,18 @@ const EDGES: [(&str, &str); 3] = [
     ("none", "win.subs_edge_none"),
 ];
 /// The subtitles as they are set now, also while a slider is being dragged.
-fn current(s: &App) -> SubtitlesConfig {
-    let mut value = s.get("subtitles").clone();
+fn current(s: &App, own: bool) -> SubtitlesConfig {
+    let base = if own {
+        "live_talk.subtitles"
+    } else {
+        "subtitles"
+    };
+    let mut value = s.get(base).clone();
     if let Some((path, now)) = &s.drag {
-        if let Some(key) = path.strip_prefix("subtitles.") {
+        let key = path
+            .strip_prefix(base)
+            .and_then(|key| key.strip_prefix('.'));
+        if let Some(key) = key {
             value[key] = number(*now);
         }
     }
@@ -209,8 +238,8 @@ fn scenery(areas: [(f32, f32, f32, f32, u32); 2], opacity: f32) -> El {
     ))
 }
 /// The words at a readable size, over something light and something dark.
-fn sample(s: &App) -> El {
-    let look = current(s);
+fn sample(s: &App, own: bool) -> El {
+    let look = current(s, own);
     let words = t("win.subs_sample");
     let words = words.lines().next().unwrap_or_default().to_owned();
     let size = (if phone() { 300.0 } else { 380.0 }, 48.0);
@@ -314,117 +343,121 @@ fn color(s: &App, path: &'static str, name: &str, on: bool) -> El {
     )
 }
 
-pub fn look(s: &App) -> El {
-    let edge = s.str("subtitles.edge");
+/// How words on the screen look and where they are: those of others, or the user's own.
+pub(crate) fn look_of(s: &App, own: bool) -> [El; 3] {
+    let at = |path: &'static str| if own { own_path(path) } else { path };
+    let (look, place) = if own {
+        ("win.own_look", "win.own_place")
+    } else {
+        ("win.look", "win.subs_place")
+    };
+    let edge = s.str(at("subtitles.edge"));
     let edged = edge != "none";
     let edge_color = if edge == "shadow" {
         "win.subs_shadow_color"
     } else {
         "win.subs_outline_color"
     };
-    flow(
-        s,
-        [
-            preview(s),
-            section(
-                s,
-                "win.look",
-                "",
-                [
-                    sample(s),
-                    dial(
-                        s,
-                        "subtitles.text_size",
-                        "win.subs_size",
-                        range(8.0, 72.0, 1.0),
-                        "win.points",
-                        true,
-                    ),
-                    dial(
-                        s,
-                        "subtitles.lines",
-                        "win.subs_lines",
-                        range(1.0, 8.0, 1.0),
-                        "",
-                        true,
-                    ),
-                    dial(
-                        s,
-                        "subtitles.transparency",
-                        "win.subs_transparency",
-                        range(0.0, 90.0, 5.0),
-                        "%",
-                        true,
-                    ),
-                    color(s, "subtitles.text_color", "win.subs_text_color", true),
-                    labeled(
-                        &t("win.subs_edge"),
-                        true,
-                        pick(s, "subtitles.edge", "win.subs_edge", &EDGES, true),
-                    ),
-                    color(s, "subtitles.edge_color", edge_color, edged),
-                    dial(
-                        s,
-                        "subtitles.edge_size",
-                        "win.subs_edge_size",
-                        range(2.0, 30.0, 1.0),
-                        "%",
-                        edged,
-                    ),
-                    dial(
-                        s,
-                        "subtitles.box_opacity",
-                        "win.subs_box",
-                        range(0.0, 100.0, 5.0),
-                        "%",
-                        true,
-                    ),
-                    color(
-                        s,
-                        "subtitles.box_color",
-                        "win.subs_box_color",
-                        s.num("subtitles.box_opacity") > 0.0,
-                    ),
-                ],
-            ),
-            section(
-                s,
-                "win.subs_place",
-                "",
-                [
-                    dial(
-                        s,
-                        "subtitles.x",
-                        "win.subs_x",
-                        range(0.0, 100.0, 1.0),
-                        "%",
-                        true,
-                    ),
-                    dial(
-                        s,
-                        "subtitles.y",
-                        "win.subs_y",
-                        range(0.0, 100.0, 1.0),
-                        "%",
-                        true,
-                    ),
-                    dial(
-                        s,
-                        "subtitles.width",
-                        "win.subs_width",
-                        range(10.0, 100.0, 1.0),
-                        "%",
-                        true,
-                    ),
-                ],
-            ),
-        ],
-    )
+    [
+        preview(s, own),
+        section(
+            s,
+            look,
+            "palette",
+            [
+                sample(s, own),
+                dial(
+                    s,
+                    at("subtitles.text_size"),
+                    "win.subs_size",
+                    range(8.0, 72.0, 1.0),
+                    "win.points",
+                    true,
+                ),
+                dial(
+                    s,
+                    at("subtitles.lines"),
+                    "win.subs_lines",
+                    range(1.0, 8.0, 1.0),
+                    "",
+                    true,
+                ),
+                dial(
+                    s,
+                    at("subtitles.transparency"),
+                    "win.subs_transparency",
+                    range(0.0, 90.0, 5.0),
+                    "%",
+                    true,
+                ),
+                color(s, at("subtitles.text_color"), "win.subs_text_color", true),
+                labeled(
+                    &t("win.subs_edge"),
+                    true,
+                    pick(s, at("subtitles.edge"), "win.subs_edge", &EDGES, true),
+                ),
+                color(s, at("subtitles.edge_color"), edge_color, edged),
+                dial(
+                    s,
+                    at("subtitles.edge_size"),
+                    "win.subs_edge_size",
+                    range(2.0, 30.0, 1.0),
+                    "%",
+                    edged,
+                ),
+                dial(
+                    s,
+                    at("subtitles.box_opacity"),
+                    "win.subs_box",
+                    range(0.0, 100.0, 5.0),
+                    "%",
+                    true,
+                ),
+                color(
+                    s,
+                    at("subtitles.box_color"),
+                    "win.subs_box_color",
+                    s.num(at("subtitles.box_opacity")) > 0.0,
+                ),
+            ],
+        ),
+        section(
+            s,
+            place,
+            "place",
+            [
+                dial(
+                    s,
+                    at("subtitles.x"),
+                    "win.subs_x",
+                    range(0.0, 100.0, 1.0),
+                    "%",
+                    true,
+                ),
+                dial(
+                    s,
+                    at("subtitles.y"),
+                    "win.subs_y",
+                    range(0.0, 100.0, 1.0),
+                    "%",
+                    true,
+                ),
+                dial(
+                    s,
+                    at("subtitles.width"),
+                    "win.subs_width",
+                    range(10.0, 100.0, 1.0),
+                    "%",
+                    true,
+                ),
+            ],
+        ),
+    ]
 }
 /// A small screen with the subtitles where they will be.
-fn preview(s: &App) -> El {
+fn preview(s: &App, own: bool) -> El {
     let th = theme();
-    let look = current(s);
+    let look = current(s, own);
     // A 1080p screen at the usual scale, or a part of a phone held upright.
     let (width, height, screen, scale) = if phone() {
         (240.0, 200.0, 480.0, 240.0 / 412.0)

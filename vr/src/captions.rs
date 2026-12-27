@@ -9,6 +9,7 @@ use smalltalkai::config::AppConfig;
 use smalltalkai::subtitles::live::Caption;
 use smalltalkai::subtitles::panel::Look;
 use smalltalkai::subtitles::window::render;
+use smalltalkai::subtitles::Words;
 
 const WIDE: u32 = 1000;
 const HIGH: u32 = 400;
@@ -16,8 +17,11 @@ const HIGH: u32 = 400;
 const TEXT_SIZE: u32 = 33;
 /// As wide as this many times the distance: 34 degrees.
 const WIDTH: f32 = 0.62;
+/// The user's own words are this many degrees below the subtitles.
+const BELOW: f32 = 7.0;
 
 pub struct Captions {
+    words: Words,
     panel: Panel,
     follow: Follow,
     caption: Caption,
@@ -26,14 +30,15 @@ pub struct Captions {
     pixels: Vec<u32>,
 }
 /// The user's colours and edges, but the size that fits a headset.
-fn look(config: &AppConfig) -> Look {
+fn look(config: &AppConfig, words: Words) -> Look {
+    let subtitles = words.of(config);
     Look {
         text_size: TEXT_SIZE,
-        lines: (config.subtitles.lines as usize).min(5),
+        lines: (subtitles.lines as usize).min(if words == Words::Own { 2 } else { 5 }),
         // The headset's own transparency is for the whole panel.
         transparency: 0,
         locked: true,
-        ..Look::new(&config.subtitles, "")
+        ..Look::new(subtitles, "")
     }
 }
 /// The words at the lower edge of the panel, so they do not jump when a line is added.
@@ -54,14 +59,21 @@ fn paint(caption: &Caption, look: &Look, into: &mut Vec<u32>) -> bool {
 }
 
 impl Captions {
-    pub fn new(vr: &OpenVr, card: &Card, config: &AppConfig) -> Result<Self> {
-        let overlay = vr.create("smalltalkai.subtitles", "SmallTalkAI")?;
+    pub fn new(vr: &OpenVr, card: &Card, config: &AppConfig, words: Words) -> Result<Self> {
+        let overlay = vr.create(
+            match words {
+                Words::Others => "smalltalkai.subtitles",
+                Words::Own => "smalltalkai.own_words",
+            },
+            "SmallTalkAI",
+        )?;
         vr.set_flag(overlay, flag::PREMULTIPLIED, true)?;
         let mut captions = Self {
+            words,
             panel: Panel::new(vr, card, overlay, (WIDE, HIGH), 10)?,
             follow: Follow::default(),
             caption: Caption::default(),
-            look: look(config),
+            look: look(config, words),
             moving: false,
             pixels: Vec::new(),
         };
@@ -74,7 +86,7 @@ impl Captions {
         self.panel.set_width(vr, WIDTH * far * size)?;
         self.panel
             .set_transparency(vr, config.vr.subtitles_transparency)?;
-        let look = look(config);
+        let look = look(config, self.words);
         if self.look != look {
             self.look = look;
             self.redraw(vr, card)?;
@@ -114,7 +126,12 @@ impl Captions {
         // The last line stays at this height, and more lines grow upwards from it.
         let half =
             WIDTH * config.vr.subtitles_size as f32 / 100.0 * HIGH as f32 / WIDE as f32 / 2.0;
-        let above = (config.vr.subtitles_height as f32).to_radians() + half.atan();
+        let height = config.vr.subtitles_height as f32
+            - match self.words {
+                Words::Others => 0.0,
+                Words::Own => BELOW,
+            };
+        let above = height.to_radians() + half.atan();
         let seconds = (ms / 1000.0).min(0.1) as f32;
         let (pose, moved) = self.follow.step(head, far, above, seconds);
         self.moving = moved;
@@ -131,7 +148,7 @@ mod tests {
 
     #[test]
     fn a_new_line_does_not_move_the_last_one() {
-        let look = look(&AppConfig::default());
+        let look = look(&AppConfig::default(), Words::Others);
         let rows = |text: &str| {
             let caption = Caption {
                 settled: text.into(),

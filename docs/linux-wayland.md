@@ -30,7 +30,7 @@ AutoHotkey shell with a Rust Linux shell.
 
 ## Installation
 
-For Fedora and Arch/Omarchy, use the installable packages described in
+For Ubuntu, Fedora and Arch/Omarchy, use the installable packages described in
 [Linux packages](linux-installation.md). The commands below are for checkout
 development, whose settings and runtime paths stay isolated from installed apps.
 
@@ -39,11 +39,11 @@ development, whose settings and runtime paths stay isolated from installed apps.
 For desktop use, build and install the native package:
 
 ```bash
-scripts/package-linux-release.sh fedora  # or arch
+scripts/package-linux-release.sh fedora  # or arch, or ubuntu
 ```
 
 Cargo build outputs are for isolated tests only. See the installation guide for
-DNF/Pacman installation; do not launch the desktop app from a build directory.
+DNF, Pacman and APT installation; do not launch the desktop app from a build directory.
 
 The optional read-only app/selection helper needs X11, GIO and AT-SPI
 headers. Clipboard transport uses wl-clipboard on Wayland.
@@ -99,6 +99,17 @@ app binds the keys itself over Hyprland's socket while it runs, and binds them
 again after a configuration reload. Your Hyprland files are not changed. A key
 that is already in use is never taken: Alt, Ctrl or Shift is added to the
 suggested key instead, so Cancel is `Super+Alt+X` on Omarchy.
+
+### GNOME and Ubuntu
+
+GNOME's portal has shortcuts since version 48, so Ubuntu 26.04 asks for them once like
+KDE does. Ubuntu 24.04 has GNOME 46. There the app adds its keys to GNOME's own custom
+shortcuts while it runs and takes them away when it closes. It never takes a key that is
+already in use: Alt, Ctrl or Shift is added instead. GNOME tells nothing about letting go
+of such a key, so recording always starts and stops with a press.
+
+GNOME has no Wayland layers. The dictation bar and the subtitles are small X11 windows
+there, shown through XWayland, as they are on an X11 desktop.
 
 ### When the portal restarts
 

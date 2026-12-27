@@ -59,9 +59,6 @@ fn dialogs() -> Vec<(&'static str, Open)> {
         ("add a language", |s, tx| {
             s.show(Dialog::AddLanguage { feature: "stt" }, tx)
         }),
-        ("engines", |s, tx| {
-            s.show(Dialog::Engines { feature: "stt" }, tx)
-        }),
         ("add an app", |s, tx| s.show(Dialog::AddApp, tx)),
         ("add an override", |s, tx| s.show(Dialog::AddOverride, tx)),
         ("shortcut", shortcut),

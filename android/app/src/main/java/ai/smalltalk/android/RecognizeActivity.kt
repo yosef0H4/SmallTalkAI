@@ -35,7 +35,7 @@ class RecognizeActivity : Activity(), InferClient.Listener {
         infer = InferClient(this, prefs, this, TestInferService::class.java)
         val ui = Ui(this, Palette.of(this, prefs), strings)
         voice = VoiceBox(ui)
-        voice.setOnClickListener { if (!recording && !ready) startActivity(Intent(this, SetupActivity::class.java)) }
+        voice.setOnClickListener { if (!recording && !ready) startActivity(Intent(this, SetupActivity::class.java).setAction(SetupActivity.MODELS)) }
         say("android.status.idle")
         record = ui.button(strings.t("android.key.talk"), R.drawable.key_record, main = true) { if (recording) transcribe() else requestRecording() }
         val cancel = ui.button(strings.t("android.key.cancel")) { finish() }

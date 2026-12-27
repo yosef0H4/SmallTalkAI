@@ -14,6 +14,9 @@ pub enum WorkerRequest {
     },
     Prepare {
         device: String,
+        /// The one that will speak, for a model that has to load each by itself.
+        #[serde(default)]
+        voice: String,
     },
     Synthesize {
         job_id: String,

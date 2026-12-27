@@ -27,7 +27,8 @@ pub enum Heard {
     /// Dictation ended, perhaps with something to tell the user.
     Ended(String),
     /// Whether the subtitles are on, and what they show.
-    Caption(bool, Caption),
+    /// Whether the subtitles are on, what they show, and the user's own words in live talking.
+    Caption(bool, Caption, Caption),
     /// The settings file was saved.
     Settings,
 }
@@ -245,16 +246,24 @@ pub fn captions(tell: Sender<Heard>) {
                 Ok(response) => {
                     let value = |name: &str| response.values.get(name).cloned().unwrap_or_default();
                     after = value("count").parse().unwrap_or(0);
-                    let caption = Caption {
-                        settled: value("settled"),
-                        unsure: value("unsure"),
+                    let caption = |settled, unsure| Caption {
+                        settled: value(settled),
+                        unsure: value(unsure),
                     };
-                    tell.send(Heard::Caption(value("on") == "true", caption))
+                    tell.send(Heard::Caption(
+                        value("on") == "true",
+                        caption("settled", "unsure"),
+                        caption("own_settled", "own_unsure"),
+                    ))
                 }
                 Err(_) => {
                     // The app was closed or is starting again.
                     service = None;
-                    let told = tell.send(Heard::Caption(false, Caption::default()));
+                    let told = tell.send(Heard::Caption(
+                        false,
+                        Caption::default(),
+                        Caption::default(),
+                    ));
                     std::thread::sleep(Duration::from_secs(3).saturating_sub(started.elapsed()));
                     told
                 }

@@ -9,6 +9,17 @@ use std::time::Duration;
 /// How often a broken connection is picked up again without any progress in between.
 const TRIES: u64 = 5;
 
+/// The longest that a busy server may ask for before a download gives up.
+const PATIENCE: u64 = 400;
+
+/// How long a server asks to be left alone, when it has had too many requests.
+fn busy(response: &reqwest::Response) -> Option<Duration> {
+    let wanted = response.headers().get(reqwest::header::RETRY_AFTER);
+    let seconds = wanted.and_then(|value| value.to_str().ok()?.parse().ok());
+    (response.status() == reqwest::StatusCode::TOO_MANY_REQUESTS)
+        .then(|| Duration::from_secs(seconds.unwrap_or(30).clamp(1, PATIENCE)))
+}
+
 /// Android keeps its certificates in files. Elsewhere the system is asked directly.
 #[cfg(target_os = "android")]
 fn certificates() -> &'static [reqwest::Certificate] {
@@ -43,6 +54,40 @@ pub fn blocking_client() -> reqwest::blocking::ClientBuilder {
     #[cfg(target_os = "android")]
     let builder = builder.tls_certs_only(certificates().iter().cloned());
     builder
+}
+
+/// The file that arrived is not the one this version of the app was made for.
+#[derive(Debug)]
+pub struct Changed;
+impl std::fmt::Display for Changed {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("Download checksum mismatch")
+    }
+}
+impl std::error::Error for Changed {}
+
+/// Why a download failed, for its user: the id of a text that says what to do, or the error
+/// itself when there is none for it.
+pub fn reason(error: &anyhow::Error) -> String {
+    use std::io::ErrorKind;
+    let known = error.chain().find_map(|cause| {
+        if cause.is::<Changed>() {
+            return Some("download.changed");
+        }
+        if let Some(error) = cause.downcast_ref::<reqwest::Error>() {
+            return Some(match error.status() {
+                Some(code) if matches!(code.as_u16(), 403 | 404 | 410) => "download.gone",
+                Some(_) => "download.server",
+                None => "download.internet",
+            });
+        }
+        match cause.downcast_ref::<std::io::Error>()?.kind() {
+            ErrorKind::StorageFull | ErrorKind::QuotaExceeded => Some("download.disk"),
+            ErrorKind::PermissionDenied => Some("download.folder"),
+            _ => None,
+        }
+    });
+    known.map_or_else(|| format!("{error:#}"), Into::into)
 }
 
 async fn until(cancelled: &dyn Fn() -> bool) {
@@ -89,8 +134,10 @@ pub fn fetch(
         .build()?
         .block_on(async {
             let mut tries = 0;
+            let mut patience = Duration::from_secs(PATIENCE);
             loop {
                 let before = done;
+                let mut wait = None;
                 let attempt = async {
                     let mut request = client.get(url);
                     if done > 0 {
@@ -100,6 +147,7 @@ pub fn fetch(
                     if done > 0 && response.status() == reqwest::StatusCode::RANGE_NOT_SATISFIABLE {
                         return Ok(());
                     }
+                    wait = busy(&response);
                     response = response.error_for_status()?;
                     if response.status() != reqwest::StatusCode::PARTIAL_CONTENT && done > 0 {
                         // This server only sends whole files.
@@ -123,6 +171,14 @@ pub fn fetch(
                     result = attempt => result,
                 };
                 let Err(error) = result else { break };
+                if let Some(wait) = wait.filter(|wait| *wait <= patience) {
+                    patience -= wait;
+                    tracing::warn!(?wait, "the server is busy, going on later");
+                    tokio::select! {
+                        _ = until(cancelled) => bail!("Download cancelled"),
+                        _ = tokio::time::sleep(wait) => continue,
+                    }
+                }
                 let network = error.downcast_ref::<reqwest::Error>().is_some_and(|error| {
                     !error.status().is_some_and(|code| code.is_client_error())
                 });
@@ -176,6 +232,68 @@ mod tests {
             }
         });
         address
+    }
+
+    #[test]
+    fn a_failure_says_what_to_do() {
+        use crate::localization::contains;
+        let folder = tempfile::tempdir().unwrap();
+        let answer = |status: &'static str| {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("http://{}/file", listener.local_addr().unwrap());
+            std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                let _ = stream.read(&mut [0; 4096]);
+                let head =
+                    format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                stream.write_all(head.as_bytes()).unwrap();
+            });
+            url
+        };
+        let part = folder.path().join("model.part");
+        let error = fetch(&answer("404 Not Found"), &part, &|| false, &mut |_, _| {}).unwrap_err();
+        assert_eq!(reason(&error), "download.gone");
+        let error = reqwest::blocking::get(answer("503 Busy"))
+            .unwrap()
+            .error_for_status()
+            .unwrap_err();
+        assert_eq!(reason(&error.into()), "download.server");
+        // Nothing listens on this port.
+        let error = reqwest::blocking::get("http://127.0.0.1:1/file").unwrap_err();
+        assert_eq!(reason(&error.into()), "download.internet");
+        let full = std::io::Error::from(std::io::ErrorKind::StorageFull);
+        let full = anyhow::Error::from(full).context("writing the model");
+        assert_eq!(reason(&full), "download.disk");
+        assert_eq!(reason(&anyhow::anyhow!("something else")), "something else");
+        for id in ["changed", "gone", "server", "internet", "disk", "folder"] {
+            assert!(contains(&format!("download.{id}")), "{id}");
+        }
+    }
+
+    #[test]
+    fn a_busy_server_is_asked_again_when_it_says_so() {
+        let folder = tempfile::tempdir().unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/file", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for answer in [
+                "429 Too Many Requests\r\nRetry-After: 1\r\nContent-Length: 0",
+                "200 OK\r\nContent-Length: 5",
+            ] {
+                let (mut stream, _) = listener.accept().unwrap();
+                let _ = stream.read(&mut [0; 4096]);
+                let head = format!("HTTP/1.1 {answer}\r\nConnection: close\r\n\r\n");
+                stream.write_all(head.as_bytes()).unwrap();
+                if answer.starts_with("200") {
+                    stream.write_all(b"model").unwrap();
+                }
+            }
+        });
+        let part = folder.path().join("model.part");
+        let begun = std::time::Instant::now();
+        fetch(&url, &part, &|| false, &mut |_, _| {}).unwrap();
+        assert_eq!(fs::read(&part).unwrap(), b"model");
+        assert!(begun.elapsed() >= Duration::from_secs(1));
     }
 
     #[test]

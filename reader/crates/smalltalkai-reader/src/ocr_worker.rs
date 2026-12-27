@@ -274,6 +274,7 @@ pub(crate) fn prepare_ocr(
             write_json_frame(
                 &mut worker.input,
                 &WorkerRequest::Prepare {
+                    voice: String::new(),
                     device: config.ocr.device.as_str().into(),
                 },
             )?;

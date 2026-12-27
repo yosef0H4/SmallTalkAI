@@ -16,7 +16,6 @@ pub fn dialog(s: &App) -> Option<El> {
             models::assign_dialog(s, feature, language.as_deref())
         }
         Dialog::AddLanguage { feature } => models::add_language(s, feature),
-        Dialog::Engines { feature } => models::engines(s, feature),
         Dialog::AddApp => add_app(s, "win.paste_with", paste_modes(), |s, app, mode| {
             set_rule(s, &app, Some(mode))
         }),
@@ -40,6 +39,7 @@ pub fn dialog(s: &App) -> Option<El> {
                 s.set("reading.selection_copy_overrides", Value::Array(all));
             },
         ),
+        Dialog::Sentence { at } => sentence_dialog(s, *at),
         Dialog::Shortcut {
             path,
             waiting,
@@ -53,7 +53,7 @@ pub fn dialog(s: &App) -> Option<El> {
             yes,
             act,
         } => {
-            let act = *act;
+            let act = act.clone();
             crate::kit::dialog(
                 s,
                 title,
@@ -69,7 +69,16 @@ pub fn dialog(s: &App) -> Option<El> {
                         yes,
                         "",
                         !s.is("confirm"),
-                        move |s, _| match act {
+                        move |s, tx| match &act {
+                            Act::GetCuda | Act::RemoveCuda => {
+                                let get = matches!(act, Act::GetCuda);
+                                s.close_dialog(tx);
+                                models::cuda(s, if get { "install" } else { "remove" })
+                            }
+                            Act::RemoveModel { feature, id } => {
+                                s.close_dialog(tx);
+                                models::remove(s, feature, id)
+                            }
                             Act::Exit => s.act(
                                 "confirm",
                                 "platform-action",
@@ -173,11 +182,7 @@ pub(crate) fn add_app(
 }
 
 pub(crate) fn shortcut_dialog(s: &App, path: &str, waiting: bool, problem: &str) -> El {
-    let name = SHORTCUTS
-        .iter()
-        .find(|shortcut| shortcut.1 == path)
-        .map(|shortcut| t(shortcut.0))
-        .unwrap_or_default();
+    let name = shortcut_name(path).unwrap_or_default();
     let mut body = Vec::new();
     if waiting {
         body.push(
@@ -231,7 +236,13 @@ pub(crate) fn shortcut_dialog(s: &App, path: &str, waiting: bool, problem: &str)
             }
         })
     };
-    crate::kit::dialog(s, &name, body, [go, cancel(s)])
+    let remove = path.to_owned();
+    let set = keys_shown(keys_of(s, path)) != t("win.none");
+    let remove = button(s, "dialog:none", &t("win.remove"), "", set, move |s, tx| {
+        set_keys(s, &remove, "None");
+        s.close_dialog(tx)
+    });
+    crate::kit::dialog(s, &name, body, [go, remove, cancel(s)])
 }
 
 /// Everything someone presses to turn the page, with its timing.

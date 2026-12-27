@@ -106,10 +106,10 @@ macro_rules! art {
     ($($name:literal)*) => { &[$(($name, include_bytes!(concat!("../../assets/ui/", $name, ".png")))),*] };
 }
 static FILES: &[(&str, &[u8])] = art![
-    "app16" "book" "book-s" "chip" "chip-s" "cleanup" "clip" "computer" "computer-s" "copy16" "disk16"
-    "down16" "folder16" "general" "general-s" "hourglass" "info" "keys" "log" "mic" "mic-s" "mic16"
-    "network" "play16" "rec16" "screen" "screen16" "shield" "small" "sound16" "speaker" "star16" "stop16"
-    "subs" "subs-s" "term16" "trash"
+    "app16" "bar" "book" "book-s" "bulb" "chip" "chip-s" "cleanup" "clip" "computer" "computer-s" "copy16" "disk16"
+    "down16" "folder16" "general" "general-s" "halt16" "headset" "hourglass" "info" "keys" "lock" "log" "mic" "mic-s" "mic16"
+    "network" "palette" "place" "play16" "rec16" "screen" "screen-s" "screen16" "shield" "small" "sound16" "speaker" "speaker-s" "star16" "stop16"
+    "subs" "subs-s" "term16" "trash" "wand"
 ];
 /// On dark backgrounds the darkest ink of an icon is lifted so its outline stays visible.
 pub fn icon(name: &str, size: f32) -> El {
@@ -144,7 +144,7 @@ pub fn icon(name: &str, size: f32) -> El {
     el().size(size, size).shrink_by(0.0).pixels(&pixels)
 }
 
-fn font(bold: bool) -> TextStyle {
+pub fn font(bold: bool) -> TextStyle {
     TextStyle::new(
         if narrow() { 15.0 } else { 13.0 },
         if bold { 700.0 } else { 400.0 },
@@ -810,6 +810,17 @@ pub fn area(
     live: bool,
     f: impl Fn(&mut App, String, &mut Tx) + 'static,
 ) -> El {
+    area_with(s, (id, name), value, live, |field| field, f)
+}
+/// An area whose text field gets something more from `dress`.
+pub fn area_with(
+    s: &App,
+    (id, name): (&str, &str),
+    value: &str,
+    live: bool,
+    dress: impl FnOnce(El) -> El,
+    f: impl Fn(&mut App, String, &mut Tx) + 'static,
+) -> El {
     sync(s, id, value);
     let commit: Commit = Rc::new(f);
     let scroll = format!("{id}:scroll");
@@ -819,14 +830,18 @@ pub fn area(
         .min_h(0.0)
         .child(bevel(Edge::Sunken, theme().field))
         .child(
-            scrolled(&scroll).cursor(Cursor::Text).child(
-                col()
-                    .w_full()
-                    .min_h(20.0)
-                    .px(6.0)
-                    .py(4.0)
-                    .child(input(s, id, name, true, true, live, commit)),
-            ),
+            scrolled(&scroll)
+                .overscroll_behavior(OverscrollBehavior::Auto)
+                .cursor(Cursor::Text)
+                .child(
+                    // All of the box takes a press, not only the line that has text.
+                    col()
+                        .w_full()
+                        .min_h_frac(1.0)
+                        .px(6.0)
+                        .py(4.0)
+                        .child(dress(input(s, id, name, true, true, live, commit))),
+                ),
         )
         .child(scrollbar(s, &scroll))
 }
@@ -1097,21 +1112,7 @@ fn popup(
     };
     let rows = found.iter().enumerate().map(|(i, choice)| {
         let (value, pick, active) = (choice.value.clone(), pick.clone(), i == lit);
-        row()
-            .key(format!("popup:{i}"))
-            .w_full()
-            .h(tall(20.0))
-            .px(6.0)
-            .shrink_by(0.0)
-            .items_center()
-            .fill(if active { th.blue } else { th.field })
-            .child(line(
-                choice.name.clone(),
-                if active { WHITE } else { th.ink },
-            ))
-            .role("option")
-            .label(choice.name.clone())
-            .a11y_selected(active)
+        option_row(&format!("popup:{i}"), &choice.name, active)
             .on_hover_change(move |s: &mut App, over, _: &mut Tx| {
                 if over {
                     s.lit = Some(i);
@@ -1133,11 +1134,7 @@ fn popup(
                 .child(line(t("module.no_results"), th.off)),
         );
     }
-    let mut body = col().w_full().padding(1.0).child(under(move |w, h| {
-        Shape::new()
-            .rect([0.0, 0.0, w, h], th.dk)
-            .rect([1.0, 1.0, w - 2.0, h - 2.0], th.field)
-    }));
+    let mut body = list_frame().w_full();
     if search {
         body = body.child(row().w_full().padding(4.0).fill(th.face).child(live_field(
             s,
@@ -1193,6 +1190,32 @@ fn popup(
             true
         });
     POPUP.with(|popup| *popup.borrow_mut() = Some(body));
+}
+
+/// What a list that opens over the page is in.
+pub fn list_frame() -> El {
+    let th = theme();
+    col().padding(1.0).child(under(move |w, h| {
+        Shape::new()
+            .rect([0.0, 0.0, w, h], th.dk)
+            .rect([1.0, 1.0, w - 2.0, h - 2.0], th.field)
+    }))
+}
+/// One line of a list that opens over the page.
+pub fn option_row(id: &str, name: &str, active: bool) -> El {
+    let th = theme();
+    row()
+        .key(id.to_owned())
+        .w_full()
+        .h(tall(20.0))
+        .px(6.0)
+        .shrink_by(0.0)
+        .items_center()
+        .fill(if active { th.blue } else { th.field })
+        .child(line(name.to_owned(), if active { WHITE } else { th.ink }).grow(1.0))
+        .role("option")
+        .label(name.to_owned())
+        .a11y_selected(active)
 }
 
 #[derive(Clone, Copy)]
@@ -1393,6 +1416,38 @@ pub fn table(
     empty: &str,
     on_open: impl Fn(&mut App, &mut Tx) + 'static,
 ) -> El {
+    table_of(s, id, columns, rows, empty, false, on_open)
+}
+/// A table on a page that scrolls. A short one on a phone shows all of its rows: a list that
+/// scrolls inside a page that scrolls is hard to use with a finger. The buttons under a long one
+/// stay near what they change.
+pub fn list(
+    s: &App,
+    id: &'static str,
+    columns: Vec<Column>,
+    rows: Vec<Row>,
+    empty: &str,
+    on_open: impl Fn(&mut App, &mut Tx) + 'static,
+) -> El {
+    let phone = crate::platform::phone();
+    let whole = phone && rows.len() <= 6;
+    let height = 26.0 + tall(22.0) * rows.len().clamp(3, if phone { 9 } else { 8 }) as f32;
+    let table = table_of(s, id, columns, rows, empty, whole, on_open);
+    if whole {
+        table
+    } else {
+        table.h(height).shrink_by(0.0)
+    }
+}
+fn table_of(
+    s: &App,
+    id: &'static str,
+    columns: Vec<Column>,
+    rows: Vec<Row>,
+    empty: &str,
+    whole: bool,
+    on_open: impl Fn(&mut App, &mut Tx) + 'static,
+) -> El {
     let th = theme();
     let sized = |cell: El, column: &Column| {
         if column.width == 0.0 {
@@ -1417,12 +1472,12 @@ pub fn table(
             }),
     );
     // Above the scroll bar, so the names stay above their columns.
-    let head = head.child(
+    let head = head.children((!whole).then(|| {
         el().w(16.0)
             .h_full()
             .shrink_by(0.0)
-            .child(bevel(Edge::Raised, th.face)),
-    );
+            .child(bevel(Edge::Raised, th.face))
+    }));
     let selected = s.selected(id).to_owned();
     let open: Rc<dyn Fn(&mut App, &mut Tx)> = Rc::new(on_open);
     let ids: Vec<String> = rows
@@ -1458,6 +1513,7 @@ pub fn table(
         let mut line_of = row()
             .w_full()
             .min_h(tall(22.0))
+            .py(if narrow() { 4.0 } else { 0.0 })
             .shrink_by(0.0)
             .key(format!("{id}/{}", entry.id));
         if on {
@@ -1521,6 +1577,15 @@ pub fn table(
     if nothing {
         list = list.child(row().w_full().padding(8.0).child(faint(empty)));
     }
+    if whole {
+        return col()
+            .w_full()
+            .shrink_by(0.0)
+            .padding(2.0)
+            .child(bevel(Edge::Sunken, th.field))
+            .child(head)
+            .child(list);
+    }
     let scroll: &'static str = id;
     let enter = open.clone();
     col()
@@ -1537,6 +1602,8 @@ pub fn table(
                 .min_h(0.0)
                 .child(
                     scrolled(scroll)
+                        // The page around it goes on when the list is at its end.
+                        .overscroll_behavior(OverscrollBehavior::Auto)
                         .child(list)
                         .focusable(true)
                         .focus_ring(1.0, -1.0, th.off)

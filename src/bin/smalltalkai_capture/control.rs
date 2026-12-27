@@ -32,8 +32,10 @@ pub(crate) fn handle_control(command: ShellCommand, context: ControlContext<'_>)
             response
                 .values
                 .insert("service_pid".into(), std::process::id().to_string());
-            let state = Subtitles::state(subtitles.as_ref());
-            response.values.insert("subtitles".into(), state.into());
+            for words in Words::ALL {
+                let state = subtitles.state(words);
+                response.values.insert(words.id().into(), state.into());
+            }
             if let Some(pid) = nonzero_pid(worker_pid) {
                 response.values.insert("worker_pid".into(), pid.to_string());
             }
@@ -877,9 +879,9 @@ pub(crate) fn handle_control(command: ShellCommand, context: ControlContext<'_>)
                     Ok(next_worker) => {
                         smalltalkai::vr::follow(Some(&config.vr), &next.vr);
                         *config = next;
-                        if let Some(subtitles) = subtitles {
-                            subtitles.configure(config);
-                        }
+                        subtitles
+                            .running()
+                            .for_each(|running| running.configure(config));
                         let locale =
                             smalltalkai::localization::set_language(config.general.ui_language);
                         overlay.set_locale(locale);
@@ -1060,14 +1062,40 @@ pub(crate) fn handle_control(command: ShellCommand, context: ControlContext<'_>)
         }
         ShellCommand::DownloadModel { filename } => downloads.start(config, filename, events),
         ShellCommand::CancelModelDownload { filename } => downloads.cancel(filename, events),
-        ShellCommand::RemoveModel { filename } => match downloads.remove_model(&filename) {
-            Ok(next) => {
-                *config = next;
-                events.push(ServiceEvent::simple("configuration_reloaded"));
-                message_response(true, "capture.modelRemoved")
+        ShellCommand::RemoveModel { filename } => {
+            for words in Words::ALL {
+                let model = smalltalkai::subtitles::model(words.of(config));
+                if subtitles.is_on(words) && model == filename {
+                    return message_response(
+                        false,
+                        match words {
+                            Words::Others => "capture.modelInSubtitles",
+                            Words::Own => "capture.modelInLiveTalk",
+                        },
+                    );
+                }
             }
-            Err(response) => response,
-        },
+            if active.is_some()
+                || !transcribing.is_empty()
+                || !warming.is_empty()
+                || *pending_model_tests != 0
+            {
+                return message_response(false, "capture.modelBusy");
+            }
+            // Windows keeps the file of a loaded model.
+            let grace = Duration::from_millis(config.speech.worker_shutdown_grace_ms);
+            if let Err(error) = shutdown_shared(Arc::clone(worker), Arc::clone(worker_pid), grace) {
+                return ShellResponse::error(error.to_string());
+            }
+            match downloads.remove_model(&filename) {
+                Ok(next) => {
+                    *config = next;
+                    events.push(ServiceEvent::simple("configuration_reloaded"));
+                    message_response(true, "capture.modelRemoved")
+                }
+                Err(response) => response,
+            }
+        }
         ShellCommand::ListInputs => match audio::list_input_devices() {
             Ok(devices) => {
                 let mut response = ShellResponse::ok("microphone devices");
@@ -1143,48 +1171,61 @@ pub(crate) fn handle_control(command: ShellCommand, context: ControlContext<'_>)
             }
             ShellResponse::ok("shortcuts refreshed")
         }
-        ShellCommand::Subtitles { on } => {
-            let wanted = on.unwrap_or(subtitles.is_none());
-            if wanted && subtitles.is_none() {
+        ShellCommand::Subtitles { on } | ShellCommand::LiveTalk { on } => {
+            let words = match command {
+                ShellCommand::LiveTalk { .. } => Words::Own,
+                _ => Words::Others,
+            };
+            let is_on = subtitles.is_on(words);
+            let wanted = on.unwrap_or(!is_on);
+            if wanted && !is_on {
                 let tx = background_tx.clone();
-                match Subtitles::start(config, move |news| {
-                    let _ = tx.send(BackgroundResult::Subtitles(news));
+                match Subtitles::start(words, config, move |news| {
+                    let _ = tx.send(BackgroundResult::Subtitles(words, news));
                 }) {
-                    Ok(started) => *subtitles = Some(started),
+                    Ok(started) => *subtitles.slot(words) = Some(started),
                     Err(error) => {
                         let error = error.to_string();
                         overlay.notify_error(&error, Duration::from_secs(6));
                         return ShellResponse::error(error);
                     }
                 }
-            } else if !wanted && subtitles.is_some() {
+            } else if !wanted && is_on {
                 // Ending a busy worker takes a moment. Dictation does not wait for it.
-                let ended = subtitles.take();
+                let ended = subtitles.slot(words).take();
                 std::thread::spawn(move || drop(ended));
-                overlay.notify_info(tr("subtitles.off"), Some(Duration::from_secs(2)));
+                let notice = match words {
+                    Words::Others => "subtitles.off",
+                    Words::Own => "live_talk.off",
+                };
+                overlay.notify_info(tr(notice), Some(Duration::from_secs(2)));
             }
-            subtitles_state(subtitles.as_ref(), events)
+            subtitles_state(words, subtitles, events)
         }
         ShellCommand::SubtitlesLock { locked } => {
             let locked = locked.unwrap_or(!config.subtitles.locked);
             let saved = AppConfig::update(|saved| {
-                saved.subtitles.locked = locked;
+                for one in saved.listeners_mut() {
+                    one.locked = locked;
+                }
                 Ok(())
             });
             if let Err(error) = saved {
                 return ShellResponse::error(error.to_string());
             }
-            config.subtitles.locked = locked;
-            if let Some(running) = subtitles.as_ref() {
-                running.configure(config);
+            for one in config.listeners_mut() {
+                one.locked = locked;
             }
+            subtitles
+                .running()
+                .for_each(|running| running.configure(config));
             let notice = if locked {
                 "subtitles.locked"
             } else {
                 "subtitles.unlocked"
             };
             overlay.notify_info(tr(notice), Some(Duration::from_secs(4)));
-            subtitles_state(subtitles.as_ref(), events)
+            subtitles_state(Words::Others, subtitles, events)
         }
         ShellCommand::ShowNotice { level, text } => {
             match level {
@@ -1209,15 +1250,16 @@ pub(crate) fn handle_control(command: ShellCommand, context: ControlContext<'_>)
 
 /// Tells everyone who follows the events, and whoever asked.
 pub(crate) fn subtitles_state(
-    subtitles: Option<&Subtitles>,
+    words: Words,
+    subtitles: &Listening,
     events: &mut EventBuffer,
 ) -> ShellResponse {
-    let state = Subtitles::state(subtitles);
-    let mut event = ServiceEvent::simple("subtitles");
+    let state = subtitles.state(words);
+    let mut event = ServiceEvent::simple(words.id());
     event.values.insert("state".into(), state.into());
     events.push(event);
     let mut response = ShellResponse::ok(state);
-    response.values.insert("subtitles".into(), state.into());
+    response.values.insert(words.id().into(), state.into());
     response
 }
 

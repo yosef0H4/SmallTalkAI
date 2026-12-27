@@ -16,6 +16,7 @@ Requires:       pipewire-libs
 Requires:       glib2
 Requires:       at-spi2-core
 Requires:       google-noto-color-emoji-fonts
+Requires:       google-noto-sans-arabic-vf-fonts
 Requires:       systemd
 Requires:       xdg-utils
 Requires:       libsecret

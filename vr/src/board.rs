@@ -2,9 +2,9 @@
 //! mean. It knows nothing about VR or about the program that gets the text, so tests can use it.
 use crate::emoji::{Emoji, Uses, GROUPS};
 use crate::glide::{Engine, Glide, Places};
-use crate::words::{letter, Before, Behind, LETTERS};
 use serde::Deserialize;
 pub use smalltalkai::config::BarKey as Named;
+use smalltalkai::words::{letter, typing, Behind, LETTERS};
 use std::collections::VecDeque;
 use std::sync::Arc;
 
@@ -102,8 +102,6 @@ pub enum Out {
     CancelTalk,
     Repeat,
     Close,
-    /// Write to the other place: the computer or the game's chat.
-    Target,
     /// The pointer took the board, and moves it until it lets go.
     Grab(usize),
     Bigger(i32),
@@ -361,9 +359,11 @@ pub struct Board {
     pub page: Page,
     pub shift: Held,
     pub talk: Talk,
-    /// Whether what is written goes to the game's chat.
-    pub chat: bool,
     pub suggestions: Vec<String>,
+    /// Whether misspelled words are fixed.
+    pub fixes: bool,
+    /// Words that were brought back after a fix.
+    kept: Vec<String>,
     mods: [Held; 3],
     /// The pages of the bar and of the emoji, and when the stick turned one.
     bar: usize,
@@ -399,8 +399,9 @@ impl Board {
             page: Page::Letters,
             shift: Held::Off,
             talk: Talk::Off,
-            chat: false,
             suggestions: Vec::new(),
+            fixes: true,
+            kept: Vec::new(),
             mods: [Held::Off; 3],
             bar: 0,
             bar_keys: Named::USUAL.map(bar_key).to_vec(),
@@ -563,8 +564,6 @@ impl Board {
             .find(|tool| tool.0 == letter || tool.1 == letter)
             .map(|tool| tool.2)
             .filter(|_| !self.searching())
-            // What the chat can do too.
-            .filter(|name| !self.chat || *name == "undo" || cfg!(windows) && *name == "paste")
     }
     /// How a letter key looks and writes now.
     pub fn cased(&self, text: &str) -> String {
@@ -945,7 +944,10 @@ impl Board {
         }
         if pointer.over != over {
             let felt = over.is_some()
-                && !matches!(over, Some(Key::Line | Key::PageNumber | Key::NoneFound));
+                && !matches!(
+                    over,
+                    Some(Key::Target | Key::Line | Key::PageNumber | Key::NoneFound)
+                );
             let swiping = matches!(
                 pointer.down,
                 Some(Down {
@@ -1089,7 +1091,7 @@ impl Board {
                 self.out.push(Out::Grab(id));
                 Doing::Grab
             }
-            Key::Line => Doing::Done,
+            Key::Target | Key::Line => Doing::Done,
             _ => {
                 self.act(&key, now);
                 Doing::Done
@@ -1328,7 +1330,6 @@ impl Board {
             Key::Talk => self.out.push(Out::Talk),
             Key::CancelTalk => self.out.push(Out::CancelTalk),
             Key::Repeat => self.out.push(Out::Repeat),
-            Key::Target => self.out.push(Out::Target),
             Key::Close => self.out.push(Out::Close),
             Key::Smaller => self.out.push(Out::Bigger(-1)),
             Key::Larger => self.out.push(Out::Bigger(1)),
@@ -1340,7 +1341,12 @@ impl Board {
             Key::Clearer => self.out.push(Out::Fainter(-1)),
             Key::MoreBar => self.turn(1),
             Key::Turn(by) => self.turn(*by),
-            Key::Line | Key::Move | Key::Other(_) | Key::PageNumber | Key::NoneFound => {}
+            Key::Target
+            | Key::Line
+            | Key::Move
+            | Key::Other(_)
+            | Key::PageNumber
+            | Key::NoneFound => {}
         }
     }
 
@@ -1374,49 +1380,21 @@ impl Board {
 
     /// The word at the end of the line, as far as it is typed.
     fn word(&self) -> &str {
-        let from = self
-            .line
-            .char_indices()
-            .rev()
-            .take_while(|(_, c)| c.is_alphabetic() || *c == '\'')
-            .last()
-            .map_or(self.line.len(), |(at, _)| at);
-        self.line[from..].trim_start_matches('\'')
+        typing(&self.line)
     }
     /// The two words before the one being written.
     fn behind(&self) -> Behind {
-        let Some(engine) = &self.engine else {
-            return Behind::default();
-        };
-        let before = &self.line[..self.line.len() - self.word().len()];
-        let mut found = [Before::Start; 2];
-        let mut rest = before.trim_end();
-        for place in found.iter_mut().rev() {
-            let word = rest.rsplit(char::is_whitespace).next().unwrap_or_default();
-            if word.is_empty() || word.ends_with(['.', '!', '?', '؟', '…']) {
-                break;
-            }
-            *place = engine
-                .words
-                .before(word.trim_matches(|c: char| !c.is_alphanumeric()));
-            rest = rest[..rest.len() - word.len()].trim_end();
-        }
-        found.into()
+        self.engine
+            .as_ref()
+            .map_or_else(Behind::default, |engine| engine.words.behind(&self.line))
     }
     fn suggest(&mut self) {
         if self.searching() {
             return self.look_up();
         }
-        let Some(engine) = self.engine.clone() else {
-            self.suggestions.clear();
-            return;
-        };
-        let (word, behind) = (self.word().to_owned(), self.behind());
-        self.suggestions = if word.is_empty() {
-            engine.words.next(behind, SUGGESTIONS)
-        } else {
-            engine.words.suggest(&word, behind, SUGGESTIONS)
-        };
+        self.suggestions = self.engine.as_ref().map_or_else(Vec::new, |engine| {
+            engine.words.after(&self.line, SUGGESTIONS)
+        });
     }
 
     fn append(&mut self, text: &str) {
@@ -1460,8 +1438,9 @@ impl Board {
             // "word ." is meant as "word. "
             self.take_back(1);
         }
+        let fixed = if ends { self.fix() } else { Last::Typed };
         self.append(text);
-        self.last = Last::Typed;
+        self.last = fixed;
         if self.shift == Held::Once {
             self.shift = Held::Off;
         }
@@ -1477,21 +1456,26 @@ impl Board {
             self.last = Last::Typed;
             return;
         }
+        self.last = self.fix();
+        self.append(" ");
+        self.suggest();
+    }
+
+    /// Writes the word at the end as it was probably meant.
+    fn fix(&mut self) -> Last {
         let typed = self.word().to_owned();
         let fixed = self
             .engine
             .as_ref()
             // The search forgives slips itself, and knows words that this does not.
-            .filter(|_| !self.searching())
+            .filter(|_| self.fixes && !self.searching() && !self.kept.contains(&typed))
             .and_then(|engine| engine.words.correct(&typed, self.behind()));
-        self.last = Last::Typed;
-        if let Some(fixed) = fixed {
-            self.take_back(typed.chars().count());
-            self.append(&fixed);
-            self.last = Last::Fixed(typed, fixed);
-        }
-        self.append(" ");
-        self.suggest();
+        let Some(fixed) = fixed else {
+            return Last::Typed;
+        };
+        self.take_back(typed.chars().count());
+        self.append(&fixed);
+        Last::Fixed(typed, fixed)
     }
 
     fn backspace(&mut self) {
@@ -1512,6 +1496,7 @@ impl Board {
             Last::Fixed(typed, fixed) => {
                 self.take_back(fixed.chars().count() + 1);
                 self.append(&typed);
+                self.kept.push(typed);
             }
             _ => {
                 // An emoji can be several characters that programs delete together.
@@ -1548,7 +1533,7 @@ impl Board {
             let word = engine.words.spelled(*at);
             match self.shift {
                 Held::Off => word.to_owned(),
-                Held::Once => crate::words::capital(word),
+                Held::Once => smalltalkai::words::capital(word),
                 Held::Locked => word.to_uppercase(),
             }
         };
@@ -1603,7 +1588,7 @@ impl Board {
     /// Whether `word` stands at the end of the line, for tests and the picture.
     #[cfg(test)]
     fn ends_with_word(&self, word: &str) -> bool {
-        use crate::words::fold;
+        use smalltalkai::words::fold;
         fold(self.line.trim_end()).ends_with(&fold(word))
     }
 }
@@ -1611,7 +1596,7 @@ impl Board {
 #[cfg(test)]
 pub mod tests {
     use super::*;
-    use crate::words::tests as lists;
+    use crate::glide::lists;
 
     /// A program that gets the text, as a real one would.
     #[derive(Default)]
@@ -1699,7 +1684,21 @@ pub mod tests {
         tap(&mut board, &Key::Backspace, &mut now);
         program.get(&mut board);
         assert_eq!(program.0, "teh", "backspace takes the correction back");
-        for _ in 0..3 {
+        typed(&mut board, " helli.", &mut now);
+        program.get(&mut board);
+        assert_eq!(program.0, "teh hello.", "a word brought back stays");
+        tap(&mut board, &Key::Backspace, &mut now);
+        program.get(&mut board);
+        assert_eq!(program.0, "teh helli");
+        board.fixes = false;
+        typed(&mut board, "n becuase ", &mut now);
+        program.get(&mut board);
+        assert_eq!(
+            program.0, "teh hellin becuase ",
+            "nothing is fixed when that is off"
+        );
+        board.fixes = true;
+        for _ in 0.."teh hellin becuase ".len() {
             tap(&mut board, &Key::Backspace, &mut now);
         }
         tap(&mut board, &Key::Shift, &mut now);
@@ -1803,8 +1802,6 @@ pub mod tests {
             tap(&mut board, &key, &mut now);
             assert!(board.take().contains(&copy), "{letter}");
             assert_eq!(board.tool(letter), Some("copy"));
-            board.chat = true;
-            assert_eq!(board.tool(letter), None, "the chat cannot do it");
             assert_eq!(board.tool("z"), Some("undo"));
         }
         // Both keyboards agree about the letters.

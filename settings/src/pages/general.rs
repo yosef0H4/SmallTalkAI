@@ -26,7 +26,9 @@ pub(crate) fn text_page(s: &App) -> El {
         _ if busy || s.is("record") => top.child(line(t("win.getting_text"), theme().ink)),
         _ => top.child(toggle(s, "general.read_on_open", "win.read_on_open", true).ml(8.0)),
     };
-    let text = area(s, "text", &t("win.text"), &s.text, true, |s, text, _| {
+    let hint = |field: El| field.placeholder(t("win.text_hint"), theme().off);
+    let (id, name) = ("text", t("win.text"));
+    let text = area_with(s, (id, &name), &s.text, true, hint, |s, text, _| {
         s.text = text
     })
     .grow(1.0);
@@ -169,276 +171,6 @@ pub(crate) fn can_record_keys() -> bool {
     crate::platform::name() == "windows"
 }
 
-/// Name, where the shortcut is saved, and the heading it is under.
-pub const SHORTCUTS: &[(&str, &str, &str)] = &[
-    (
-        "win.key_show",
-        "general.show_shortcuts_hotkey",
-        "win.everywhere",
-    ),
-    ("win.key_cancel", "general.cancel_hotkey", ""),
-    ("win.key_retry", "general.retry_delivery_hotkey", ""),
-    ("win.key_record", "general.record_hotkey", "win.dictation"),
-    ("win.key_delivery", "general.toggle_delivery_hotkey", ""),
-    ("win.key_cleanup", "general.toggle_cleanup_hotkey", ""),
-    (
-        "win.key_selection",
-        "reading.shortcuts.read_selection",
-        "win.reading",
-    ),
-    ("win.key_copies", "reading.shortcuts.listen_clipboard", ""),
-    ("win.along", "reading.shortcuts.read_along", ""),
-    ("win.read_screen", "reading.shortcuts.read_region", ""),
-    ("win.copy_screen", "reading.shortcuts.copy_region", ""),
-    (
-        "win.key_subtitles",
-        "general.subtitles_hotkey",
-        "win.subtitles",
-    ),
-    (
-        "win.key_subtitles_lock",
-        "general.subtitles_lock_hotkey",
-        "",
-    ),
-];
-
-pub(crate) fn keys_shown(keys: &str) -> String {
-    if keys.eq_ignore_ascii_case("none") || keys.is_empty() {
-        return t("win.none");
-    }
-    keys.replace("CapsLock", "Caps Lock").replace('+', " + ")
-}
-
-pub(crate) fn shortcuts_page(s: &App) -> El {
-    let mut rows = Vec::new();
-    for (name, path, heading) in SHORTCUTS {
-        if !heading.is_empty() {
-            rows.push(entry("", vec![t(heading)]));
-        }
-        rows.push(entry(*path, vec![t(name), keys_shown(s.str(path))]));
-    }
-    let chosen = SHORTCUTS
-        .iter()
-        .find(|shortcut| shortcut.1 == s.selected("keys"));
-    let (name, keys) = chosen.map_or_else(
-        || (t("win.choose_action"), String::new()),
-        |(name, path, _)| (t(name), s.str(path).to_owned()),
-    );
-    let set = !keys.is_empty() && !keys.eq_ignore_ascii_case("none");
-    let hold_only = s
-        .str("general.show_shortcuts_hotkey")
-        .eq_ignore_ascii_case("capslock");
-    let how = [
-        caption("win.shortcut_system"),
-        pick(
-            s,
-            "general.linux_hotkey_backend",
-            "win.shortcut_system",
-            &[
-                ("portal", "win.portal"),
-                ("x11", "win.x11"),
-                ("desktop", "win.desktop_commands"),
-            ],
-            true,
-        ),
-        command(
-            s,
-            "setup-keys",
-            "win.setup_shortcuts",
-            "",
-            true,
-            "platform-action",
-            "configure_shortcuts",
-        ),
-        caption("win.recording_mode"),
-        pick(
-            s,
-            "general.recording_mode",
-            "win.recording_mode",
-            &[("hold", "win.hold_record"), ("toggle", "win.press_record")],
-            true,
-        ),
-        caption("win.show_mode"),
-        pick(
-            s,
-            "general.show_shortcuts_mode",
-            "win.show_mode",
-            &[("hold", "win.hold_show"), ("toggle", "win.press_show")],
-            !hold_only,
-        ),
-    ];
-    fill(
-        s,
-        if narrow() { 660.0 } else { 440.0 },
-        [
-            row()
-                .w_full()
-                .gap(14.0)
-                .items_center()
-                .shrink_by(0.0)
-                .child(icon("keys", 32.0))
-                .child(
-                    col()
-                        .grow(1.0)
-                        .gap(4.0)
-                        .child(toggle(s, "general.enabled", "win.use_shortcuts", true))
-                        .child(toggle(
-                            s,
-                            "general.shortcut_reminders",
-                            "win.reminders",
-                            true,
-                        )),
-                )
-                .child(command(
-                    s,
-                    "show-keys",
-                    "win.show_shortcuts",
-                    "",
-                    true,
-                    "platform-action",
-                    "show_shortcuts",
-                )),
-            if narrow() { col() } else { row() }
-                .w_full()
-                .grow(1.0)
-                .min_h(0.0)
-                .gap(14.0)
-                .items_stretch()
-                .child({
-                    let list = table(
-                        s,
-                        "keys",
-                        vec![
-                            column(t("win.action"), 0.0),
-                            column(t("win.shortcut"), 190.0),
-                        ],
-                        rows,
-                        "",
-                        change_shortcut,
-                    );
-                    if narrow() {
-                        list
-                    } else {
-                        list.w(0.0)
-                    }
-                })
-                .child(
-                    if narrow() {
-                        col().w_full()
-                    } else {
-                        col().w(270.0)
-                    }
-                    .shrink_by(0.0)
-                    .gap(10.0)
-                    .child(section(
-                        s,
-                        "win.chosen_action",
-                        "",
-                        [
-                            bold(name, theme().ink),
-                            line(
-                                if keys.is_empty() {
-                                    String::new()
-                                } else {
-                                    keys_shown(&keys)
-                                },
-                                theme().ink,
-                            )
-                            .h(18.0),
-                            bar([
-                                button(
-                                    s,
-                                    "keys-change",
-                                    &t("win.change"),
-                                    "",
-                                    chosen.is_some(),
-                                    change_shortcut,
-                                ),
-                                button(s, "keys-remove", &t("win.remove"), "", set, |s, _| {
-                                    let path = s.selected("keys").to_owned();
-                                    s.set(&path, json!("None"));
-                                }),
-                            ]),
-                        ],
-                    ))
-                    .child(section(s, "win.how", "", how)),
-                ),
-        ],
-    )
-}
-
-pub(crate) fn change_shortcut(s: &mut App, tx: &mut Tx) {
-    let path = s.selected("keys").to_owned();
-    if path.is_empty() {
-        return;
-    }
-    let waiting = can_record_keys();
-    let typed = s.str(&path).to_owned();
-    s.edit("shortcut").replace_text(&typed);
-    s.show(
-        Dialog::Shortcut {
-            path: path.clone(),
-            waiting,
-            problem: String::new(),
-        },
-        tx,
-    );
-    if waiting {
-        listen_for_shortcut(s, path);
-    }
-}
-
-pub(crate) fn listen_for_shortcut(s: &mut App, path: String) {
-    let caps =
-        path == "general.show_shortcuts_hotkey" && s.str("general.show_shortcuts_mode") == "hold";
-    s.run(
-        "hotkey-capture",
-        json!({ "allow_caps_lock": caps }),
-        move |s, answer, tx| {
-            // The dialog may have been closed, or opened for another shortcut.
-            if !matches!(&s.dialog, Some(Dialog::Shortcut { path: open, .. }) if *open == path) {
-                return;
-            }
-            let problem = match answer {
-                Ok(answer) if answer["cancelled"] == true => return s.close_dialog(tx),
-                Ok(answer) => {
-                    match (answer["hotkey"].as_str(), answer["unmodified_key"].as_str()) {
-                        (Some(keys), _) => match assign_shortcut(s, &path, keys) {
-                            Ok(()) => return s.close_dialog(tx),
-                            Err(problem) => problem,
-                        },
-                        (_, Some(key)) => with("ui.shortcut_modifier_required", &[("key", key)]),
-                        _ => answer["error"].as_str().unwrap_or_default().to_owned(),
-                    }
-                }
-                Err(error) => error,
-            };
-            s.dialog = Some(Dialog::Shortcut {
-                path,
-                waiting: false,
-                problem,
-            });
-        },
-    );
-}
-
-pub(crate) fn assign_shortcut(s: &mut App, path: &str, keys: &str) -> Result<(), String> {
-    let keys = if keys.trim().is_empty() {
-        "None"
-    } else {
-        keys.trim()
-    };
-    let taken =
-        |other: &&(&str, &str, &str)| other.1 != path && s.str(other.1).eq_ignore_ascii_case(keys);
-    if !keys.eq_ignore_ascii_case("none") {
-        if let Some((name, ..)) = SHORTCUTS.iter().find(taken) {
-            return Err(with("win.shortcut_taken", &[("name", &t(name))]));
-        }
-    }
-    s.set(path, json!(keys));
-    Ok(())
-}
-
 // Only Android has a keyboard and a reader that floats over other apps.
 
 /// Something Android has to allow first: what is missing, and the button that asks for it.
@@ -500,45 +232,26 @@ pub(crate) fn look_page(s: &App) -> El {
             .gap(24.0)
             .children(themes.map(picker))
     };
-    let keyboard = [
-        caption("win.language"),
-        combo(
-            s,
-            "general.ui_language",
-            &t("win.language"),
-            s.get("general.ui_language"),
-            vec![
-                choice("auto", t("win.same_as_system")),
-                choice("en", "English"),
-                choice("ar", "العربية"),
-            ],
-            true,
-            |s, value, _| s.set("general.ui_language", value),
-        ),
-        caption("win.caps_tap"),
-        pick(
-            s,
-            "general.capslock_behavior",
-            "win.caps_tap",
-            &[
-                ("preserve_tap", "win.caps_normal"),
-                ("always_off", "win.caps_off"),
-            ],
-            true,
-        ),
-        if shown("win.caps_tap") {
-            faint(t("win.caps_hint"))
-        } else {
-            nothing()
-        },
-    ];
+    let language = [combo(
+        s,
+        "general.ui_language",
+        &t("win.language"),
+        s.get("general.ui_language"),
+        vec![
+            choice("auto", t("win.same_as_system")),
+            choice("en", "English"),
+            choice("ar", "العربية"),
+        ],
+        true,
+        |s, value, _| s.set("general.ui_language", value),
+    )];
     flow(
         s,
         [
             section(
                 s,
                 "win.theme",
-                "",
+                "palette",
                 [
                     row()
                         .w_full()
@@ -549,8 +262,8 @@ pub(crate) fn look_page(s: &App) -> El {
                 ],
             ),
             half(
-                ["win.language_keyboard", "win.starting"],
-                section(s, "win.language_keyboard", "keys", keyboard),
+                ["win.language", "win.starting"],
+                section(s, "win.language", "book", language),
                 section(
                     s,
                     "win.starting",

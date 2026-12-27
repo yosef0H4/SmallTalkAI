@@ -1,7 +1,7 @@
 //! The emoji: their groups, finding one by what people call it in English and Arabic, and which
 //! are used most. The lists are the Android keyboard's, and so is the way it searches
 //! (`EmojiSearch.kt`, `EmojiUses.kt`).
-use crate::words::{fold, is_arabic};
+use smalltalkai::words::{fold, is_arabic};
 use std::collections::{HashMap, HashSet};
 
 macro_rules! asset {

@@ -1,9 +1,84 @@
 //! Words: which there are, how likely each is after the ones before it, and what a typed one was
 //! probably meant to be. The Android keyboard's engine, for its word lists and models, without
-//! what it learns about its user.
+//! what it learns about its user. The keyboard in VR and the typing box both suggest from here.
 use anyhow::{ensure, Context, Result};
-use std::path::Path;
+use std::collections::HashSet;
+use std::ops::Range;
+use std::path::{Path, PathBuf};
 use unicode_normalization::UnicodeNormalization;
+
+/// The word lists: beside the program when it is installed, in the source folder otherwise.
+pub fn folder() -> Option<PathBuf> {
+    let program = std::env::current_exe().ok()?;
+    let beside = program.with_file_name("words");
+    let source = |folder: &Path| folder.join("android/keyboard/src/main/assets/dict");
+    std::iter::once(beside)
+        .chain(program.ancestors().map(source))
+        .find(|folder| folder.join("en_words.txt").is_file())
+}
+
+/// The word at the end of a text, as far as it is typed.
+pub fn typing(text: &str) -> &str {
+    let from = text
+        .char_indices()
+        .rev()
+        .take_while(|(_, c)| c.is_alphabetic() || *c == '\'')
+        .last()
+        .map_or(text.len(), |(at, _)| at);
+    text[from..].trim_start_matches('\'')
+}
+
+/// The words of a text, without what is part of a name, an address or a number.
+pub fn words_in(text: &str) -> Vec<Range<usize>> {
+    let part = |c: char| c.is_alphabetic() || c == '\'';
+    let mut found = Vec::new();
+    let mut from = 0;
+    while let Some(start) = text[from..].find(part).map(|at| from + at) {
+        let end = text[start..]
+            .find(|c| !part(c))
+            .map_or(text.len(), |at| start + at);
+        from = end;
+        let glue = |c: char| c.is_numeric() || "@#_/\\&".contains(c);
+        let mut after = text[end..].chars();
+        let next = after.next();
+        // "example.com" and "1.5k", but not the end of a sentence.
+        let dot = |c: Option<char>, beyond: Option<char>| {
+            c.is_some_and(|c| ".:".contains(c)) && beyond.is_some_and(char::is_alphanumeric)
+        };
+        let mut before = text[..start].chars().rev();
+        let last = before.next();
+        if next.is_some_and(glue)
+            || last.is_some_and(glue)
+            || dot(next, after.next())
+            || dot(last, before.next())
+        {
+            continue;
+        }
+        let word = text[start..end].trim_matches('\'');
+        if !word.is_empty() {
+            let start =
+                start + text[start..end].len() - text[start..end].trim_start_matches('\'').len();
+            found.push(start..start + word.len());
+        }
+    }
+    found
+}
+
+/// Sounds and chat words that no word list has, and that are meant as they are written.
+const SOUNDS: &str = "hm hmm mhm mm mmm uh um uhm huh hah heh hehe haha teehee shh psst pfft tsk ew eww \
+    aw aww ow oww ooh aah ahh ohh oof oops whoops phew whew yay yeet nah yep yup nope blep mlem bleh \
+    meh mew nya nyan rawr grr brr boop owo uwu sus bruh welp whoa woah gah argh ugh yikes \
+    ايش وش ليش وين شلون شلونك هسه ياخي يلا مو مب زين كيفك هلا هاه اوه";
+
+/// Whether it is written for its sound, such as "nooo" and "haha".
+fn is_sound(folded: &str) -> bool {
+    let letters: Vec<char> = folded.chars().collect();
+    let long = letters
+        .windows(3)
+        .any(|three| three.iter().all(|c| *c == three[0]));
+    let again = letters.len() >= 4 && letters.iter().skip(2).zip(&letters).all(|(a, b)| a == b);
+    long || again
+}
 
 /// How the words that are never offered are written in their list (FNV-1a over UTF-16).
 fn hash(folded: &str) -> u64 {
@@ -103,7 +178,7 @@ impl Strings {
 }
 
 /// What comes before a word: the start of a sentence, a word nobody knows, or a word of the list.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum Before {
     #[default]
     Start,
@@ -172,6 +247,8 @@ pub struct Words {
     after_one: Followers,
     pairs: Vec<u64>,
     after_two: Followers,
+    /// Known, but never offered: what people write in chats.
+    meant: HashSet<String>,
 }
 
 fn weight(tier: u8) -> f64 {
@@ -203,7 +280,11 @@ impl Words {
         let list = String::from_utf8(read(format!("{language}_words.txt"))?)?;
         let blocked = std::fs::read_to_string(folder.join("blocked.txt")).unwrap_or_default();
         let model = read(format!("{language}_ngrams.bin"))?;
-        Self::new(&list, &blocked, &model)
+        let mut words = Self::new(&list, &blocked, &model)?;
+        let chat = std::fs::read_to_string(folder.join("pack_slang.txt")).unwrap_or_default();
+        let chat = chat.lines().filter_map(|line| line.split('\t').next());
+        words.meant.extend(chat.map(fold));
+        Ok(words)
     }
 
     pub fn new(list: &str, blocked: &str, model: &[u8]) -> Result<Self> {
@@ -231,6 +312,7 @@ impl Words {
             after_one: Followers::default(),
             pairs: Vec::new(),
             after_two: Followers::default(),
+            meant: SOUNDS.split_whitespace().map(fold).collect(),
         };
         for (folded, tier, spelled) in &entries {
             words.folded.push(folded);
@@ -288,6 +370,9 @@ impl Words {
 
     pub fn len(&self) -> usize {
         self.tiers.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.tiers.is_empty()
     }
     pub fn spelled(&self, at: usize) -> &str {
         self.spelled.get(at)
@@ -349,6 +434,29 @@ impl Words {
             likely = self.after_two.likelihood(pair, word, likely);
         }
         -likely.ln() as f32
+    }
+
+    /// The two words before the one being written at the end of a text.
+    pub fn behind(&self, text: &str) -> Behind {
+        let mut found = [Before::Start; 2];
+        let mut rest = text[..text.len() - typing(text).len()].trim_end();
+        for place in found.iter_mut().rev() {
+            let word = rest.rsplit(char::is_whitespace).next().unwrap_or_default();
+            if word.is_empty() || word.ends_with(['.', '!', '?', '؟', '…']) {
+                break;
+            }
+            *place = self.before(word.trim_matches(|c: char| !c.is_alphanumeric()));
+            rest = rest[..rest.len() - word.len()].trim_end();
+        }
+        found.into()
+    }
+    /// What may come at the end of a text: the word being typed, or the next one after a space.
+    pub fn after(&self, text: &str, limit: usize) -> Vec<String> {
+        let behind = self.behind(text);
+        match typing(text) {
+            "" => self.next(behind, limit),
+            typed => self.suggest(typed, behind, limit),
+        }
     }
 
     /// The words most likely to come next.
@@ -470,10 +578,30 @@ impl Words {
         found
     }
 
+    /// Whether it is right although the list does not have it.
+    fn is_meant(&self, folded: &str) -> bool {
+        // Arabic writes "and", "so", "with", "for", "like" and "the" as part of the next word.
+        const JOINED: [&str; 11] = [
+            "وال", "فال", "بال", "كال", "ال", "لل", "و", "ف", "ب", "ك", "ل",
+        ];
+        self.meant.contains(folded)
+            || is_sound(folded)
+            || self.find(folded).is_none()
+                && JOINED.iter().any(|joined| {
+                    let rest = folded.strip_prefix(joined).unwrap_or_default();
+                    // A rare or short word is more likely a slip that happens to begin like this.
+                    let common = |at: usize| self.tiers[at] <= 35;
+                    rest.chars().count() >= 4 && self.find(rest).is_some_and(common)
+                })
+    }
+
     /// What Space should write instead of the typed word, if anything.
     pub fn correct(&self, typed: &str, behind: Behind) -> Option<String> {
         let folded = fold(typed);
         if folded.chars().count() < 2 || typed.chars().any(|c| !c.is_alphabetic() && c != '\'') {
+            return None;
+        }
+        if self.is_meant(&folded) {
             return None;
         }
         // Capitals inside a word are meant.
@@ -646,28 +774,27 @@ impl<'a> Bytes<'a> {
 }
 
 #[cfg(test)]
-pub mod tests {
+mod tests {
     use super::*;
-    use crate::glide::Engine;
-    use std::sync::{Arc, OnceLock};
+    use std::sync::OnceLock;
 
-    pub fn folder() -> std::path::PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../android/keyboard/src/main/assets/dict")
+    fn folder() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("android/keyboard/src/main/assets/dict")
     }
-    pub fn english() -> &'static Arc<Engine> {
-        static WORDS: OnceLock<Arc<Engine>> = OnceLock::new();
-        WORDS.get_or_init(|| Arc::new(Engine::new(Words::load(&folder(), "en").unwrap())))
+    fn english() -> &'static Words {
+        static WORDS: OnceLock<Words> = OnceLock::new();
+        WORDS.get_or_init(|| Words::load(&folder(), "en").unwrap())
     }
-    pub fn arabic() -> &'static Arc<Engine> {
-        static WORDS: OnceLock<Arc<Engine>> = OnceLock::new();
-        WORDS.get_or_init(|| Arc::new(Engine::new(Words::load(&folder(), "ar").unwrap())))
+    fn arabic() -> &'static Words {
+        static WORDS: OnceLock<Words> = OnceLock::new();
+        WORDS.get_or_init(|| Words::load(&folder(), "ar").unwrap())
     }
 
     const START: Behind = (Before::Start, Before::Start);
 
     #[test]
     fn slips_are_corrected_and_meant_words_stay() {
-        let words = &english().words;
+        let words = english();
         for (typed, meant) in [
             ("teh", "the"),
             ("becuase", "because"),
@@ -687,8 +814,31 @@ pub mod tests {
     }
 
     #[test]
+    fn sounds_and_chat_words_stay() {
+        let words = english();
+        let meant =
+            "lol gg afk hmm hmmm owo hehe hahaha oof yay yeet sooo nooo thx ur ofc ew shh sus btw";
+        for typed in meant.split(' ') {
+            assert_eq!(words.correct(typed, START), None, "{typed}");
+        }
+        let words = arabic();
+        for typed in ["وبيته", "فالبيت", "ايش", "هههه", "شكراااا"] {
+            assert_eq!(words.correct(typed, START), None, "{typed}");
+        }
+        assert_eq!(words.correct("لاكن", START).as_deref(), Some("لكن"));
+    }
+
+    #[test]
+    fn words_are_found_without_names_and_addresses() {
+        let text = "Teh 'cat', don't: see example.com, @bob, a_b or u2. End.";
+        let found: Vec<&str> = words_in(text).into_iter().map(|at| &text[at]).collect();
+        assert_eq!(found, ["Teh", "cat", "don't", "see", "or", "End"]);
+        assert!(words_in("").is_empty() && words_in("' 12 '").is_empty());
+    }
+
+    #[test]
     fn suggestions_follow_the_words_before() {
-        let words = &english().words;
+        let words = english();
         assert_eq!(words.suggest("th", START, 3)[0], "the");
         let behind = (words.before("thank"), words.before("you"));
         assert!(words
@@ -704,8 +854,22 @@ pub mod tests {
     }
 
     #[test]
+    fn a_text_is_continued_at_its_end() {
+        let words = english();
+        assert_eq!(typing("I don't"), "don't");
+        assert_eq!(typing("said 'hel"), "hel");
+        assert_eq!(typing("done. "), "");
+        // The word being typed, and after a space the one that usually follows.
+        assert!(words.after("nice to me", 3).contains(&"meet".to_owned()));
+        assert_eq!(words.after("how are ", 3)[0], "you");
+        // A sentence that ended says nothing about the next one.
+        assert_eq!(words.behind("how are. "), START);
+        assert_eq!(words.behind(""), START);
+    }
+
+    #[test]
     fn arabic_is_found_without_its_hamza() {
-        let words = &arabic().words;
+        let words = arabic();
         let at = words.find(&fold("أحمد")).unwrap();
         assert_eq!(words.find(&fold("احمد")), Some(at));
         assert!(!words.suggest("السل", START, 3).is_empty());

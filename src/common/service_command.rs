@@ -46,6 +46,11 @@ pub enum ServiceCommand {
         #[arg(value_enum, default_value = "toggle")]
         state: Switch,
     },
+    /// Turn live talking on or off: another voice says what you say
+    LiveTalk {
+        #[arg(value_enum, default_value = "toggle")]
+        state: Switch,
+    },
     /// Keep the subtitles in place ("on"), or let them be moved ("off")
     SubtitlesLock {
         #[arg(value_enum, default_value = "toggle")]
@@ -140,6 +145,7 @@ impl From<ServiceCommand> for ShellCommand {
             C::LastDelivery => Self::LastDelivery,
             C::ShowShortcuts => Self::ShowShortcuts,
             C::Subtitles { state } => Self::Subtitles { on: state.wanted() },
+            C::LiveTalk { state } => Self::LiveTalk { on: state.wanted() },
             C::SubtitlesLock { state } => Self::SubtitlesLock {
                 locked: state.wanted(),
             },

@@ -21,8 +21,6 @@ pub enum Button {
     Repeat,
     Backspace,
     Enter,
-    /// Writes for the chat of a game that has one apart from its text boxes, or not any more.
-    Chat,
     All,
     Copy,
     Paste,
@@ -126,15 +124,14 @@ impl Layout {
         }
         if on.edit || more {
             new.line = Some(Rect::new(EDGE + 5.0, y + 5.0, ROW - 10.0, 62.0));
-            let mut edit = vec![Button::Backspace, Button::Enter];
-            if on.has_chat {
-                edit.push(Button::Chat);
-            }
-            edit.extend([Button::Undo, Button::Paste]);
-            if !on.chat {
-                // The chat has nothing to copy from.
-                edit.extend([Button::Copy, Button::All]);
-            }
+            let edit = [
+                Button::Backspace,
+                Button::Enter,
+                Button::Undo,
+                Button::Paste,
+                Button::Copy,
+                Button::All,
+            ];
             new.row(&edit, 0.0, y + 72.0, 116.0);
             y += 188.0;
         }
@@ -184,11 +181,8 @@ pub struct On {
     pub ease: u32,
     /// There is something to correct.
     pub edit: bool,
-    /// The moving bars, or "Writing…", while dictating.
+    /// The moving bars, or "Transcribing…", while dictating.
     pub talk: Option<String>,
-    /// The game in front has a chat, and the text goes there.
-    pub has_chat: bool,
-    pub chat: bool,
     /// Where the text goes, shown while there is none.
     pub target: String,
     /// The end of the text, or something the user should know.
@@ -343,7 +337,7 @@ impl Buttons {
                 (&on.line, colors.ink)
             };
             let first = line.chars().find(|c| c.is_alphabetic());
-            let place = if first.is_some_and(crate::words::is_arabic) {
+            let place = if first.is_some_and(smalltalkai::words::is_arabic) {
                 Place::End
             } else {
                 Place::Start
@@ -378,9 +372,7 @@ impl Buttons {
             Button::Repeat if talking => (&pictures::CLOSE, String::new(), false),
             Button::Repeat => (&pictures::REPEAT, String::new(), false),
             Button::Backspace => (&pictures::DELETE, String::new(), false),
-            Button::Enter if on.chat => (&pictures::SEND, String::new(), false),
             Button::Enter => (&pictures::ENTER, String::new(), false),
-            Button::Chat => (&pictures::CHAT, String::new(), on.chat),
             Button::All => (&pictures::SELECT, String::new(), false),
             Button::Copy => (&pictures::COPY, String::new(), false),
             Button::Paste => (&pictures::PASTE, String::new(), false),
@@ -520,8 +512,6 @@ mod tests {
                 edit,
                 subtitles,
                 line: "Are you coming too?".into(),
-                chat: edit,
-                has_chat: edit,
                 keyboard: more,
                 ..Default::default()
             };
@@ -537,8 +527,7 @@ mod tests {
             assert_eq!(layout.buttons[..5], first.buttons);
             let has = |button| layout.buttons.iter().any(|(one, _)| *one == button);
             assert_eq!(has(Button::Backspace), edit || more);
-            assert_eq!(has(Button::Chat), edit);
-            assert_eq!(has(Button::Copy), more && !edit);
+            assert_eq!(has(Button::Copy), edit || more);
             assert_eq!(has(Button::Larger), subtitles);
             assert_eq!(has(Button::Wear(Wrist::Off)), more);
             assert_eq!(has(Button::Lock) && has(Button::Turn), more);

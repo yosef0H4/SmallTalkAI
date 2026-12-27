@@ -44,6 +44,10 @@ fn find(id: &str) -> Option<&'static str> {
     own.or_else(|| EN.get(id)).map(String::as_str)
 }
 
+pub fn has(id: &str) -> bool {
+    find(id).is_some()
+}
+
 /// The text for `id`. Anything that is not an id, such as a device name, comes back as it is.
 pub fn t(id: &str) -> String {
     find(id).unwrap_or(id).to_owned()

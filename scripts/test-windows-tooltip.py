@@ -69,9 +69,9 @@ def private_desktop(mode):
     os.close(stdout_write)
     # The same per-installation name the shell and capture service derive.
     value = 0xCBF29CE484222325
-    for byte in root.encode():
+    for byte in os.path.join(root, "home").encode():
         value = (value ^ byte) * 0x100000001B3 % 2**64
-    instance = f"tooltip-profile-{value:016x}"
+    instance = f"smalltalkai-{value:016x}"
     return kernel, process, os.fdopen(stdin_write, "w", encoding="utf-8", buffering=1), \
         os.fdopen(stdout_read, encoding="utf-8"), instance
 

@@ -49,11 +49,12 @@ pub enum Dialog {
     AddLanguage {
         feature: &'static str,
     },
-    Engines {
-        feature: &'static str,
-    },
     AddApp,
     AddOverride,
+    /// A sentence for one press: a new one, or the one at this place.
+    Sentence {
+        at: Option<usize>,
+    },
     Shortcut {
         path: String,
         waiting: bool,
@@ -76,18 +77,20 @@ impl Dialog {
             Self::Welcome => 500.0,
             Self::Assign { .. } => 520.0,
             Self::AddLanguage { .. } => 360.0,
-            Self::Engines { .. } => 600.0,
-            Self::AddApp | Self::AddOverride => 440.0,
+            Self::AddApp | Self::AddOverride | Self::Sentence { .. } => 440.0,
             Self::Shortcut { .. } | Self::PageKeys { .. } => 400.0,
             Self::Cycle => 380.0,
             Self::Confirm { .. } => 430.0,
         }
     }
 }
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub enum Act {
     Exit,
     FactoryReset,
+    GetCuda,
+    RemoveCuda,
+    RemoveModel { feature: &'static str, id: String },
 }
 
 /// The microphone is open: for text, or only to look at the level.
@@ -120,6 +123,8 @@ pub struct App {
     pub assets: Value,
     pub reader: Value,
     pub outputs: Value,
+    /// The sentences for one press, which have a sound, and how far making them is.
+    pub sentences: Value,
     /// Whether subtitles are on, and the apps they can listen to.
     pub subtitles: Value,
     pub downloads: BTreeMap<String, Download>,
@@ -177,6 +182,8 @@ pub struct App {
     pub sampled: bool,
     /// The model choice being edited, saved by OK.
     pub draft: Value,
+    #[cfg(not(target_os = "android"))]
+    pub typed_box: crate::say::Typed,
 }
 
 static DEFAULTS: LazyLock<Value> =
@@ -282,6 +289,7 @@ impl App {
             assets: Value::Null,
             reader: Value::Null,
             outputs: Value::Null,
+            sentences: Value::Null,
             subtitles: json!({}),
             downloads: BTreeMap::new(),
             events: (0, Value::Null),
@@ -324,6 +332,8 @@ impl App {
             adapters: None,
             sampled: false,
             draft: Value::Null,
+            #[cfg(not(target_os = "android"))]
+            typed_box: Default::default(),
         };
         app.load();
         if app.broken.is_none() && !app.flag("general.setup_done") {
@@ -332,9 +342,12 @@ impl App {
         app
     }
 
+    pub fn wake_with(&mut self, waker: Waker) {
+        *self.post.waker.lock().expect("waker") = Some(waker);
+    }
     /// Runs once the window exists: the slower facts, and a watch on the settings file.
     pub fn start(&mut self, waker: Waker) {
-        *self.post.waker.lock().expect("waker") = Some(waker);
+        self.wake_with(waker);
         self.refresh();
         if crate::platform::headless() {
             return;
@@ -378,7 +391,7 @@ impl App {
             s.keep(answer, |s, value| s.assets = value)
         });
     }
-    fn keep(&mut self, answer: Result<Value, String>, store: impl FnOnce(&mut Self, Value)) {
+    pub fn keep(&mut self, answer: Result<Value, String>, store: impl FnOnce(&mut Self, Value)) {
         match answer {
             Ok(value) => store(self, value),
             Err(error) => self.fail(error),
@@ -437,18 +450,14 @@ impl App {
             serde_json::from_value(self.get("general.ui_language").clone()).unwrap_or_default();
         words::set_arabic(smalltalkai::localization::state(language)["locale"] == "ar");
     }
-    /// Where `key` is kept: once for the general voice, and once for each language's own.
+    /// Where `key` is kept for reading aloud: in the general voice and in each language's own.
     pub fn voice_paths(&self, key: &str) -> Vec<String> {
         const BASE: &str = "reading.speech.selection";
-        let languages = self.get("reading.speech.selection.languages").as_object();
-        let mut paths = vec![format!("{BASE}.single.{key}")];
-        paths.extend(
-            languages
-                .into_iter()
-                .flat_map(|all| all.keys())
-                .map(|language| format!("{BASE}.languages.{language}.{key}")),
-        );
-        paths
+        let languages = self.get(BASE)["languages"].as_object();
+        let languages = languages.into_iter().flat_map(|all| all.keys());
+        std::iter::once(format!("{BASE}.single.{key}"))
+            .chain(languages.map(|language| format!("{BASE}.languages.{language}.{key}")))
+            .collect()
     }
     /// Whether any of `keys` is not what a new installation has.
     pub fn changed(&self, keys: &[&str]) -> bool {
@@ -457,6 +466,8 @@ impl App {
                 .voice_paths(voice)
                 .iter()
                 .any(|path| !same(self.get(path), &voice_default(voice))),
+            // No sentences is a choice of its own.
+            None if *key == "reading.say.phrases" => !self.get(key).is_null(),
             None => !same(self.get(key), at(&DEFAULTS, key)),
         })
     }
@@ -487,7 +498,12 @@ impl App {
     fn saved(&mut self, count: usize, answer: Result<(), String>) {
         self.unsaved = self.unsaved.saturating_sub(count);
         match answer {
-            Ok(()) if self.unsaved == 0 => self.say(words::t("win.saved")),
+            Ok(()) if self.unsaved == 0 => {
+                self.say(words::t("win.saved"));
+                if self.on_tab("win.say") {
+                    self.refresh_sentences();
+                }
+            }
             Ok(()) => {}
             Err(error) => {
                 self.fail(error);
@@ -590,6 +606,13 @@ impl App {
     pub fn close_dialog(&mut self, _: &mut Tx) {
         if self.dialog == Some(Dialog::Welcome) {
             self.set("general.setup_done", json!(true));
+            // Also after Esc or the X: this picks the graphics card or the processor.
+            self.run("first-run", Value::Null, |s, answer, _| {
+                s.load();
+                if let Err(error) = answer {
+                    s.fail(error);
+                }
+            });
         }
         self.dialog = None;
         self.open = None;
@@ -748,12 +771,8 @@ impl App {
                 .find(|job| job["phase"] == "failed")
                 .map(|job| job["error"].clone());
             if let Some(error) = failed.filter(|_| was) {
-                s.fail(
-                    error
-                        .as_str()
-                        .filter(|text| !text.is_empty())
-                        .unwrap_or(&words::t("assets.failed")),
-                );
+                let error = error.as_str().filter(|text| !text.is_empty());
+                s.fail(plain(error.unwrap_or("assets.failed")));
             }
             if s.working() {
                 tx.wake_after(Duration::from_millis(400));
@@ -864,6 +883,9 @@ impl App {
     pub fn leave(&mut self) {
         self.dialog = None;
         crate::window::close(self);
+        self.leave_microphone();
+    }
+    pub fn leave_microphone(&mut self) {
         if let Some(recording) = self.recording.take() {
             recording.stop.store(true, Ordering::Relaxed);
             let _ = call(
@@ -929,7 +951,16 @@ fn explain(error: &anyhow::Error) -> String {
     error
         .downcast_ref::<ServiceError>()
         .and_then(|error| words::response(error.message_id.as_deref(), &error.message_args))
-        .unwrap_or_else(|| format!("{error:#}"))
+        .unwrap_or_else(|| plain(&format!("{error:#}")))
+}
+/// What the settings say about a failure: its own text, or what the error says after words that
+/// make clear that something did not work.
+fn plain(error: &str) -> String {
+    match error {
+        "capture service is offline" => words::t("ui.capture_service_is_offline.8eadca"),
+        id if words::has(id) => words::t(id),
+        detail => words::with("win.did_not_work", &[("detail", detail)]),
+    }
 }
 
 /// Saves in the order the changes were made. Changes that pile up are written together.

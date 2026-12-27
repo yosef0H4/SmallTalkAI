@@ -78,6 +78,19 @@ helpManager.DisableBindings()
 if capsController.count != 0
     Fail("shared CapsLock controller should unregister all bindings")
 
+; "Always off" must hold without any CapsLock shortcut, and end when it is no longer chosen.
+capsController.ApplyBehavior("always_off")
+capsController.ApplyBehavior("always_off")
+if !capsController.installed || capsController.count != 1
+    Fail("always off should watch CapsLock once even without shortcuts")
+manager.Configure("CapsLock+S", true, "always_off")
+manager.DisableBindings()
+if !capsController.installed
+    Fail("always off should outlive the last CapsLock shortcut")
+capsController.ApplyBehavior("preserve_tap")
+if capsController.installed || capsController.capslockBehavior != "preserve_tap"
+    Fail("CapsLock should be left alone when it works as normal")
+
 releaseManager := HotkeyManager(Down, Up, logger, capsController)
 releaseManager.Configure("CapsLock+F24", true, "preserve_tap")
 capsController.HandleCapsDown()
@@ -213,7 +226,7 @@ if SmallTalkAINoticeEndsSession(screenshotNotice)
 terminalNotice := Map(
     "kind", "notice",
     "session_id", 42,
-    "text", "I heard nothing",
+    "text", "No speech detected",
     "values", Map("terminal", "true")
 )
 if !SmallTalkAINoticeEndsSession(terminalNotice)

@@ -8,8 +8,13 @@ There is no command line on a phone.
 smalltalkai-ctl ping                      is the app running, and are subtitles on
 smalltalkai-ctl subtitles on|off|toggle
 smalltalkai-ctl subtitles-lock on|off|toggle
+smalltalkai-ctl live-talk on|off|toggle   another voice says what you say
 smalltalkai-ctl cancel                    stop voice typing
 smalltalkai-ctl reader-action read_selection
+smalltalkai-ctl settings say '{"text":"Hello"}'   say it like the typing window does
+smalltalkai-ctl settings say-stop
+smalltalkai-ctl settings say-phrases      the quick sentences, and which have their sound
+smalltalkai-ctl settings say-make         make the missing sounds
 ```
 
 These need the running app. A command that fails says why and has a nonzero exit code.
@@ -146,7 +151,7 @@ in file names or text remain data.
 Both `smalltalkai-ctl` and `smalltalkai-linux` have these commands. They start no audio or model.
 
 ```text
-smalltalkai-ctl assets list --for subtitles     also stt, tts or ocr
+smalltalkai-ctl assets list --for subtitles     also stt, tts, say or ocr
 smalltalkai-ctl assets install realtime_eou_120m-v1-q4_k.gguf
 smalltalkai-ctl assets install kokoro
 smalltalkai-ctl assets remove kokoro
@@ -158,8 +163,10 @@ folders. Installing changes no settings. To use a model, write its ID in the set
 | For | Setting |
 | --- | --- |
 | Subtitles | `subtitles.model`; left out is the recommended one |
+| Live talking | `live_talk.subtitles.model` hears you; `reading.live_talk.selection` is the voice |
 | Voice typing | `speech.language_models`, or `speech.single_model_filename` with `speech.selection_mode` `single_model` |
 | Reading aloud | `reading.speech.selection` |
+| Type to talk | `reading.say.selection`; left out is the same as reading aloud |
 | Text in images | `reading.ocr.selection` |
 
 An asset cannot be removed while it or one of its dependencies is assigned.
@@ -180,7 +187,7 @@ to the front.
 | For | In the `models` folder | What works |
 | --- | --- | --- |
 | Voice typing, subtitles | the file itself | `.gguf` for parakeet.cpp or CrispASR, Whisper `.bin` |
-| Reading aloud | `voices/<name>/` | Voices for sherpa-onnx: Piper and other VITS, Kokoro, Kitten |
+| Reading aloud | `voices/<name>/` | Voices for sherpa-onnx: Piper and other VITS, Kokoro. Phonon folders as downloaded from Hugging Face; some of these are for personal use only |
 | Text in images | `images/<name>/` | PaddleOCR as ONNX: one `det`, one `rec`, and the list of letters as `.txt` |
 
 The ID in the settings file is the file name, `voices/<name>` or `images/<name>`. The speakers of an

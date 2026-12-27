@@ -339,8 +339,6 @@ TALK, REPEAT, SUBTITLES, KEYBOARD, MORE = [(x, 89) for x in (140, 320, 440, 560,
 LEFT, RIGHT, FLOAT, OFF, RESET, LOCK = [(80 + 120 * at, 214) for at in range(6)]
 TURN, EASE = [(lambda part, x=x: (x + 304 * part, 330)) for x in (48, 408)]  # where the sliders are
 DELETE, ENTER, UNDO, PASTE, COPY, ALL = [(80 + 120 * at, 292) for at in range(6)]
-CHAT = (277, 292)  # where a game has one, and there are seven buttons
-SEND = (236, 292)  # in the chat, with five
 LARGER = (415, 404)
 UNIT, MARGIN = 156, 20
 WIDE, HIGH = 13 * UNIT + 2 * MARGIN, 952
@@ -352,7 +350,7 @@ def key(name):
     for row, (y, left) in ROWS.items():
         if len(name) == 1 and name in row:
             return MARGIN + (left + row.index(name) + 0.5) * UNIT, y + 56
-    at = {"target": (1.25, 60), "close": (12.5, 60), "talk": (1.25, 148), "repeat": (3, 148), "emoji": (5, 148),
+    at = {"close": (12.5, 60), "talk": (1.25, 148), "repeat": (3, 148), "emoji": (5, 148),
           "search": (1.5, 240), "found": (4.03, 148),
           "bar3": (8.21, 148), "more": (12.5, 148), "enter": (12, 552), "ctrl": (0.75, 776),
           "win": (2.125, 776), "space": (7, 776), "smaller": (0.55, 892), "larger": (1.65, 892),
@@ -869,42 +867,6 @@ def use(program):
     says()
     check(typed().strip() == service.hears, f"what is said goes into the game in front: {typed()!r}")
 
-    # VRChat too, and its chat only when that is wanted.
-    game = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    try:
-        game.bind(("127.0.0.1", 9000))
-    except OSError:
-        say("SKIP the chat: another program listens there")
-    else:
-        def chat_hears():
-            game.settimeout(1.5)
-            try:
-                while True:
-                    heard = game.recv(500)
-                    if b"/chatbox/input" in heard:
-                        return heard
-            except TimeoutError:
-                return b""
-
-        FRONT.write_text("VRChat")
-        time.sleep(0.5)
-        says()
-        check(typed().strip() == service.hears, f"also into VRChat: {typed()!r}")
-        check(chat_hears() == b"", "and not into its chat")
-        TYPED.write_text("")
-        click(buttons, CHAT)
-        click(buttons, SEND)
-        heard = chat_hears()
-        check(service.hears.encode() in heard and typed() == "", f"unless its button is pressed: {heard!r}")
-        hands.grip("left", away["left"])
-        wait(lambda: not buttons.shown(), 2)
-        for letter in "hi":
-            click(keyboard, key(letter))
-        time.sleep(3.6)  # the chat takes no messages faster
-        click(keyboard, key("enter"))
-        heard = chat_hears()
-        check(b"hi\0" in heard, f"the keyboard writes there too: {heard!r}")
-        click(keyboard, key("target"))
     FRONT.unlink()
     hands.grip("left", away["left"])
     wait(lambda: not buttons.shown(), 2)

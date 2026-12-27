@@ -265,6 +265,142 @@ pub fn status() -> Option<Value> {
     existing_reader_state(json!({"op":"status"}))
 }
 
+/// Says what was typed into the box.
+pub fn say(text: &str) -> Result<()> {
+    preflight("say")?;
+    let keep = is_phrase(&crate::config::AppConfig::load()?, text);
+    local_request(json!({"op":"say","text":text,"keep":keep})).map(|_| ())
+}
+/// The text with the sentences that come with the app. On the phone they are for people who stand
+/// in front of you and see you type.
+pub const fn own_phrases() -> &'static str {
+    if cfg!(target_os = "android") {
+        "say.phrases_phone"
+    } else {
+        "say.phrases"
+    }
+}
+/// The sentences the box offers: the user's, or those that come with the app.
+pub fn phrases(config: &crate::config::AppConfig) -> Vec<String> {
+    config.reading.say.phrases.clone().unwrap_or_else(|| {
+        let locale = crate::localization::resolve(config.general.ui_language);
+        crate::localization::translate(locale, own_phrases(), &[])
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    })
+}
+/// Puts `new` in the place of `old`. Without `old` it is added, `at` a place or last; without `new`
+/// the old one goes. Returns the place, so that it can come back there.
+pub fn change_phrase(all: &mut Vec<String>, old: &str, new: &str, at: Option<usize>) -> usize {
+    let (old, new) = (old.trim(), new.trim());
+    let find = |all: &[String], text: &str| {
+        let mut texts = all.iter();
+        texts.position(|one| !text.is_empty() && one.trim() == text)
+    };
+    let place = find(all, old);
+    if let Some(place) = place {
+        all.remove(place);
+    }
+    if let Some(there) = find(all, new) {
+        return there;
+    }
+    let place = place.or(at).unwrap_or(all.len()).min(all.len());
+    if !new.is_empty() {
+        all.insert(place, new.to_owned());
+    }
+    place
+}
+/// Each sentence and whether its sound is ready. Sounds of another voice are deleted here.
+pub fn phrase_sounds(config: &crate::config::AppConfig) -> Vec<(String, bool)> {
+    use reader_core::phrases::{root, Phrases};
+    let phrases = phrases(config);
+    let sounds = Phrases::new(root(&data_dir()), &config.reading);
+    sounds.keep_only(&phrases);
+    phrases
+        .into_iter()
+        .map(|phrase| {
+            let ready = sounds.of(&phrase).ready();
+            (phrase, ready)
+        })
+        .collect()
+}
+/// The answer about the sentences: which have their sound, and how far making the rest is.
+pub fn phrases_answer(sounds: Vec<(String, bool)>, making: Value) -> Value {
+    let phrases = sounds
+        .into_iter()
+        .map(|(text, ready)| json!({"text":text,"ready":ready}))
+        .collect::<Vec<_>>();
+    json!({"phrases":phrases,"making":making})
+}
+/// Where the sound of `text` is kept, if it is one of the sentences.
+pub fn kept_phrase(text: &str) -> Result<Option<reader_core::phrases::Phrase>> {
+    use reader_core::phrases::{root, Phrases};
+    let config = crate::config::AppConfig::load()?;
+    if !is_phrase(&config, text) {
+        return Ok(None);
+    }
+    let phrase = Phrases::new(root(&data_dir()), &config.reading).of(text);
+    phrase.begin()?;
+    Ok(Some(phrase))
+}
+fn is_phrase(config: &crate::config::AppConfig, text: &str) -> bool {
+    let all = phrases(config);
+    all.iter().any(|phrase| phrase.trim() == text.trim())
+}
+/// Makes the sound of every sentence that has none.
+pub fn say_make() -> Result<()> {
+    let texts: Vec<String> = phrase_sounds(&crate::config::AppConfig::load()?)
+        .into_iter()
+        .filter_map(|(phrase, ready)| (!ready).then_some(phrase))
+        .collect();
+    if texts.is_empty() {
+        return Ok(());
+    }
+    preflight("say")?;
+    local_request(json!({"op":"say_make","texts":texts})).map(|_| ())
+}
+/// What the typing box shows. `watched` keeps the tooltip from showing the same.
+pub fn say_status(watched: bool) -> Option<Value> {
+    existing_reader_state(json!({"op":"say_status","watched":watched}))
+}
+/// Loads the voice of the typing box, so its first words come at once.
+pub fn say_prepare() -> Result<()> {
+    phrase_sounds(&crate::config::AppConfig::load()?);
+    preflight("say")?;
+    local_request(json!({"op":"say_prepare","window":std::process::id()})).map(|_| ())
+}
+pub fn say_stop() -> Result<()> {
+    stop(json!({"op":"action","action":"say-stop"}))
+}
+/// Never starts the Reader only to stop something.
+fn stop(request: Value) -> Result<()> {
+    if reader_core::local_ipc::connect(&data_dir()).is_err() {
+        return Ok(());
+    }
+    local_request(request).map(|_| ())
+}
+/// Loads the voice of live talking and opens its outputs. Answers with what the user should know
+/// about those, if anything.
+pub fn live_talk_start() -> Result<Option<String>> {
+    preflight("live_talk")?;
+    live_request(json!({"op":"live_talk_start","window":std::process::id()}))
+}
+/// Says a piece of what the user is saying right now. Answers as `live_talk_start` does.
+pub fn live_talk(text: &str) -> Result<Option<String>> {
+    live_request(json!({"op":"live_talk","text":text}))
+}
+fn live_request(request: Value) -> Result<Option<String>> {
+    let reply = local_request(request)?;
+    let known = reply["message"]
+        .as_str()
+        .filter(|text| text.starts_with("say."));
+    Ok(known.map(str::to_owned))
+}
+pub fn live_talk_stop() -> Result<()> {
+    stop(json!({"op":"live_talk_stop"}))
+}
+
 pub fn preview_voice_rms(session_id: u64) -> f32 {
     existing_reader_state(json!({"op":"preview_voice_level","session_id":session_id}))
         .and_then(|state| state["rms"].as_f64())
@@ -371,6 +507,29 @@ fn feature_activity_text(
         append_chunk_counter(&mut line, status);
     }
     Some(line)
+}
+
+/// How loud the computer's voice is while it is heard: read aloud, or from the typing box while
+/// that is not in front.
+pub fn voice_loudness(status: &Value) -> Option<f32> {
+    [Some(status), box_behind(status)]
+        .into_iter()
+        .flatten()
+        .filter(|status| {
+            matches!(
+                status["activity"]["phase"].as_str(),
+                Some("reading" | "playing")
+            )
+        })
+        .map(|status| status["level"].as_f64().unwrap_or_default() as f32)
+        .reduce(f32::max)
+}
+
+/// What the typing box says, unless it is in front and shows that itself.
+fn box_behind(status: &Value) -> Option<&Value> {
+    status
+        .get("say")
+        .filter(|say| !say.is_null() && status["say_watched"] != true)
 }
 
 /// Compose the local progress HUD so a transient notice never hides ongoing work.
@@ -504,6 +663,10 @@ pub fn hud_text(
     if !models.is_empty() && !copy_selecting {
         lines.push(models);
     }
+    if let Some(say) = box_behind(status) {
+        let (text, _) = hud_text(say, locale, now_ms);
+        lines.extend((!text.is_empty()).then_some(text));
+    }
     let active = copy_selecting || !lines.is_empty();
     (lines.join("\n"), active)
 }
@@ -592,6 +755,25 @@ mod hud_formatter_tests {
     use serde_json::json;
 
     #[test]
+    fn a_sentence_is_changed_in_its_place_and_can_come_back() {
+        use crate::reader::change_phrase;
+        let mut all = ["one", "two", "three"].map(str::to_owned).to_vec();
+        assert_eq!(change_phrase(&mut all, "two", " 2 ", None), 1);
+        assert_eq!(all, ["one", "2", "three"]);
+        let place = change_phrase(&mut all, "2", "", None);
+        assert_eq!((all.join(" "), place), ("one three".into(), 1));
+        change_phrase(&mut all, "", "2", Some(place));
+        assert_eq!(all, ["one", "2", "three"]);
+        // Never the same sentence twice, and nothing else goes when it is not there any more.
+        change_phrase(&mut all, "2", "three", None);
+        assert_eq!(all, ["one", "three"]);
+        change_phrase(&mut all, "gone", "new", None);
+        change_phrase(&mut all, "", "one", None);
+        change_phrase(&mut all, "gone", "", None);
+        assert_eq!(all, ["one", "three", "new"]);
+    }
+
+    #[test]
     fn latest_model_events_are_distinct_and_do_not_repeat_current_voice_loading() {
         let mut status = json!({
             "activity": {"phase": "loading_voice", "model": "kokoro"},
@@ -604,16 +786,15 @@ mod hud_formatter_tests {
         let text = model_events_text(&status, Locale::En, 103);
         assert!(!text.contains("Kokoro"));
         assert!(
-            text.contains("English voice is loading")
-                && text.contains("Arabic text from pictures is loading")
+            text.contains("English voice is loading") && text.contains("Arabic OCR is loading")
         );
         assert!(!text.contains("Supertonic") && !text.contains("Paddle"));
         status["model_events"].as_array_mut().unwrap().push(json!(
             {"sequence": 4, "happened_unix_ms": 103, "feature": "ocr", "model": "paddle-ar-en", "language": "ar", "event": "loaded"}
         ));
         let text = model_events_text(&status, Locale::En, 104);
-        assert!(text.contains("Arabic text from pictures is ready"));
-        assert!(!text.contains("Arabic text from pictures is loading"));
+        assert!(text.contains("Arabic OCR is ready"));
+        assert!(!text.contains("Arabic OCR is loading"));
     }
 
     #[test]
@@ -625,10 +806,33 @@ mod hud_formatter_tests {
         );
         assert_eq!(model_event_text(&event, Locale::Ar), "العربية · الصوت جاهز");
         let unknown = json!({"feature": "ocr", "model": "secret-model", "language": "auto", "event": "loading"});
+        assert_eq!(model_event_text(&unknown, Locale::En), "OCR is loading…");
+    }
+
+    #[test]
+    fn the_typing_box_is_in_the_tooltip_only_while_it_is_not_in_front() {
+        let speaking = |text: &str, level: f32| {
+            json!({"state":"reading","chunk_text":text,"chunk":0,"chunk_total":2,"level":level,
+                "activity":{"phase":"reading","message_id":"reader.phase.reading"}})
+        };
+        let mut status = json!({"state":"idle","activity":{"phase":"idle"},"level":0.0});
+        assert_eq!(super::voice_loudness(&status), None);
+        status["say"] = speaking("One moment.", 0.5);
+        assert!(super::hud_text(&status, Locale::En, 0)
+            .0
+            .contains("One moment."));
+        assert_eq!(super::voice_loudness(&status), Some(0.5));
+        status["say_watched"] = json!(true);
         assert_eq!(
-            model_event_text(&unknown, Locale::En),
-            "Text from pictures is loading…"
+            super::hud_text(&status, Locale::En, 0),
+            (String::new(), false)
         );
+        assert_eq!(super::voice_loudness(&status), None);
+        // Reading aloud shows its own bars, and a pause is silent.
+        let mut reading = speaking("A page.", 0.2);
+        assert!(super::voice_loudness(&reading).is_some());
+        reading["activity"]["phase"] = json!("paused");
+        assert_eq!(super::voice_loudness(&reading), None);
     }
 
     #[test]
@@ -784,7 +988,7 @@ mod hud_formatter_tests {
         status["activity"]["message_id"] = json!("reader.phase.synthesizing");
         status["model_events"][0]["event"] = json!("loaded");
         let text = super::hud_text(&status, Locale::En, 101).0;
-        assert_eq!(text.lines().nth(1), Some("🔊 Making the voice… · English"));
+        assert_eq!(text.lines().nth(1), Some("🔊 Generating audio… · English"));
         assert_eq!(text.lines().nth(2), Some("English voice is ready"));
 
         status["state"] = json!("preparing");
@@ -814,10 +1018,7 @@ mod hud_formatter_tests {
             .contains("Text from the current page."));
         assert_eq!(text.lines().nth(1), Some("🔍 Getting the text…"));
         assert!(text.lines().nth(2).unwrap().starts_with("📄 Next page"));
-        assert_eq!(
-            text.lines().nth(3),
-            Some("English text from pictures is ready")
-        );
+        assert_eq!(text.lines().nth(3), Some("English OCR is ready"));
     }
 
     #[test]
@@ -868,11 +1069,16 @@ pub type Warn = Box<dyn Fn(&str) + Send + Sync>;
 
 fn preflight(name: &str) -> Result<bool> {
     use reader_core::routing::{Feature, SelectionMode};
-    let config = load()?;
+    let config = match name {
+        "say" => load()?.for_say(),
+        "live_talk" => load()?.for_live_talk(),
+        _ => load()?,
+    };
     let features: &[Feature] = match name {
         "copy_region" => &[Feature::Ocr],
         "read_region" => &[Feature::Ocr, Feature::Tts],
-        "read_text" | "read_selection" | "read_clipboard" | "listen_clipboard" => &[Feature::Tts],
+        "read_text" | "read_selection" | "read_clipboard" | "listen_clipboard" | "say"
+        | "live_talk" => &[Feature::Tts],
         _ => return Ok(true),
     };
     let keyboard = if features.iter().any(|f| match f {
@@ -974,6 +1180,14 @@ fn preflight(name: &str) -> Result<bool> {
     Ok(true)
 }
 pub fn action(name: &str, text: &str) -> Result<String> {
+    if name.starts_with("phrase_") {
+        let config = crate::config::AppConfig::load()?;
+        // Its keys may be pressed just after it was removed.
+        if let Some(phrase) = crate::shortcuts::phrase_of(&config, name) {
+            say(&phrase)?;
+        }
+        return Ok(String::new());
+    }
     preflight(name)?;
     if matches!(
         name,

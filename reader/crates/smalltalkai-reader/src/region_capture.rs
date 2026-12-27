@@ -233,7 +233,14 @@ mod tests {
                 self.0.display(),
                 body
             );
-            fs::write(&path, script).unwrap();
+            // Another program writes it. A child that another test starts right now would inherit
+            // the open file from here, and Linux runs no program that is still open for writing.
+            let written = Command::new("sh")
+                .args(["-c", "printf %s \"$1\" > \"$2\"", "sh", &script])
+                .arg(&path)
+                .status()
+                .unwrap();
+            assert!(written.success());
             fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
             path
         }

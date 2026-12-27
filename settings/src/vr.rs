@@ -8,32 +8,6 @@ use crate::words::t;
 use rune::El;
 use std::sync::LazyLock;
 
-pub const KEYS: &[&str] = &[
-    "vr.enabled",
-    "vr.wrist",
-    "vr.wrist_ease",
-    "vr.wrist_pose",
-    "vr.wrist_reach",
-    "vr.wrist_place",
-    "vr.wrist_turn",
-    "vr.float_place",
-    "vr.float_turn",
-    "vr.keyboard_size",
-    "vr.keyboard_width",
-    "vr.keyboard_transparency",
-    "vr.keyboard_bend",
-    "vr.keyboard_background",
-    "vr.keyboard_place",
-    "vr.keyboard_turn",
-    "vr.key_sound",
-    "vr.keyboard_bar",
-    "vr.typing_language",
-    "vr.subtitles",
-    "vr.subtitles_size",
-    "vr.subtitles_transparency",
-    "vr.subtitles_distance",
-    "vr.subtitles_height",
-];
 /// As on the phone, but by itself it follows this computer.
 const TYPING: [(&str, &str); 4] = [
     ("auto", "win.vr_typing_auto"),
@@ -75,7 +49,7 @@ pub fn page(s: &App) -> El {
             section(
                 s,
                 "win.vr_start",
-                "",
+                "headset",
                 [
                     note(t(help)),
                     toggle(s, "vr.enabled", "win.vr_on", *STEAMVR || on),
@@ -97,13 +71,14 @@ pub fn page(s: &App) -> El {
             section(
                 s,
                 "win.vr_keyboard",
-                "",
+                "keys",
                 [
                     labeled(
                         &t("win.typing_language"),
                         on,
                         pick(s, "vr.typing_language", "win.typing_language", &TYPING, on),
                     ),
+                    toggle(s, "vr.autocorrect", "win.autocorrect", on),
                     dial(s, "vr.keyboard_size", "win.vr_size", size, "%", on),
                     dial(
                         s,
@@ -137,13 +112,13 @@ pub fn page(s: &App) -> El {
             section(
                 s,
                 "win.vr_bar",
-                "",
+                "bar",
                 button_bar(s, "vr.keyboard_bar", "vr-bar", VR_BUTTONS),
             ),
             section(
                 s,
                 "win.vr_subtitles",
-                "",
+                "subs",
                 [
                     toggle(s, "vr.subtitles", "win.vr_subtitles_on", on),
                     dial(s, "vr.subtitles_size", "win.vr_size", size, "%", subtitles),

@@ -21,6 +21,8 @@ for %%F in (
   ahk\tests\ipc-smoke.ahk
   ahk\tests\typing-smoke.ahk
   ahk\tests\paste-latency-smoke.ahk
+  ahk\tests\paste-clipboard.ahk
+  ahk\tests\instant-typing-latency.ahk
   ahk\tests\localization-smoke.ahk
   ahk\tests\tray-smoke.ahk
   ahk\tests\text-transform-smoke.ahk

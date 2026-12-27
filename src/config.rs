@@ -1,4 +1,5 @@
 mod vr;
+pub use reader_core::config::{OWN_MICROPHONE, SYSTEM_DEFAULT};
 pub use vr::{BarKey, VrConfig, Wrist};
 
 use anyhow::{Context, Result};
@@ -347,6 +348,7 @@ pub struct AppConfig {
     pub output: OutputConfig,
     pub cleanup: CleanupConfig,
     pub subtitles: SubtitlesConfig,
+    pub live_talk: LiveTalkConfig,
     pub vr: VrConfig,
     pub diagnostics: DiagnosticsConfig,
     pub reading: reader_core::AppConfig,
@@ -540,6 +542,7 @@ pub struct GeneralConfig {
     pub toggle_cleanup_hotkey: String,
     pub subtitles_hotkey: String,
     pub subtitles_lock_hotkey: String,
+    pub live_talk_hotkey: String,
     pub retry_delivery_hotkey: String,
     pub show_shortcuts_hotkey: String,
     pub show_shortcuts_mode: ShortcutHintMode,
@@ -824,6 +827,41 @@ pub struct SubtitlesConfig {
     /// Keeps them where they are, and lets clicks through to what is behind them.
     pub locked: bool,
 }
+/// Live talking: the app says what the user says, with another voice. It listens and shows the
+/// words like the subtitles do, with choices of its own; how it speaks is in "reading".
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct LiveTalkConfig {
+    /// Shows the user's own words on the screen.
+    pub show_words: bool,
+    #[serde(deserialize_with = "own_subtitles")]
+    pub subtitles: SubtitlesConfig,
+}
+impl Default for LiveTalkConfig {
+    fn default() -> Self {
+        Self {
+            show_words: false,
+            // At the upper edge, away from the subtitles of the others.
+            subtitles: SubtitlesConfig {
+                source: SubtitleSource::Microphone,
+                lines: 2,
+                y: 16.0,
+                ..Default::default()
+            },
+        }
+    }
+}
+/// What is left out is as in the defaults above, not as for the other subtitles.
+fn own_subtitles<'de, D: serde::Deserializer<'de>>(from: D) -> Result<SubtitlesConfig, D::Error> {
+    use serde::de::Error;
+    let given = serde_json::Map::deserialize(from)?;
+    let mut all =
+        serde_json::to_value(LiveTalkConfig::default().subtitles).map_err(D::Error::custom)?;
+    for (key, value) in given {
+        all[key] = value;
+    }
+    serde_json::from_value(all).map_err(D::Error::custom)
+}
 /// Writes 42.6 instead of 42.599998474121094.
 fn tenths<S: serde::Serializer>(value: &f32, serializer: S) -> Result<S::Ok, S::Error> {
     serializer.serialize_f64((f64::from(*value) * 10.0).round() / 10.0)
@@ -923,6 +961,37 @@ impl Default for SubtitlesConfig {
     }
 }
 impl SubtitlesConfig {
+    fn validate(&self) -> Result<()> {
+        anyhow::ensure!(
+            SubtitlesConfig::TEXT_SIZE.contains(&self.text_size),
+            "subtitles.text_size must be in [8, 72]"
+        );
+        anyhow::ensure!(
+            SubtitlesConfig::LINES.contains(&self.lines),
+            "subtitles.lines must be in [1, 8]"
+        );
+        anyhow::ensure!(
+            SubtitlesConfig::TRANSPARENCY.contains(&self.transparency),
+            "subtitles.transparency must be in [0, 90]"
+        );
+        anyhow::ensure!(
+            SubtitlesConfig::EDGE_SIZE.contains(&self.edge_size),
+            "subtitles.edge_size must be in [2, 30]"
+        );
+        anyhow::ensure!(
+            self.box_opacity <= 100,
+            "subtitles.box_opacity must be in [0, 100]"
+        );
+        anyhow::ensure!(
+            [self.x, self.y].iter().all(|at| (0.0..=100.0).contains(at))
+                && (10.0..=100.0).contains(&self.width),
+            "subtitles.x and y must be in [0, 100] and width in [10, 100]"
+        );
+        if let Some(model) = &self.model {
+            validate_model_filename(model)?;
+        }
+        Ok(())
+    }
     /// The colours of settled words and of those that may still change.
     pub fn inks(&self) -> [u32; 2] {
         let behind = match self.edge {
@@ -947,6 +1016,7 @@ impl Default for AppConfig {
             output: Default::default(),
             cleanup: Default::default(),
             subtitles: Default::default(),
+            live_talk: Default::default(),
             vr: Default::default(),
             diagnostics: Default::default(),
             reading: crate::reader::defaults(),
@@ -980,6 +1050,7 @@ impl Default for GeneralConfig {
             toggle_cleanup_hotkey: "None".to_owned(),
             subtitles_hotkey: "None".to_owned(),
             subtitles_lock_hotkey: "None".to_owned(),
+            live_talk_hotkey: "None".to_owned(),
             retry_delivery_hotkey: "None".to_owned(),
             show_shortcuts_hotkey: if cfg!(windows) { "CapsLock" } else { "None" }.to_owned(),
             show_shortcuts_mode: ShortcutHintMode::Hold,
@@ -1146,6 +1217,13 @@ pub fn parakeet_native_library_candidates(runtime: &Path) -> Vec<PathBuf> {
 }
 
 impl AppConfig {
+    /// Everything that listens all the time: the subtitles, and live talking.
+    pub fn listeners(&self) -> [&SubtitlesConfig; 2] {
+        [&self.subtitles, &self.live_talk.subtitles]
+    }
+    pub fn listeners_mut(&mut self) -> [&mut SubtitlesConfig; 2] {
+        [&mut self.subtitles, &mut self.live_talk.subtitles]
+    }
     pub fn validate(&self) -> Result<()> {
         for (file, engine) in &self.speech.model_engines {
             anyhow::ensure!(
@@ -1188,45 +1266,17 @@ impl AppConfig {
         );
         anyhow::ensure!(
             !self.general.subtitles_hotkey.trim().is_empty()
-                && !self.general.subtitles_lock_hotkey.trim().is_empty(),
-            "subtitles_hotkey and subtitles_lock_hotkey must not be empty"
+                && !self.general.subtitles_lock_hotkey.trim().is_empty()
+                && !self.general.live_talk_hotkey.trim().is_empty(),
+            "subtitles_hotkey, subtitles_lock_hotkey and live_talk_hotkey must not be empty"
         );
         anyhow::ensure!(
             self.audio.gain > 0.0 && self.audio.gain <= 10.0,
             "audio_gain must be in (0, 10]"
         );
         self.vr.validate()?;
-        let subtitles = &self.subtitles;
-        anyhow::ensure!(
-            SubtitlesConfig::TEXT_SIZE.contains(&subtitles.text_size),
-            "subtitles.text_size must be in [8, 72]"
-        );
-        anyhow::ensure!(
-            SubtitlesConfig::LINES.contains(&subtitles.lines),
-            "subtitles.lines must be in [1, 8]"
-        );
-        anyhow::ensure!(
-            SubtitlesConfig::TRANSPARENCY.contains(&subtitles.transparency),
-            "subtitles.transparency must be in [0, 90]"
-        );
-        anyhow::ensure!(
-            SubtitlesConfig::EDGE_SIZE.contains(&subtitles.edge_size),
-            "subtitles.edge_size must be in [2, 30]"
-        );
-        anyhow::ensure!(
-            subtitles.box_opacity <= 100,
-            "subtitles.box_opacity must be in [0, 100]"
-        );
-        anyhow::ensure!(
-            [subtitles.x, subtitles.y]
-                .iter()
-                .all(|at| (0.0..=100.0).contains(at))
-                && (10.0..=100.0).contains(&subtitles.width),
-            "subtitles.x and y must be in [0, 100] and width in [10, 100]"
-        );
-        if let Some(model) = &subtitles.model {
-            validate_model_filename(model)?;
-        }
+        self.subtitles.validate()?;
+        self.live_talk.subtitles.validate().context("live_talk")?;
         anyhow::ensure!(
             self.audio.stop_grace_ms <= 10_000,
             "audio_stop_grace_ms must be in [0, 10000]"

@@ -4,11 +4,18 @@ use anyhow::Result;
 use crossbeam_channel::Sender;
 
 /// Sound arrives until this is dropped.
-pub struct SoundHandle(#[allow(dead_code)] Kind);
+pub struct SoundHandle(Kind);
 #[allow(dead_code)] // Held open until the subtitles end.
 enum Kind {
     Playing(platform::Stream),
     Microphone(super::audio::CaptureHandle),
+}
+
+impl SoundHandle {
+    /// Whether another microphone listens because the chosen one is not connected.
+    pub fn is_replacement(&self) -> bool {
+        matches!(&self.0, Kind::Microphone(handle) if handle.selection().using_default_fallback)
+    }
 }
 
 /// `microphone` is the one chosen for dictation.
@@ -108,10 +115,14 @@ mod platform {
             .spawn(move || {
                 let run = || -> Result<()> {
                     let _com = Com::start()?;
-                    let mut target = match &app {
-                        Some(app) => app_process(app, None),
-                        None => Some(std::process::id()),
+                    // Without an app, everything is heard but what this app says itself. That is the
+                    // reader, which often is no child of this process: whoever started it is gone.
+                    let find = |current| match &app {
+                        Some(app) => app_process(app, current),
+                        None => app_process("smalltalkai-reader", current)
+                            .or_else(|| Some(std::process::id())),
                     };
+                    let mut target = find(None);
                     let mut open = target
                         .map(|id| Loopback::open(id, app.is_some()))
                         .transpose()?;
@@ -119,14 +130,15 @@ mod platform {
                     let mut looked = Instant::now();
                     let mut samples = Vec::new();
                     while stopped.try_recv() == Err(mpsc::TryRecvError::Empty) {
-                        if let Some(app) = app.as_ref().filter(|_| looked.elapsed() >= LOOK_FOR_APP)
-                        {
+                        if looked.elapsed() >= LOOK_FOR_APP {
                             looked = Instant::now();
                             // The app was closed, started again, was not running yet, or another copy plays.
-                            let now = app_process(app, target);
+                            let now = find(target);
                             if now.is_some() && now != target {
                                 target = now;
-                                open = now.map(|id| Loopback::open(id, true)).transpose()?;
+                                open = now
+                                    .map(|id| Loopback::open(id, app.is_some()))
+                                    .transpose()?;
                             }
                         }
                         let Some(open) = &open else {

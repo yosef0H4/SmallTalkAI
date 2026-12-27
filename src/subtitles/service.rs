@@ -1,8 +1,10 @@
-//! Runs the subtitles inside the background service.
+//! Runs the subtitles, and live talking, inside the background service.
 use super::board::CAPTIONS;
 use super::live::{Caption, Live};
 use super::panel::{Look, Touched};
+use super::speaker::{self, Speaker};
 use super::window::Window;
+use super::Words;
 use crate::capture::computer_sound::{self, SoundHandle};
 use crate::capture::inference_supervisor::{nonzero_pid, WorkerConfig, WorkerSupervisor};
 use crate::capture::process::force_terminate_pid;
@@ -10,7 +12,8 @@ use crate::config::{AppConfig, SubtitlesConfig};
 use crate::localization::tr;
 use anyhow::{Context, Result};
 use crossbeam_channel::{bounded, select, unbounded, Receiver, Sender};
-use std::sync::{atomic::AtomicU32, Arc};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 const SAMPLES_PER_MS: usize = 16;
@@ -26,86 +29,160 @@ enum Command {
 #[derive(Debug)]
 pub enum News {
     Warning(String),
+    /// Live talking can be used now.
+    Ready,
     /// The user pressed the lock on the subtitles.
     Locked,
     /// The subtitles ended by themselves.
     Failed(String),
 }
 
+/// The window with the words. There is none while the user does not want to see their own.
+struct Screen {
+    words: Words,
+    window: Mutex<Option<Window>>,
+    news: Box<dyn Fn(News) + Send + Sync>,
+}
+impl Screen {
+    fn window(&self) -> std::sync::MutexGuard<'_, Option<Window>> {
+        self.window.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+    fn show(&self, caption: &Caption) {
+        if let Some(window) = &*self.window() {
+            window.show(caption.clone());
+        }
+        CAPTIONS.show(self.words, caption);
+    }
+    fn configure(self: &Arc<Self>, config: &AppConfig) -> Result<()> {
+        let look = Look::new(self.words.of(config), &tr("subtitles.move"));
+        let mut window = self.window();
+        if !self.words.shown(config) {
+            *window = None;
+        } else if let Some(window) = &*window {
+            window.set_look(look);
+        } else {
+            let screen = Arc::downgrade(self);
+            let words = self.words;
+            *window = Some(Window::spawn(look, move |touched| {
+                save(words, touched);
+                if let (Touched::Locked, Some(screen)) = (touched, screen.upgrade()) {
+                    (screen.news)(News::Locked);
+                }
+            })?);
+        }
+        Ok(())
+    }
+}
+/// The file is the only place this is kept. The service hears about the change.
+fn save(words: Words, touched: Touched) {
+    let saved = AppConfig::update(|config| {
+        let subtitles = words.of_mut(config);
+        match touched {
+            Touched::Moved(place, lines) => {
+                (subtitles.x, subtitles.y, subtitles.width) = (place.x, place.y, place.width);
+                subtitles.lines = lines as u32;
+            }
+            Touched::Locked => subtitles.locked = true,
+        }
+        Ok(())
+    });
+    if let Err(error) = saved {
+        tracing::warn!(%error, "saving where the subtitles are");
+    }
+}
+
+/// What is on now.
+#[derive(Default)]
+pub struct Listening([Option<Subtitles>; 2]);
+impl Listening {
+    pub fn slot(&mut self, words: Words) -> &mut Option<Subtitles> {
+        &mut self.0[words as usize]
+    }
+    pub fn is_on(&self, words: Words) -> bool {
+        self.0[words as usize].is_some()
+    }
+    /// "off" or "on", as the shells and Settings know it.
+    pub fn state(&self, words: Words) -> &'static str {
+        if self.is_on(words) {
+            "on"
+        } else {
+            "off"
+        }
+    }
+    pub fn running(&self) -> impl Iterator<Item = &Subtitles> {
+        self.0.iter().flatten()
+    }
+}
+
 pub struct Subtitles {
     commands: Option<Sender<Command>>,
-    window: Arc<Window>,
+    screen: Arc<Screen>,
     worker_pid: Arc<AtomicU32>,
     finished: Receiver<()>,
+    /// Ending one makes its model and voice fail. That is no news, and must not end the next one.
+    ended: Arc<AtomicBool>,
 }
 impl Subtitles {
-    pub fn start(config: &AppConfig, news: impl Fn(News) + Clone + Send + 'static) -> Result<Self> {
-        let worker = WorkerSupervisor::new(worker_config(config)?);
+    pub fn start(
+        words: Words,
+        config: &AppConfig,
+        news: impl Fn(News) + Clone + Send + Sync + 'static,
+    ) -> Result<Self> {
+        let ended = Arc::new(AtomicBool::new(false));
+        let over = Arc::clone(&ended);
+        let news = move |told| {
+            if !over.load(Ordering::Acquire) {
+                news(told);
+            }
+        };
+        let worker = WorkerSupervisor::new(worker_config(words, config)?);
         let worker_pid = worker.pid_tracker();
-        let window_news = news.clone();
-        let window = Arc::new(Window::spawn(look(config), move |touched| {
-            // The file is the only place this is kept. The service hears about the change.
-            let saved = AppConfig::update(|config| {
-                let subtitles = &mut config.subtitles;
-                match touched {
-                    Touched::Moved(place, lines) => {
-                        (subtitles.x, subtitles.y, subtitles.width) =
-                            (place.x, place.y, place.width);
-                        subtitles.lines = lines as u32;
-                    }
-                    Touched::Locked => subtitles.locked = true,
-                }
-                Ok(())
-            });
-            if let Err(error) = saved {
-                tracing::warn!(%error, "saving where the subtitles are");
-            }
-            if touched == Touched::Locked {
-                window_news(News::Locked);
-            }
-        })?);
+        let screen = Arc::new(Screen {
+            words,
+            window: Mutex::new(None),
+            news: Box::new(news.clone()),
+        });
+        screen.configure(config)?;
         let (commands, receiver) = unbounded();
         let (finished_tx, finished) = bounded(1);
         let running = Running {
             config: Box::new(config.clone()),
             worker,
-            window: Arc::clone(&window),
-            live: Live::new(streams(config)),
+            screen: Arc::clone(&screen),
+            live: live(words, config),
+            speaker: None,
+            words,
             shown: Caption::default(),
             session: 0,
+            missing: std::cell::Cell::new(false),
         };
         std::thread::Builder::new()
             .name("subtitles".into())
             .spawn(move || {
                 if let Err(error) = running.run(&receiver, &news) {
-                    tracing::warn!(%error, "subtitles ended");
+                    tracing::warn!(%error, ?words, "subtitles ended");
                     news(News::Failed(format!("{error:#}")));
                 }
                 let _ = finished_tx.send(());
             })?;
         Ok(Self {
             commands: Some(commands),
-            window,
+            screen,
             worker_pid,
             finished,
+            ended,
         })
     }
 
     pub fn configure(&self, config: &AppConfig) {
-        self.window.set_look(look(config));
+        if let Err(error) = self.screen.configure(config) {
+            tracing::warn!(%error, "the window of the subtitles");
+        }
         self.send(Command::Config(Box::new(config.clone())));
     }
     /// The output device or the microphone changed.
     pub fn sound_changed(&self) {
         self.send(Command::SoundChanged);
-    }
-    /// "off" or "on", as the shells and Settings know it.
-    pub fn state(running: Option<&Self>) -> &'static str {
-        if running.is_some() {
-            "on"
-        } else {
-            "off"
-        }
     }
     fn send(&self, command: Command) {
         if let Some(commands) = &self.commands {
@@ -115,13 +192,16 @@ impl Subtitles {
 }
 impl Drop for Subtitles {
     fn drop(&mut self) {
+        self.ended.store(true, Ordering::Release);
         // Goes away even if the pointer is on it.
-        self.window.set_look(Look {
-            locked: true,
-            ..Default::default()
-        });
-        self.window.show(Caption::default());
-        CAPTIONS.off();
+        if let Some(window) = self.screen.window().take() {
+            window.set_look(Look {
+                locked: true,
+                ..Default::default()
+            });
+            window.show(Caption::default());
+        }
+        CAPTIONS.off(self.screen.words);
         self.commands = None;
         // The thread may be waiting for a model that is loading or stuck.
         if self
@@ -137,46 +217,60 @@ impl Drop for Subtitles {
     }
 }
 
-fn look(config: &AppConfig) -> Look {
-    Look::new(&config.subtitles, &tr("subtitles.move"))
-}
-
-fn worker_config(config: &AppConfig) -> Result<WorkerConfig> {
-    let (path, device, threads) = super::choice(config)?;
-    let mut worker = WorkerConfig::for_model(config, &config.subtitles.language, path)?;
+fn worker_config(words: Words, config: &AppConfig) -> Result<WorkerConfig> {
+    let subtitles = words.of(config);
+    let (path, device, threads) =
+        super::choice(config, subtitles).with_context(|| words.text("missing"))?;
+    let mut worker = WorkerConfig::for_model(config, &subtitles.language, path)?;
     worker.inference_device = device;
-    if let Some((folder, card)) = crate::modules::subtitles_runtime(config, super::model(config)) {
+    if let Some((folder, card)) = crate::modules::subtitles_runtime(config, subtitles) {
         (worker.runtime_dir, worker.vulkan_adapter) = (folder, card);
     }
     worker.threads = threads;
+    // Subtitles run for hours, often beside a game.
+    worker.urgent = false;
     Ok(worker)
 }
 
-fn streams(config: &AppConfig) -> bool {
-    crate::models::streams(&config.model_dir_path().join(super::model(config)))
+fn live(words: Words, config: &AppConfig) -> Live {
+    let model = config.model_dir_path().join(super::model(words.of(config)));
+    let streams = crate::models::streams(&model);
+    match words {
+        Words::Others => Live::new(streams),
+        Words::Own => Live::telling(streams),
+    }
 }
 
 /// What needs another recording when it changes.
-fn sound(config: &AppConfig) -> (&SubtitlesConfig, &str) {
-    (&config.subtitles, &config.audio.preferred_device_id)
+fn sound(words: Words, config: &AppConfig) -> (&SubtitlesConfig, &str) {
+    (words.of(config), &config.audio.preferred_device_id)
 }
 
 struct Running {
     config: Box<AppConfig>,
     worker: WorkerSupervisor,
-    window: Arc<Window>,
+    words: Words,
+    screen: Arc<Screen>,
     live: Live,
+    /// Only live talking has one.
+    speaker: Option<Speaker>,
     shown: Caption,
     session: u64,
+    /// Whether the user knows that the chosen microphone is gone.
+    missing: std::cell::Cell<bool>,
 }
 impl Running {
     fn show(&mut self, caption: Caption) {
-        self.window.show(caption.clone());
-        CAPTIONS.show(caption.clone());
+        self.screen.show(&caption);
         self.shown = caption;
     }
-    fn run(mut self, commands: &Receiver<Command>, news: &impl Fn(News)) -> Result<()> {
-        CAPTIONS.show(Caption::default());
+    fn run(
+        mut self,
+        commands: &Receiver<Command>,
+        news: &(impl Fn(News) + Clone + Send + 'static),
+    ) -> Result<()> {
+        // The voice loads beside the model.
+        self.speak_from_now(news)?;
         let mut status_until = Some(self.load()?);
 
         let (mut handle, mut samples) = self.listen();
@@ -188,7 +282,10 @@ impl Running {
             // Asleep while it is quiet, except to put away the model and old text.
             let wait = if handle.is_none() {
                 TRY_AGAIN
-            } else if self.live.pending() || status_until.is_some() {
+            } else if self.live.pending()
+                || status_until.is_some()
+                || self.speaker.as_ref().is_some_and(Speaker::waits)
+            {
                 Duration::from_millis(100)
             } else if nonzero_pid(&self.worker.pid_tracker()).is_some() {
                 Duration::from_secs(5)
@@ -199,33 +296,39 @@ impl Running {
                 recv(commands) -> command => match command {
                     Ok(Command::Config(next)) => {
                         let listen = {
-                            let ((old, old_microphone), (new, microphone)) = (sound(&self.config), sound(&next));
+                            let ((old, old_microphone), (new, microphone)) =
+                                (sound(self.words, &self.config), sound(self.words, &next));
                             (old.source, &old.app, old_microphone) != (new.source, &new.app, microphone)
                         };
-                        let heard = |config: &AppConfig| {
-                            (super::model(config).to_owned(), config.subtitles.language.clone())
+                        let heard = |config| {
+                            let subtitles = self.words.of(config);
+                            (super::model(subtitles).to_owned(), subtitles.language.clone())
                         };
                         let changed = heard(&next) != heard(&self.config);
+                        let speaks = self.speaker.is_some() && speaker::differs(&self.config, &next);
                         self.config = next;
                         // An unchanged configuration leaves the running worker alone.
-                        self.worker.replace_config(worker_config(&self.config)?)?;
+                        self.worker.replace_config(worker_config(self.words, &self.config)?)?;
                         if listen {
                             // The old recording ends first: some devices allow only one.
                             drop(handle.take());
                             (handle, samples) = self.listen();
                         }
+                        if speaks {
+                            self.speak_from_now(news)?;
+                        }
                         if changed {
-                            self.live = Live::new(streams(&self.config));
+                            self.live = live(self.words, &self.config);
                             status_until = Some(self.load()?);
                             // Nobody wants to read what was said meanwhile.
                             samples.try_iter().for_each(drop);
                         } else if listen {
-                            self.live = Live::new(streams(&self.config));
+                            self.live = live(self.words, &self.config);
                         }
                     }
                     Ok(Command::SoundChanged) => {
                         // Windows moves computer sound along by itself.
-                        if cfg!(target_os = "linux") || self.config.subtitles.source == crate::config::SubtitleSource::Microphone {
+                        if cfg!(target_os = "linux") || self.words.of(&self.config).source == crate::config::SubtitleSource::Microphone {
                             drop(handle.take());
                             (handle, samples) = self.listen();
                         }
@@ -300,13 +403,16 @@ impl Running {
             if let Some(error) = failed {
                 failures += 1;
                 if failures == 3 {
-                    return Err(error).context(tr("subtitles.model_failed"));
+                    return Err(error).context(self.words.text("model_failed"));
                 }
                 tracing::warn!(%error, "subtitle pass failed");
                 self.live.failed();
             }
             if self.live.take_behind() && !std::mem::replace(&mut warned, true) {
-                news(News::Warning(tr("subtitles.slow")));
+                news(News::Warning(self.words.text("slow")));
+            }
+            if let Some(speaker) = &mut self.speaker {
+                speaker.hear(self.live.take_fresh(), self.live.quiet());
             }
             let caption = self.live.caption();
             if status_until.is_some_and(|until| Instant::now() >= until || !caption.is_empty()) {
@@ -319,9 +425,19 @@ impl Running {
         }
     }
 
+    /// Starts the voice of live talking, or starts it again with other settings.
+    fn speak_from_now(&mut self, news: &(impl Fn(News) + Clone + Send + 'static)) -> Result<()> {
+        if self.words == Words::Own {
+            self.speaker = None;
+            self.speaker = Some(Speaker::start(news.clone())?);
+        }
+        Ok(())
+    }
+
     /// Gets the chosen model ready, and tells until when to show that it is.
     fn load(&mut self) -> Result<Instant> {
         self.status(&tr("subtitles.loading"));
+        let words = self.words;
         let mut load = || {
             self.worker.warm_up(|| {})?;
             if self.live.streams() {
@@ -330,8 +446,8 @@ impl Running {
             }
             anyhow::Ok(())
         };
-        load().with_context(|| tr("subtitles.model_failed"))?;
-        let (hint, seconds) = if self.config.subtitles.locked {
+        load().with_context(|| words.text("model_failed"))?;
+        let (hint, seconds) = if self.words.of(&self.config).locked {
             ("subtitles.listening", 2)
         } else {
             ("subtitles.move", 5)
@@ -351,9 +467,23 @@ impl Running {
     fn listen(&self) -> (Option<SoundHandle>, Receiver<Vec<i16>>) {
         // Holds what arrives during a pass, up to a few minutes.
         let (tx, rx) = bounded(4096);
-        let (subtitles, microphone) = sound(&self.config);
-        match computer_sound::start(subtitles.source, &subtitles.app, microphone, tx) {
-            Ok(handle) => (Some(handle), rx),
+        let (subtitles, microphone) = sound(self.words, &self.config);
+        let source = match self.words {
+            Words::Others => subtitles.source,
+            Words::Own => crate::config::SubtitleSource::Microphone,
+        };
+        match computer_sound::start(source, &subtitles.app, microphone, tx) {
+            // Everybody would hear what another microphone hears.
+            Ok(handle) if self.words == Words::Own && handle.is_replacement() => {
+                if !self.missing.replace(true) {
+                    (self.screen.news)(News::Warning(tr("live_talk.no_microphone")));
+                }
+                (None, crossbeam_channel::never())
+            }
+            Ok(handle) => {
+                self.missing.set(false);
+                (Some(handle), rx)
+            }
             Err(error) => {
                 tracing::debug!(%error, "nothing to listen to yet");
                 (None, crossbeam_channel::never())

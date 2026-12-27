@@ -45,11 +45,13 @@ class SmallTalkAIShell {
         this.cleanupToggleHotkey := HotkeyManager(ObjBindMethod(this, "ToggleCleanupHotkey"), ObjBindMethod(this, "NoopHotkeyUp"), this.logger, this.capsController)
         this.subtitlesHotkey := HotkeyManager(ObjBindMethod(this, "Subtitles", "subtitles"), ObjBindMethod(this, "NoopHotkeyUp"), this.logger, this.capsController)
         this.subtitlesLockHotkey := HotkeyManager(ObjBindMethod(this, "Subtitles", "subtitles-lock"), ObjBindMethod(this, "NoopHotkeyUp"), this.logger, this.capsController)
+        this.liveTalkHotkey := HotkeyManager(ObjBindMethod(this, "Subtitles", "live-talk"), ObjBindMethod(this, "NoopHotkeyUp"), this.logger, this.capsController)
         this.retryDeliveryHotkey := HotkeyManager(ObjBindMethod(this, "RetryLastDelivery"), ObjBindMethod(this, "RetryReleased"), this.logger, this.capsController)
         this.showShortcutsHotkey := HotkeyManager(ObjBindMethod(this, "ShowShortcutsDown"), ObjBindMethod(this.capsController, "HideHint"), this.logger, this.capsController)
         this.readerHotkeys := Map()
         for key, action in Map("reader_read_selection", "read_selection", "reader_read_region", "read_region", "reader_copy_region", "copy_region", "reader_listen_clipboard", "listen_clipboard", "reader_read_along", "read_along")
             this.readerHotkeys[key] := HotkeyManager(ObjBindMethod(this, "NoopHotkeyUp"), ObjBindMethod(this, "ReaderAction", action), this.logger, this.capsController)
+        this.readerHotkeys["reader_say"] := HotkeyManager(ObjBindMethod(this, "NoopHotkeyUp"), ObjBindMethod(this, "OpenSay"), this.logger, this.capsController)
         this.retryShortcutHeld := false
         this.lastDeliveryText := ""
         this.lastDeliveryAt := 0
@@ -63,6 +65,7 @@ class SmallTalkAIShell {
     ApplyHotkeyConfig() {
         try {
             capsMode := this.config.Get("capslock_behavior", "preserve_tap")
+            this.capsController.ApplyBehavior(capsMode)
             releaseStops := this.config.Get("recording_mode", "hold") != "toggle"
             this.hotkeys.Configure(this.config.Get("record_hotkey", "CapsLock+S"), this.config.Bool("hotkey_enabled", true), capsMode, releaseStops)
             this.cancelHotkey.Configure(this.config.Get("cancel_hotkey", "CapsLock+X"), true, capsMode)
@@ -70,12 +73,21 @@ class SmallTalkAIShell {
             this.cleanupToggleHotkey.Configure(this.config.Get("toggle_cleanup_hotkey", "None"), true, capsMode)
             this.subtitlesHotkey.Configure(this.config.Get("subtitles_hotkey", "None"), true, capsMode)
             this.subtitlesLockHotkey.Configure(this.config.Get("subtitles_lock_hotkey", "None"), true, capsMode)
+            this.liveTalkHotkey.Configure(this.config.Get("live_talk_hotkey", "None"), true, capsMode)
             hint := this.config.Get("show_shortcuts_hotkey", "CapsLock")
             bareCaps := StrLower(Trim(hint)) = "capslock"
             this.holdShortcutHint := bareCaps || this.config.Get("show_shortcuts_mode", "hold") != "press"
             this.capsController.ConfigureHint(this.holdShortcutHint ? hint : "None", capsMode, this.config.Get("instance_id"))
             this.showShortcutsHotkey.Configure(bareCaps ? "None" : hint, true, capsMode, this.holdShortcutHint)
             this.retryDeliveryHotkey.Configure(this.config.Get("retry_delivery_hotkey", "CapsLock+V"), true, capsMode)
+            ; The user's sentences come and go, so each one gets its shortcut when it first has keys.
+            for key in this.config.values {
+                if SubStr(key, 1, 7) = "phrase_" && !this.readerHotkeys.Has(key)
+                    this.readerHotkeys[key] := HotkeyManager(ObjBindMethod(this, "ReaderAction", key), ObjBindMethod(this, "NoopHotkeyUp"), this.logger, this.capsController)
+            }
+            ; Free the old keys first: one sentence may take those of another.
+            for key, manager in this.readerHotkeys
+                manager.Configure("None", true, capsMode)
             for key, manager in this.readerHotkeys
                 manager.Configure(this.config.Get(key, "None"), true, capsMode)
         } catch Error as err {
@@ -118,16 +130,13 @@ class SmallTalkAIShell {
             this.Notice(UiText("notice.audioNotReady"), "warning")
             return
         }
+        ; Only for the picture of the window, when that is on.
         target := WinActive("A")
-        if !target {
-            this.Notice(UiText("notice.noTarget"), "warning")
-            return
-        }
         this.CancelSupersededShellWork()
         this.sessionId += 1
         session := this.sessionId
         this.activeRecordingSession := session
-        this.sessions[session] := target
+        this.sessions[session] := true
         this.pendingStarts[session] := true
         this.logger.Write("info", "hotkey down target_hwnd=" . target, session)
         this.ipc.CallService("start-recording --session-id " . session . " --target-window " . target, ObjBindMethod(this, "RecordingStarted", session))
@@ -225,7 +234,6 @@ class SmallTalkAIShell {
                     this.logger.Write("warning", "discarded transcript for unknown session", session)
                     return
                 }
-                target := this.sessions[session]
                 this.sessions.Delete(session)
                 text := this.TransformTranscript(event["text"])
                 text := SmallTalkAIFinalDeliveryPayload(text, this.config.Bool("trailing_space", true))
@@ -236,8 +244,7 @@ class SmallTalkAIShell {
                     this.lastDeliveryAt := (NumGet(clock, 0, "Int64") - 116444736000000000) // 10000
                 }
                 this.logger.Write("info", "transcript received chars=" . StrLen(text), session)
-                mode := this.DeliveryModeForWindow(target)
-                this.typist.Begin(session, target, text, this.config.Bool("paced_typing_enabled", false), this.config.Int("typing_speed_wpm", 2000), false, mode, this.config.Bool("preserve_clipboard", true))
+                this.typist.Begin(session, text, this.config.Bool("paced_typing_enabled", false), this.config.Int("typing_speed_wpm", 2000), false, ObjBindMethod(this, "DeliveryMode"), this.config.Bool("preserve_clipboard", true))
             case "notice":
                 this.Notice(event["text"], event["level"])
                 if session && this.sessions.Has(session) && SmallTalkAINoticeEndsSession(event)
@@ -249,11 +256,12 @@ class SmallTalkAIShell {
         }
     }
 
-    DeliveryModeForWindow(targetWindow) {
+    ; How to hand the text to the app that is active now.
+    DeliveryMode() {
         configured := this.config.Get("text_delivery_mode", "smart_paste")
         if configured != "smart_paste"
             return configured
-        try appId := WinGetProcessName("ahk_id " . targetWindow)
+        try appId := WinGetProcessName("A")
         catch
             return "paste_ctrl_v"
         return SmallTalkAIPasteModeForApp(this.config.Get("smart_paste_rules", ""), appId)
@@ -279,14 +287,24 @@ class SmallTalkAIShell {
     }
 
     OpenSettings(*) {
-        this.logger.Write("info", "settings requested executable=" . this.settingsExe)
-        command := SmallTalkAIQuote(this.settingsExe) . " --state-file " . SmallTalkAIQuote(this.supervisor.stateFile) . " --service-token " . SmallTalkAIQuote(this.supervisor.token)
+        this.OpenWindow("settings")
+    }
+
+    ; The typing box. A second press brings the open one to the front.
+    OpenSay(*) {
+        DllCall("AllowSetForegroundWindow", "UInt", 0xFFFFFFFF)
+        this.OpenWindow("typing box", " --say")
+    }
+
+    OpenWindow(name, options := "") {
+        this.logger.Write("info", name . " requested executable=" . this.settingsExe)
+        command := SmallTalkAIQuote(this.settingsExe) . options . " --state-file " . SmallTalkAIQuote(this.supervisor.stateFile) . " --service-token " . SmallTalkAIQuote(this.supervisor.token)
         try {
-            Run(command, A_ScriptDir, "Hide", &settingsPid)
-            this.logger.Write("info", "settings process launched pid=" . settingsPid)
+            Run(command, A_ScriptDir, "Hide", &windowPid)
+            this.logger.Write("info", name . " process launched pid=" . windowPid)
         }
         catch Error as err {
-            this.logger.Write("error", "settings launch failed: " . err.Message)
+            this.logger.Write("error", name . " launch failed: " . err.Message)
             MsgBox(err.Message, UiText("error.settings"), "Iconx")
         }
     }
@@ -302,12 +320,10 @@ class SmallTalkAIShell {
         this.retryShortcutHeld := true
         if !this.config.Bool("hotkey_enabled", true)
             return
-        target := WinActive("A")
-        mode := target ? this.DeliveryModeForWindow(target) : ""
-        this.ipc.CallService("reader-action repeat_if_newer --since-ms " . this.lastDeliveryAt, ObjBindMethod(this, "RepeatResolved", target, this.lastDeliveryText, mode))
+        this.ipc.CallService("reader-action repeat_if_newer --since-ms " . this.lastDeliveryAt, ObjBindMethod(this, "RepeatResolved", this.lastDeliveryText))
     }
 
-    RepeatResolved(target, text, mode, response) {
+    RepeatResolved(text, response) {
         if !response["ok"] {
             this.Notice(UiText("notice.retryFailed"), "warning")
             return
@@ -320,34 +336,30 @@ class SmallTalkAIShell {
         }
         if !this.config.Bool("hotkey_enabled", true)
             return
-        if !target || WinActive("A") != target {
-            this.Notice(UiText("notice.retryNoTarget"), "warning")
-            return
-        }
         this.sessionId += 1
         retrySession := this.sessionId
         this.logger.Write("info", "retrying last transformed transcript chars=" . StrLen(text), retrySession)
-        this.CancelAllWithCallback(ObjBindMethod(this, "RetryCancelled", retrySession, target, text, mode))
+        this.CancelAllWithCallback(ObjBindMethod(this, "RetryCancelled", retrySession, text))
     }
 
-    RetryCancelled(session, target, text, mode, response) {
-        if !response["ok"] || session != this.sessionId || WinActive("A") != target
+    RetryCancelled(session, text, response) {
+        if !response["ok"] || session != this.sessionId
             return
-        this.ipc.CallService("begin-delivery --session-id " . session, ObjBindMethod(this, "RetryStarted", session, target, text, mode))
+        this.ipc.CallService("begin-delivery --session-id " . session, ObjBindMethod(this, "RetryStarted", session, text))
     }
 
-    RetryStarted(session, target, text, mode, response) {
+    RetryStarted(session, text, response) {
         if !response["ok"]
             return
-        if session != this.sessionId || WinActive("A") != target {
+        if session != this.sessionId {
             this.DeliveryFinished(session)
             return
         }
         if this.retryShortcutHeld {
-            SetTimer(ObjBindMethod(this, "RetryStarted", session, target, text, mode, response), -25)
+            SetTimer(ObjBindMethod(this, "RetryStarted", session, text, response), -25)
             return
         }
-        this.typist.Begin(session, target, text, this.config.Bool("paced_typing_enabled", false), this.config.Int("typing_speed_wpm", 2000), false, mode, this.config.Bool("preserve_clipboard", true))
+        this.typist.Begin(session, text, this.config.Bool("paced_typing_enabled", false), this.config.Int("typing_speed_wpm", 2000), false, ObjBindMethod(this, "DeliveryMode"), this.config.Bool("preserve_clipboard", true))
     }
 
     CancelAll(*) {
@@ -513,11 +525,6 @@ class SmallTalkAIShell {
         this.ipc.CallService("unload-model")
         this.ReaderAction("unload")
         this.logger.Write("info", "all-model unload requested")
-    }
-
-    TestModel(*) {
-        this.ipc.CallService("test-model")
-        this.Notice(UiText("notice.testQueued"))
     }
 
     OpenLatestLog(*) {

@@ -1,6 +1,7 @@
 //! Reading uses the same native overlay and fonts as dictation.
 use anyhow::Result;
-use smalltalkai::capture::overlay::OverlayHandle;
+use smalltalkai::capture::overlay::{OverlayHandle, OverlayPrimary};
+use smalltalkai::common::dictation_waveform::{rms_dbfs, smoothed_level};
 use std::time::{Duration, Instant};
 fn main() -> Result<()> {
     let overlay = OverlayHandle::spawn_reader()?;
@@ -29,6 +30,7 @@ fn main() -> Result<()> {
     // separate system-notification privacy policy still hides source text.
     let started = Instant::now();
     let mut previous = String::new();
+    let mut level = None;
     let mut idle = Instant::now();
     let mut hints_enabled = config.general.shortcut_reminders;
     while let Some(status) = smalltalkai::reader::status() {
@@ -71,7 +73,24 @@ fn main() -> Result<()> {
         if started.elapsed() > Duration::from_secs(3) && idle.elapsed() > Duration::from_secs(3) {
             break;
         }
-        std::thread::sleep(Duration::from_millis(150));
+        // The bars of the voice, like those of the microphone in dictation.
+        let heard = smalltalkai::reader::voice_loudness(&status)
+            .map(|rms| smoothed_level(rms_dbfs(rms), level.unwrap_or_default()));
+        if heard.is_some() != level.is_some() {
+            overlay.set_primary(match heard {
+                Some(_) => OverlayPrimary::Speaking,
+                None => OverlayPrimary::Hidden,
+            });
+        }
+        if let Some(heard) = heard {
+            overlay.set_level(heard);
+        }
+        level = heard;
+        std::thread::sleep(Duration::from_millis(if level.is_some() {
+            40
+        } else {
+            150
+        }));
     }
     overlay.hide();
     Ok(())

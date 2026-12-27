@@ -6,9 +6,9 @@ Run `python scripts/check.py` while working and `python scripts/check.py --commi
 before committing, on Linux and Windows. `--list` shows the commands.
 
 Linux uses `scripts/test-full.sh`. Desktop builds use
-`scripts/package-linux-release.sh fedora` or `arch`; the legacy
+`scripts/package-linux-release.sh fedora`, `arch` or `ubuntu`; the legacy
 `scripts/build-linux-release.sh` now forwards to that packaging workflow.
-Install with DNF/Pacman before any real desktop run or app restart. Checkout
+Install with DNF, Pacman or APT before any real desktop run or app restart. Checkout
 binaries are allowed only in isolated tests.
 
 Run the relevant real-device tests
@@ -332,7 +332,9 @@ full-smoke.ahk
 
 The typing and paste checks intentionally use only `hello world` in controlled temporary edit boxes. Do not turn them into large keyboard simulations.
 
-When investigating Windows typing latency, run `ahk/tests/instant-typing-latency.ahk` with AutoHotkey v2. It prints the character count and the milliseconds to first and last input in a private native Edit control. It also checks selection replacement, clipboard preservation, and focus loss.
+When investigating Windows typing latency, run `ahk/tests/instant-typing-latency.ahk` with AutoHotkey v2. It prints the character count and the milliseconds to first and last input in a private native Edit control. It also checks selection replacement, clipboard preservation, and that the text goes to the window that is active when it is sent.
+
+`python scripts/test-paste-clipboard.py` checks pasting while other programs read the clipboard first, hold it for a moment or hold it for good, and while the app reads late or never. It uses a private window station with its own clipboard, so it never touches the desktop. It takes about 40 seconds.
 
 It takes the focus briefly and discards a trial if the test input loses it.
 
@@ -358,7 +360,7 @@ extra modifiers, left/right Ctrl, left/right Alt, and AltGr layouts
 rapid repeated dictations
 runtime hotkey reassignment
 disable and re-enable hotkey
-foreground-window mismatch prevents delivery
+switching windows before the text is ready: it goes to the active window
 Unicode transcript delivery
 capture-service restart and reconnect
 AHK GUI responsiveness during model test/download/transcription
@@ -380,7 +382,9 @@ The Linux language regression also checks silent skipped starts, real shell togg
 
 ### Retry and clean clipboard delivery
 
-Historical X11 direct-insertion coverage (retired when input moved to the reader controller): `scripts/test-linux-paste.py`. Use `test-portal-input-e2e.py` for current input. The original suite ran after building `smalltalkai-linux` and running `python scripts/build-smalltalkai-paste.py`. The wrapper invokes `test-linux-clean-clipboard.py` under an isolated X server and accessibility bus, never the user's desktop; the helper must not be run standalone. In addition to delayed paste consumption, these check real Unicode direct insertion while preserving a custom binary clipboard format; large X11 INCR transfers and history-exclusion hints; yielding to user copies; and the real retry CLI against an authenticated capture fixture. Retry must use exact cached final text in the current editor, never retransform it, never start recording/inference, never persist the cache, and leave ongoing work alone when no cache exists. Option-off must leave an ordinary copy with no exclusion hint.
+X11 and GNOME bar: `python3 scripts/test-linux-x11-overlay.py`, after `cargo build --bin overlay-e2e`. It starts its own X server and checks that the bar shows, moves, and lets clicks through to the window below.
+
+X11 paste coverage: `scripts/test-linux-paste.py`, after `cargo build --workspace --bins`. It starts its own X server and accessibility bus, never the user's desktop, and runs `test-linux-clean-clipboard.py` inside, which must not be run alone. It checks a paste into programs that read the clipboard at once, after 0.8 s and after 2.5 s; a global shortcut; repeating the last dictation with the exact cached text into the current editor, without recording, inference or writing it to disk; large X11 INCR transfers, history-exclusion hints and yielding to user copies. For typing and pasting on KDE Wayland use `test-portal-input-e2e.py`. Under WSL, `/tmp/.X11-unix` is read-only: run these in `unshare -m` with an own `/tmp`.
 
 The retry fixture holds Meta/Ctrl on that private display and requires the CLI to wait, then insert exactly once after release. It asserts progress, submission, empty-cache and failure notices. Rust tests also cover arming on press, quick release, duplicate press/release events, and accepting the next deliberate retry. The wrapper removes inherited Wayland/accessibility connections and uses a private runtime directory and D-Bus session. Render the English/Arabic retry notices with `overlay-e2e --offscreen`; live KDE portal timing still requires a user desktop pass.
 

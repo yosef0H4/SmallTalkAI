@@ -57,7 +57,7 @@ try {
             measurement.first := measurement.last := 0
             measurement.expectedLength := StrLen(text)
             started := Ticks()
-            sender.Begin(A_Index, target.Hwnd, text, false, 2000, false)
+            sender.Begin(A_Index, text, false, 2000, false)
             while (sender.active || !measurement.last) && Ticks() - started < 12000 {
                 if !WinActive(window) || ControlGetFocus(window) != input.Hwnd {
                     sender.Cancel()
@@ -75,7 +75,7 @@ try {
     input.Value := "before old after"
     SendMessage(0xB1, 7, 10, input.Hwnd) ; EM_SETSEL
     sequence := DllCall("user32\GetClipboardSequenceNumber", "UInt")
-    sender.Begin(99, target.Hwnd, "new", false, 2000, false)
+    sender.Begin(99, "new", false, 2000, false)
     deadline := Ticks() + 2000
     while sender.active && Ticks() < deadline {
         if !WinActive(window) || ControlGetFocus(window) != input.Hwnd {
@@ -96,14 +96,14 @@ try {
     other.Show()
     if !WinWaitActive("ahk_id " . other.Hwnd, , 2)
         throw Error("Could not activate the private focus-switch control")
-    cancellation := Typist(BenchmarkLog(), (*) => 0)
-    cancellation.Begin(100, target.Hwnd, "Never type this into the other window", false, 2000, false)
+    follower := Typist(BenchmarkLog(), (*) => 0)
+    follower.Begin(100, "The text follows the active window", false, 2000, false)
     deadline := Ticks() + 2000
-    while cancellation.active && Ticks() < deadline
+    while follower.active && Ticks() < deadline
         Sleep(5)
-    if cancellation.active || input.Value != "" || otherInput.Value != ""
-        throw Error("Focus-switch cancellation delivered text outside its target")
-    FileAppend("PASS focus loss cancelled delivery`n", "*")
+    if follower.active || input.Value != "" || otherInput.Value != "The text follows the active window"
+        throw Error("The text did not go to the active window")
+    FileAppend("PASS the text goes to the active window`n", "*")
     other.Destroy()
     target.Destroy()
 } catch Error as err {

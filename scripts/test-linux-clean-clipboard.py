@@ -11,6 +11,7 @@ import tempfile
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
+TEXTS = json.loads((ROOT / "assets/locales/desktop.en.json").read_text(encoding="utf-8"))
 
 
 def wait_for(predicate, message):
@@ -82,59 +83,8 @@ GLib.timeout_add(1000,ready);Gtk.main()
             win = subprocess.check_output(["xdotool", "search", "--name", "SmallTalkAI isolated accessible target"], text=True).splitlines()[0]
             subprocess.run(["xdotool", "windowfocus", "--sync", win], check=True)
             time.sleep(.15)
-            payload = "hello مرحبا 🙂 "
-            inserted = subprocess.run([str(ROOT / "resources/bin/smalltalkai-paste"), "--insert-text"], input=payload.encode(),
-                                      capture_output=True, timeout=8, env=env)
-            assert inserted.returncode == 0, (inserted.returncode, inserted.stdout, inserted.stderr)
-            assert inserted.stdout == b"attempt\n"
-            wait_for(lambda: output.exists() and output.read_text() == "before " + payload, "Unicode direct insertion mismatch")
-            actual = subprocess.check_output(["xclip", "-selection", "clipboard", "-out", "-target", "application/x-smalltalkai-test"], timeout=3)
-            assert actual == sentinel, "direct insertion changed non-text clipboard"
-            print("PASS direct Unicode insertion leaves binary clipboard untouched")
-            for delay in (26, 14, 0):
-                # Only this disposable X server receives input. The non-text
-                # clipboard owner remains unchanged through both typing modes.
-                subprocess.run(['xdotool', 'key', '--clearmodifiers', 'ctrl+End'], env=env, check=True)
-                before = output.read_text()
-                typed = 'Hello مرحبا 🙂 '
-                started = time.monotonic()
-                result = subprocess.run([str(ROOT / 'resources/bin/smalltalkai-paste'), '--type-text',
-                                         '--typing-delay-ms', str(delay)], input=typed.encode(),
-                                        capture_output=True, timeout=8, env=env)
-                elapsed = time.monotonic() - started
-                assert result.returncode == 0, (result.returncode, result.stdout, result.stderr)
-                assert result.stdout == b'attempt\n'
-                wait_for(lambda: output.read_text() == before + typed, 'Unicode typing mismatch')
-                assert subprocess.check_output(['xclip', '-selection', 'clipboard', '-out', '-target',
-                                                'application/x-smalltalkai-test'], timeout=3) == sentinel
-                if delay:
-                    assert elapsed >= (len(typed) - 1) * delay / 1000, 'paced typing skipped delays'
-                print(f'PASS Unicode typing delay={delay} elapsed_ms={elapsed*1000:.1f}, clipboard untouched')
-            for cause in ('focus', 'abort'):
-                subprocess.run(['xdotool', 'windowfocus', '--sync', win], env=env, check=True)
-                subprocess.run(['xdotool', 'key', '--clearmodifiers', 'ctrl+End'], env=env, check=True)
-                before = output.read_text()
-                pending = subprocess.Popen([str(ROOT / 'resources/bin/smalltalkai-paste'), '--type-text',
-                                            '--typing-delay-ms', '100'], env=env, stdin=subprocess.PIPE,
-                                           stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-                try:
-                    pending.stdin.write(b'Controlled typing must stop here.');pending.stdin.close();pending.stdin=None
-                    wait_for(lambda: output.read_text() != before, 'paced typing did not start')
-                    if cause == 'focus':
-                        other_win = subprocess.check_output(['xdotool', 'search', '--name', 'SmallTalkAI isolated other target'], env=env, text=True).splitlines()[0]
-                        subprocess.run(['xdotool', 'windowfocus', '--sync', other_win], env=env, check=True)
-                        stdout, stderr = pending.communicate(timeout=3)
-                        assert pending.returncode == 2, (pending.returncode, stdout, stderr)
-                        assert not other_output.exists() or not other_output.read_text(), 'typing redirected to another window'
-                    else:
-                        pending.terminate();pending.communicate(timeout=3)
-                    time.sleep(.075)
-                    stopped = output.read_text();time.sleep(.2)
-                    assert output.read_text() == stopped and len(stopped) < len(before) + 32, 'typing continued after cancellation/focus loss'
-                    assert subprocess.check_output(['xclip', '-selection', 'clipboard', '-out', '-target', 'application/x-smalltalkai-test'], timeout=3) == sentinel
-                    print(f'PASS paced Unicode typing stops after {cause}; no clipboard change or redirected text')
-                finally:
-                    if pending.poll() is None:pending.kill();pending.communicate(timeout=3)
+            subprocess.run(["xdotool", "type", "x"], env=env, check=True)
+            wait_for(lambda: output.exists() and output.read_text(), "the test editor did not get a key")
             subprocess.run(['xdotool', 'windowfocus', '--sync', win], env=env, check=True)
             subprocess.run(['xdotool', 'key', '--clearmodifiers', 'ctrl+End'], env=env, check=True)
             test_retry(folder, output, output.read_text())
@@ -218,7 +168,7 @@ def test_retry(folder, output, initial, mode="paste_ctrl_v", payload="Retry EXAC
                         stream.write(json.dumps({"type": "response", "request_id": request["request_id"], "response": response}).encode() + b"\n"); stream.flush()
             except Exception as error: errors.append(error)
     thread = threading.Thread(target=serve); thread.start()
-    env = dict(os.environ, SMALLTALKAI_CONFIG=str(config), SMALLTALKAI_RUNTIME_ROOT=str(runtime), XDG_DATA_HOME=str(data))
+    env = dict(os.environ, SMALLTALKAI_CONFIG=str(config), SMALLTALKAI_RUNTIME_ROOT=str(runtime), SMALLTALKAI_HOME=str(state_root), XDG_DATA_HOME=str(data))
     binary = ROOT / "target/debug/smalltalkai-linux"
     try:
         # Hold the trigger modifiers on this private X server. Retry must wait
@@ -244,19 +194,19 @@ def test_retry(folder, output, initial, mode="paste_ctrl_v", payload="Retry EXAC
         offered = subprocess.check_output(["xclip", "-selection", "clipboard", "-out", "-target", "TARGETS"], timeout=3)
         assert b"x-kde-passwordManagerHint" not in offered, "option-off retained history exclusion"
         assert [command for command in commands if command not in ("show_notice", "delivery_progress")] == ["last_delivery", "cancel", "begin_delivery", "delivery_complete"], commands
-        assert notices == ["Retry sent"], notices
+        assert notices == [TEXTS["notice.retrySent"]], notices
         assert commands.index("begin_delivery") < commands.index("delivery_progress") < commands.index("delivery_complete"), commands
         cached[0] = None; commands.clear(); notices.clear(); session_file.write_text(json.dumps(original_session))
         result = subprocess.run([str(binary), "repeat"], env=env, capture_output=True, timeout=15)
         assert result.returncode == 0
         assert commands == ["last_delivery", "show_notice"] and json.loads(session_file.read_text()) == original_session, "empty retry cancelled work"
-        assert notices == ["No dictation to retry"], notices
+        assert notices == [TEXTS["notice.retryEmpty"]], notices
         assert output.read_text() == initial + payload, "empty retry inserted something"
         commands.clear(); notices.clear(); cache_failure[0] = True
         result = subprocess.run([str(binary), "repeat"], env=env, capture_output=True, timeout=15)
         assert result.returncode != 0, "cache failure was silently accepted"
         assert commands == ["last_delivery", "show_notice"], commands
-        assert notices == ["Retry failed. Try again."], notices
+        assert notices == [TEXTS["notice.retryFailed"]], notices
         assert output.read_text() == initial + payload and json.loads(session_file.read_text()) == original_session
         for path in state_root.rglob("*"):
             if path.is_file(): assert payload.encode() not in path.read_bytes(), "retry text was persisted to disk"

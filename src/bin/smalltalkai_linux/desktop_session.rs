@@ -65,6 +65,7 @@ pub(crate) fn refresh_graphical_environment() {
             key,
             "DISPLAY"
                 | "WAYLAND_DISPLAY"
+                | "XAUTHORITY"
                 | "XDG_SESSION_TYPE"
                 | "XDG_CURRENT_DESKTOP"
                 | "HYPRLAND_INSTANCE_SIGNATURE"

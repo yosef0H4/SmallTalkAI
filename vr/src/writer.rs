@@ -1,196 +1,8 @@
-//! Brings what is typed to its place: the program in front, or the chat of VRChat.
+//! Brings what is typed to the program in front.
 use crate::board::{Modifier, Named, Press};
-use std::net::UdpSocket;
-use std::time::{Duration, Instant};
-
-/// VRChat shows no more than this in one message.
-const LONGEST: usize = 144;
-/// VRChat drops messages that come too fast, and people need time to read.
-const PAUSE: Duration = Duration::from_millis(3500);
-const TYPING_ENDS: Duration = Duration::from_secs(8);
-
-/// A message of the OSC protocol, which VRChat listens to.
-fn osc(address: &str, text: Option<&str>, flags: &[bool]) -> Vec<u8> {
-    fn put(message: &mut Vec<u8>, text: &str) {
-        message.extend(text.as_bytes());
-        // Ends with one to four zeros, so the length is a multiple of four.
-        message.resize(message.len() / 4 * 4 + 4, 0);
-    }
-    let mut message = Vec::new();
-    put(&mut message, address);
-    let mut kinds = String::from(",");
-    kinds.extend(text.map(|_| 's'));
-    kinds.extend(flags.iter().map(|on| if *on { 'T' } else { 'F' }));
-    put(&mut message, &kinds);
-    if let Some(text) = text {
-        put(&mut message, text);
-    }
-    message
-}
-
-/// Cuts a long text between words.
-fn pieces(text: &str) -> Vec<String> {
-    let mut pieces = vec![String::new()];
-    for word in text.split_whitespace() {
-        let mut word: Vec<char> = word.chars().collect();
-        while !word.is_empty() {
-            let last = pieces.last_mut().expect("there is always one");
-            let used = last.chars().count();
-            let gap = usize::from(used > 0);
-            if used + gap + word.len() <= LONGEST {
-                last.extend(std::iter::repeat_n(' ', gap).chain(word.drain(..)));
-            } else if used == 0 {
-                last.extend(word.drain(..LONGEST));
-            } else {
-                pieces.push(String::new());
-            }
-        }
-    }
-    pieces.retain(|piece| !piece.is_empty());
-    pieces
-}
-
-/// One thing that Undo takes back.
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum Step {
-    /// Letters one after the other are one step, and so are single deletes.
-    Letters,
-    Deletes,
-    /// The first half of putting something else there.
-    Replaces,
-    /// Something said, swiped or pasted.
-    Whole,
-}
-const STEPS: usize = 50;
-pub struct Chat {
-    socket: Option<UdpSocket>,
-    address: String,
-    text: String,
-    /// The text before each step.
-    before: Vec<String>,
-    step: Option<Step>,
-    waiting: std::collections::VecDeque<String>,
-    sent: Option<Instant>,
-    typing: Option<Instant>,
-}
-const PASTED: usize = 1000;
-impl Chat {
-    pub fn new() -> Self {
-        Self::to("127.0.0.1:9000")
-    }
-    fn to(address: &str) -> Self {
-        Self {
-            socket: UdpSocket::bind("127.0.0.1:0").ok(),
-            address: address.into(),
-            text: String::new(),
-            before: Vec::new(),
-            step: None,
-            waiting: Default::default(),
-            sent: None,
-            typing: None,
-        }
-    }
-    fn tell(&self, message: &[u8]) {
-        if let Some(socket) = &self.socket {
-            let _ = socket.send_to(message, &self.address);
-        }
-    }
-    /// Shows the others that a message is coming.
-    fn typing(&mut self, on: bool) {
-        if on != self.typing.is_some() {
-            self.tell(&osc("/chatbox/typing", None, &[on]));
-        }
-        self.typing = on.then(Instant::now);
-    }
-    pub fn text(&self) -> &str {
-        &self.text
-    }
-    fn begins(&mut self, step: Step) {
-        let goes_on = match self.step {
-            Some(Step::Replaces) => step == Step::Whole || step == Step::Letters,
-            last => step != Step::Whole && step != Step::Replaces && last == Some(step),
-        };
-        self.step = Some(step);
-        if !goes_on {
-            if self.before.len() == STEPS {
-                self.before.remove(0);
-            }
-            self.before.push(self.text.clone());
-        }
-    }
-    pub fn undo(&mut self) {
-        if let Some(before) = self.before.pop() {
-            self.text = before;
-            self.step = None;
-            self.typing(!self.text.is_empty());
-        }
-    }
-    pub fn write(&mut self, text: &str) {
-        let one = text.chars().nth(1).is_none();
-        self.begins(if one { Step::Letters } else { Step::Whole });
-        self.text.push_str(text);
-        self.typing(true);
-    }
-    pub fn back(&mut self, count: usize) {
-        self.begins(if count == 1 {
-            Step::Deletes
-        } else {
-            Step::Replaces
-        });
-        for _ in 0..count {
-            self.text.pop();
-        }
-        self.typing(!self.text.is_empty());
-    }
-    /// Takes back the last word.
-    pub fn back_word(&mut self) {
-        self.begins(Step::Whole);
-        let kept = self.text.trim_end();
-        let start = kept.rfind(char::is_whitespace);
-        let kept = start.map_or(0, |at| {
-            at + kept[at..].chars().next().map_or(0, char::len_utf8)
-        });
-        self.text.truncate(kept);
-        self.typing(!self.text.is_empty());
-    }
-    pub fn paste(&mut self) {
-        #[cfg(windows)]
-        match smalltalkai::reader::clipboard_text() {
-            // A long text would keep the chat busy for minutes.
-            Ok(text) => self.write(&text.chars().take(PASTED).collect::<String>()),
-            Err(error) => tracing::info!(%error, "nothing to paste"),
-        }
-    }
-    pub fn send(&mut self) {
-        self.waiting.extend(pieces(&self.text));
-        self.clear();
-        self.tick();
-    }
-    pub fn clear(&mut self) {
-        self.text.clear();
-        self.before.clear();
-        self.step = None;
-        self.typing(false);
-    }
-    pub fn tick(&mut self) {
-        if self
-            .typing
-            .is_some_and(|since| since.elapsed() > TYPING_ENDS)
-        {
-            self.typing(false);
-        }
-        if self.sent.is_none_or(|sent| sent.elapsed() >= PAUSE) {
-            if let Some(piece) = self.waiting.pop_front() {
-                // The second is "send now", the third "make the sound".
-                self.tell(&osc("/chatbox/input", Some(&piece), &[true, true]));
-                self.sent = Some(Instant::now());
-            }
-        }
-    }
-}
 
 #[cfg(not(windows))]
-use no_keys as keys;
+use linux_keys as keys;
 #[cfg(windows)]
 use windows_keys as keys;
 
@@ -206,35 +18,6 @@ fn note(file: &std::ffi::OsString, what: &str) {
     if let Err(error) = file.and_then(|mut file| writeln!(file, "{what}")) {
         tracing::error!(%error, "the test cannot read what is typed");
     }
-}
-/// Whether a key means something to the computer even while the text goes to the chat.
-pub fn beyond_text(key: &Press, with: &[Modifier]) -> bool {
-    let text = matches!(
-        key,
-        Press::Char(_)
-            | Press::Named(
-                Named::Left
-                    | Named::Up
-                    | Named::Down
-                    | Named::Right
-                    | Named::Delete
-                    | Named::Insert
-                    | Named::Home
-                    | Named::End
-                    | Named::PageUp
-                    | Named::PageDown
-                    | Named::Tab
-                    | Named::Backspace
-                    | Named::Enter
-                    | Named::Space
-            )
-    );
-    !text || with.contains(&Modifier::Alt) || with.contains(&Modifier::Win)
-}
-/// Whether a program has a chat that is not reached by typing into its window. Any other game or
-/// program just gets the text, like from a real keyboard.
-pub fn has_chat(program: &str) -> bool {
-    program.eq_ignore_ascii_case("VRChat")
 }
 /// The window in front, and its program's name.
 pub fn front() -> Option<(isize, String)> {
@@ -260,15 +43,131 @@ pub fn press(key: &Press, with: &[Modifier]) {
     }
 }
 
-/// Typing into other programs is only built for Windows so far. The chat works everywhere.
+/// What went wrong with the typing since the last time, for the user to see.
+pub fn problem() -> Option<String> {
+    keys::problem()
+}
+
+/// Linux types with the same service as dictation at the desk: the desktop's portal, a virtual
+/// keyboard, or X11.
 #[cfg(not(windows))]
-mod no_keys {
+mod linux_keys {
     use super::*;
+    use serde_json::{json, Value};
+    use smalltalkai::reader::desktop_input;
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    use std::sync::{mpsc, Mutex, OnceLock};
+
+    static PROBLEM: Mutex<Option<String>> = Mutex::new(None);
+
+    pub fn problem() -> Option<String> {
+        PROBLEM.lock().ok()?.take()
+    }
+    /// Wayland does not tell programs which window is in front.
     pub fn front() -> Option<(isize, String)> {
         None
     }
-    pub fn text(_: &str) {}
-    pub fn press(_: &Press, _: &[Modifier]) {}
+    pub fn text(text: &str) {
+        send(json!({"kind":"text", "text":text, "delay_ms":0}));
+    }
+    pub fn press(key: &Press, with: &[Modifier]) {
+        match chord(key, with) {
+            Some(chord) => send(json!({"kind":"key", "key":chord})),
+            None => tracing::info!(?key, "Linux has no such key to press"),
+        }
+    }
+    /// The desktop may ask for permission or take its time, and the picture must not wait for that.
+    fn send(action: Value) {
+        static KEYS: OnceLock<mpsc::Sender<Value>> = OnceLock::new();
+        let keys = KEYS.get_or_init(|| {
+            let (keys, waiting) = mpsc::channel::<Value>();
+            std::thread::spawn(move || waiting.iter().for_each(|action| bring(&action)));
+            keys
+        });
+        let _ = keys.send(action);
+    }
+    fn bring(action: &Value) {
+        let done = match desktop_input(action.clone(), &|| true) {
+            Err(error) if error.to_string() == reader_core::local_ipc::TYPING_UNSUPPORTED => {
+                paste(action["text"].as_str().unwrap_or_default())
+            }
+            done => done,
+        };
+        if let Err(error) = done {
+            tracing::warn!(%error, "what was typed in VR did not arrive");
+            if let Ok(mut problem) = PROBLEM.lock() {
+                *problem = Some(smalltalkai::localization::tr("notice.typingStopped"));
+            }
+        }
+    }
+    /// Some desktops take keys but no text, such as Arabic or emoji.
+    fn paste(text: &str) -> anyhow::Result<()> {
+        let shell = std::env::current_exe()?.with_file_name("smalltalkai-linux");
+        let mut child = Command::new(shell)
+            .arg("paste-text")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()?;
+        if let Some(mut input) = child.stdin.take() {
+            input.write_all(text.as_bytes())?;
+        }
+        anyhow::ensure!(child.wait()?.success(), "pasting instead of typing failed");
+        Ok(())
+    }
+    /// The names of `portal_input::chord`.
+    pub(super) fn chord(key: &Press, with: &[Modifier]) -> Option<String> {
+        let last = match key {
+            Press::Char(c) if c.is_ascii_alphanumeric() => c.to_ascii_lowercase().to_string(),
+            Press::Char(_) => return None,
+            Press::Named(named) => match named {
+                Named::Escape => "esc",
+                Named::Tab => "tab",
+                Named::Win => "win",
+                Named::Left => "left",
+                Named::Up => "up",
+                Named::Down => "down",
+                Named::Right => "right",
+                Named::Delete => "delete",
+                Named::Insert => "insert",
+                Named::Home => "home",
+                Named::End => "end",
+                Named::PageUp => "pageup",
+                Named::PageDown => "pagedown",
+                Named::F1 => "f1",
+                Named::F2 => "f2",
+                Named::F3 => "f3",
+                Named::F4 => "f4",
+                Named::F5 => "f5",
+                Named::F6 => "f6",
+                Named::F7 => "f7",
+                Named::F8 => "f8",
+                Named::F9 => "f9",
+                Named::F10 => "f10",
+                Named::F11 => "f11",
+                Named::F12 => "f12",
+                Named::Backspace => "backspace",
+                Named::Enter => "enter",
+                Named::Space => "space",
+                _ => return None,
+            }
+            .to_owned(),
+        };
+        let mut parts: Vec<&str> = Vec::new();
+        for modifier in with {
+            let name = match modifier {
+                Modifier::Ctrl => "ctrl",
+                Modifier::Alt => "alt",
+                Modifier::Win => "win",
+                Modifier::Shift => "shift",
+            };
+            if !parts.contains(&name) && name != last {
+                parts.push(name);
+            }
+        }
+        parts.push(&last);
+        Some(parts.join("+"))
+    }
 }
 
 #[cfg(windows)]
@@ -283,6 +182,10 @@ mod windows_keys {
         GetForegroundWindow, GetWindowThreadProcessId,
     };
 
+    /// Windows does not tell which window took the keys.
+    pub fn problem() -> Option<String> {
+        None
+    }
     pub fn front() -> Option<(isize, String)> {
         // SAFETY: the buffer is as long as told, and the process handle is closed.
         unsafe {
@@ -447,66 +350,19 @@ mod windows_keys {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(windows)))]
 mod tests {
     use super::*;
 
     #[test]
-    fn long_messages_are_cut_between_words() {
-        let text = "one two three ".repeat(40);
-        let cut = pieces(&text);
-        assert!(cut.len() > 1 && cut.iter().all(|piece| piece.chars().count() <= LONGEST));
-        assert_eq!(cut.join(" "), text.trim());
-        let word = "س".repeat(300);
-        assert_eq!(pieces(&word).concat(), word);
-        assert!(pieces("  ").is_empty());
-    }
-
-    #[test]
-    fn what_was_heard_wrong_is_taken_back_at_once() {
-        let mut chat = Chat::to("127.0.0.1:9");
-        chat.write("hi ");
-        chat.write("I sink so ");
-        chat.undo();
-        assert_eq!(chat.text(), "hi ");
-        "you"
-            .chars()
-            .for_each(|letter| chat.write(&letter.to_string()));
-        (0..2).for_each(|_| chat.back(1));
-        chat.undo();
-        assert_eq!(chat.text(), "hi you");
-        // A suggestion takes the place of the word.
-        chat.back(3);
-        chat.write("your ");
-        chat.undo();
-        assert_eq!(chat.text(), "hi you");
-        chat.undo();
-        chat.undo();
-        chat.undo();
-        assert_eq!(chat.text(), "");
-        chat.write("sent");
-        chat.send();
-        chat.undo();
-        assert_eq!(chat.text(), "", "what was sent stays sent");
-    }
-
-    #[test]
-    fn vrchat_gets_the_message_when_it_is_sent() {
-        let game = UdpSocket::bind("127.0.0.1:0").unwrap();
-        game.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
-        let mut chat = Chat::to(&game.local_addr().unwrap().to_string());
-        let next = || {
-            let mut bytes = [0; 512];
-            let count = game.recv(&mut bytes).unwrap();
-            bytes[..count].to_vec()
-        };
-        chat.write("hellp");
-        assert_eq!(next(), b"/chatbox/typing\0,T\0\0");
-        chat.back(1);
-        chat.write("o");
-        chat.send();
-        assert_eq!(next(), b"/chatbox/typing\0,F\0\0");
-        assert_eq!(next(), b"/chatbox/input\0\0,sTT\0\0\0\0hello\0\0\0");
-        assert_eq!(chat.text(), "");
+    fn keys_have_the_names_the_typing_service_knows() {
+        let copy = linux_keys::chord(&Press::Char('C'), &[Modifier::Ctrl]);
+        assert_eq!(copy.as_deref(), Some("ctrl+c"));
+        let word = [Modifier::Ctrl, Modifier::Ctrl, Modifier::Shift];
+        let word = linux_keys::chord(&Press::Named(Named::Left), &word);
+        assert_eq!(word.as_deref(), Some("ctrl+shift+left"));
+        let menu = linux_keys::chord(&Press::Named(Named::Win), &[]);
+        assert_eq!(menu.as_deref(), Some("win"));
+        assert_eq!(linux_keys::chord(&Press::Named(Named::Mute), &[]), None);
     }
 }

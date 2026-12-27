@@ -98,10 +98,6 @@ pub static ENTER: Icon = Icon {
     mirrored: false,
     lines: &[(false, "M20 5v8H5"), (false, "M9.5 8L4.5 13l5 5")],
 };
-pub static SEND: Icon = Icon {
-    mirrored: false,
-    lines: &[(false, "M4 4l17 8L4 20l3-8z"), (false, "M7 12h8")],
-};
 pub static SPACE: Icon = Icon {
     mirrored: false,
     lines: &[(false, "M4 10v5h16v-5")],
@@ -316,13 +312,6 @@ pub static BENT: Icon = Icon {
         false,
         "M3 5.5c5.5 3.5 12.5 3.5 18 0v10c-5.5 3.5-12.5 3.5-18 0z",
     )],
-};
-pub static CHAT: Icon = Icon {
-    mirrored: false,
-    lines: &[
-        (false, "M3 4h18v12.5H11L6.5 21v-4.500H3z"),
-        (false, "M7.5 10.3h1M11.5 10.3h1M15.5 10.3h1"),
-    ],
 };
 pub static FLOAT: Icon = Icon {
     mirrored: false,

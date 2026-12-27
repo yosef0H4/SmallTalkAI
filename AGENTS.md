@@ -5,7 +5,8 @@
 For this user's desktop, always build a native package and install it through
 the distribution's package manager before testing or restarting the app.
 On Fedora, use `scripts/package-linux-release.sh fedora` and install the RPM
-with DNF. On Arch/Omarchy, build the Arch package and install it with Pacman.
+with DNF. On Arch/Omarchy, build the Arch package and install it with Pacman. On
+Ubuntu and Debian, build `ubuntu` and install the `.deb` with APT.
 Launch the installed `smalltalkai` command or packaged user service. Do not
 register services, launchers, or desktop shortcuts pointing at `target/`,
 `dist/`, or another checkout build directory.
@@ -104,7 +105,10 @@ Settings conventions:
 - Give each `section` its keys in `AREAS`, so its own "Reset" works. A test checks them.
 - Build elements with `crate::still`, not directly with `rune`: nothing fades.
 - On a phone, controls are taller and pages are reached from the bottom.
-- Use plain words in English and Arabic. Say CPU and GPU, and show the device's name.
+- Name things with the words most people already know from other apps, in English and Arabic: CPU, GPU,
+  clipboard, log, screenshot, OCR, "Delivery mode", "Caps Lock mode". Do not replace a known word with a
+  description ("processor", "what I copied", "how the text is written"). A choice is a short name with
+  short values, such as "Caps Lock mode: Normal / Always off". Show the device's name.
 - Language detection may be automatic. Devices, engines and models are chosen by the user;
   a phone starts with the CPU.
 

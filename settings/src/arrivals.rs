@@ -1,7 +1,9 @@
 //! What other parts of the app bring into the window: on a phone, a file that was picked or that
 //! another app shared, once Android has turned it into text.
+use crate::pages::area_key;
 use crate::state::{App, Post};
 use crate::words::t;
+use rune::Tx;
 use std::sync::{Mutex, PoisonError};
 
 pub enum Arrival {
@@ -9,6 +11,11 @@ pub enum Arrival {
     Show,
     /// The keyboard's page, from its settings key.
     Keyboard,
+    /// A tab of the models, for somebody who wants to use something and has not chosen one.
+    Models(usize),
+    /// The pages of Type to talk, from its window.
+    Talk,
+    Sentences,
     Opening,
     /// `aloud` is `None` when the setting for opened files decides.
     Text {
@@ -35,26 +42,32 @@ pub fn bring(arrival: Arrival) {
     let mut door = DOOR.lock().unwrap_or_else(PoisonError::into_inner);
     door.waiting.push(arrival);
     if let Some(window) = &door.window {
-        window.send(|s, _| receive(s));
+        window.send(receive);
     }
 }
 pub(crate) fn open(window: Post) {
-    window.send(|s, _| receive(s));
+    window.send(receive);
     DOOR.lock().unwrap_or_else(PoisonError::into_inner).window = Some(window);
 }
 
-fn receive(s: &mut App) {
+fn receive(s: &mut App, tx: &mut Tx) {
     let waiting = std::mem::take(&mut DOOR.lock().unwrap_or_else(PoisonError::into_inner).waiting);
     for arrival in waiting {
         match arrival {
-            Arrival::Show => s.go(0, Some(0)),
-            Arrival::Keyboard => s.go(0, Some(2)),
+            Arrival::Show => s.visit("win.text_and_files"),
+            Arrival::Keyboard => s.visit("win.keyboard"),
+            Arrival::Models(tab) => s.go(4, Some(tab)),
+            Arrival::Talk => s.visit("win.say"),
+            Arrival::Sentences => {
+                s.visit("win.say");
+                tx.scroll_into_view(area_key("win.sentences"));
+            }
             Arrival::Opening => {
-                s.go(0, Some(0));
+                s.visit("win.text_and_files");
                 s.busy.insert("open");
             }
             Arrival::Text { name, text, aloud } => {
-                s.go(0, Some(0));
+                s.visit("win.text_and_files");
                 s.opened(name, Ok(text), aloud);
             }
             Arrival::Problem(problem) => s.opened(String::new(), Err(problem), None),
@@ -62,6 +75,9 @@ fn receive(s: &mut App) {
                 s.load();
                 s.refresh();
                 s.refresh_subtitles();
+                if s.on_tab("win.live_talk") {
+                    s.refresh_live_talk();
+                }
             }
         }
     }

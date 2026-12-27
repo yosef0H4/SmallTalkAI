@@ -303,3 +303,80 @@ fn inside(window: &WindowHandle) -> Option<(f64, f64)> {
 fn inside(window: &WindowHandle) -> Option<(f64, f64)> {
     Some(window.placement()?.logical_position())
 }
+
+/// The window that has the keyboard, to give it back later.
+#[cfg(not(target_os = "android"))]
+pub fn in_front() -> isize {
+    #[cfg(windows)]
+    // SAFETY: only asks for a number.
+    return unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() } as isize;
+    #[cfg(not(windows))]
+    0
+}
+#[cfg(not(target_os = "android"))]
+pub fn resize_main(size: (f32, f32)) {
+    if let Some(main) = MAIN.get() {
+        main.resize_instant(size);
+    }
+}
+/// Gives the keyboard to the window that had it before this app, while this one stays in sight.
+#[cfg(windows)]
+pub fn go_back(before: isize, _: &mut rune::Tx) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetForegroundWindow, IsWindow, SetForegroundWindow,
+    };
+    let Some(own) = MAIN.get().map(id).filter(|own| *own != 0) else {
+        return;
+    };
+    // SAFETY: only asks about windows and passes the keyboard on; one that is gone gives an error.
+    unsafe {
+        if GetForegroundWindow() as isize != own {
+            return;
+        }
+        let known = before != 0 && before != own && IsWindow(before as _) != 0;
+        let next = if known { before } else { used_before(own) };
+        if next != 0 {
+            SetForegroundWindow(next as _);
+        }
+    }
+}
+/// Windows keeps its windows in the order they were used, apart from those that stay on top.
+#[cfg(windows)]
+fn used_before(own: isize) -> isize {
+    use windows_sys::Win32::Foundation::HWND;
+    use windows_sys::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetTopWindow, GetWindow, GetWindowLongPtrW, IsIconic, IsWindowVisible, GWL_EXSTYLE,
+        GW_HWNDNEXT, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    };
+    const NOT_USED: isize = (WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST) as isize;
+    // SAFETY: only reads what the windows are; `cloaked` has the size that is given.
+    unsafe {
+        let mut window: HWND = GetTopWindow(std::ptr::null_mut());
+        while !window.is_null() {
+            let mut cloaked = 0u32;
+            DwmGetWindowAttribute(
+                window,
+                DWMWA_CLOAKED as u32,
+                (&raw mut cloaked).cast(),
+                size_of::<u32>() as u32,
+            );
+            if window as isize != own
+                && cloaked == 0
+                && IsWindowVisible(window) != 0
+                && IsIconic(window) == 0
+                && GetWindowLongPtrW(window, GWL_EXSTYLE) & NOT_USED == 0
+            {
+                return window as isize;
+            }
+            window = GetWindow(window, GW_HWNDNEXT);
+        }
+    }
+    0
+}
+/// A Linux window cannot pass the keyboard on. Out of the way it does, and the tooltip shows the
+/// rest.
+#[cfg(not(any(windows, target_os = "android")))]
+pub fn go_back(_: isize, tx: &mut rune::Tx) {
+    tx.minimize();
+}

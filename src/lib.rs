@@ -8,10 +8,12 @@ pub mod capture;
 pub mod cleanup;
 pub mod common;
 pub mod config;
+pub mod cuda;
 pub mod download;
 pub mod infer;
 pub mod localization;
 pub mod logging;
+pub(crate) mod mesm;
 pub mod models;
 pub mod own_models;
 #[cfg(target_os = "android")]
@@ -23,6 +25,7 @@ pub mod shortcuts;
 pub mod subtitles;
 #[cfg(any(windows, target_os = "linux"))]
 pub mod vr;
+pub mod words;
 
 pub mod reader;
 

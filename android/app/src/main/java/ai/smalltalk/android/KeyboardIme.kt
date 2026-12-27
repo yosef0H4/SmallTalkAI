@@ -149,9 +149,13 @@ open class KeyboardIme : DevBoardService(), Dictation.Host {
         KeyIcon.KEYBOARD -> R.drawable.key_back
     }
 
-    override fun openSettings() {
-        startActivity(Intent(this, SetupActivity::class.java).setAction(SetupActivity.KEYBOARD).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-    }
+    override fun openSettings() = open(SetupActivity.KEYBOARD)
+
+    private fun open(page: String) =
+        startActivity(Intent(this, SetupActivity::class.java).setAction(page).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+
+    /** Where the thing is that is still missing to talk. */
+    private fun openMissing() = open(if (voice.hasModel) SetupActivity.KEYBOARD else SetupActivity.MODELS)
 
     override fun saveOneHanded(on: Boolean, left: Boolean) {
         prefs.hand = if (!on) "full" else if (left) "left" else "right"
@@ -285,7 +289,7 @@ open class KeyboardIme : DevBoardService(), Dictation.Host {
             pressedAt = SystemClock.uptimeMillis()
             if (voice.mode != Mode.RECORDING) talkedAt = SystemClock.elapsedRealtime()
             // The second press on a key that said it cannot work goes to where that is set right.
-            if (voice.mode == Mode.IDLE && !voice.possible && voice.noticeLevel == Dictation.Level.ERROR) openSettings()
+            if (voice.mode == Mode.IDLE && !voice.possible && voice.noticeLevel == Dictation.Level.ERROR) openMissing()
             else voice.toggle()
         }
         talk = key
@@ -297,7 +301,7 @@ open class KeyboardIme : DevBoardService(), Dictation.Host {
             textDirection = View.TEXT_DIRECTION_LOCALE
             setPadding(dp(8), 0, dp(8), 0)
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
-            setOnClickListener { if (!voice.possible) openSettings() else voice.dismiss() }
+            setOnClickListener { if (!voice.possible) openMissing() else voice.dismiss() }
         }
         status = words
         strip.setVoiceViews(key, words, big = voiceOnly)

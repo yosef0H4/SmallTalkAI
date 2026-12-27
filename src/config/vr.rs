@@ -29,6 +29,8 @@ pub struct VrConfig {
     pub keyboard_background: bool,
     /// The letters. Auto follows the keyboards of the computer.
     pub typing_language: super::TypingLanguage,
+    /// Space and the end of a sentence fix the word before them.
+    pub autocorrect: bool,
     /// The keys above the letters. Talk, repeat, the languages and the emoji are always shown, the
     /// others in pages.
     pub keyboard_bar: Vec<BarKey>,
@@ -236,6 +238,7 @@ impl Default for VrConfig {
             keyboard_bend: 50,
             keyboard_background: false,
             typing_language: Default::default(),
+            autocorrect: true,
             keyboard_bar: BarKey::USUAL.to_vec(),
             keyboard_place: [0, -32, 42],
             keyboard_turn: [0; 3],

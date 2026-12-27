@@ -59,7 +59,7 @@ smalltalkai-infer.exe
 | Feature | Owner | Notes |
 | --- | --- | --- |
 | Tray icon/menu | AHK shell | `A_TrayMenu`, menu object APIs, `TraySetIcon()`. |
-| Linux global shortcuts | `smalltalkai-linux` | Automatic backend selection uses GlobalShortcuts on Wayland, native X11 passive grabs on X11, and documented compositor commands when no Wayland portal exists. KDE Plasma on Fedora Wayland is the only real-hardware-tested Linux environment; other desktops remain experimental. |
+| Linux global shortcuts | `smalltalkai-linux` | Automatic backend selection uses the GlobalShortcuts portal, native X11 passive grabs on X11 without it, GNOME custom shortcuts on GNOME before 48, and documented compositor commands when no Wayland portal exists. KDE Plasma on Fedora Wayland is the only real-hardware-tested Linux environment; other desktops remain experimental. |
 | Linux dictation output | `smalltalkai-linux` + local reader controller | Action-only delivery settings. The controller serializes RemoteDesktop EIS typing, shortcuts and clicks with persistent grants, bounded cancellation and KDE foreground checks. Clipboard transactions preserve full formats. No legacy injector fallback; HTTP inference never exposes desktop input. |
 | Settings UI | `smalltalkai-settings` (`settings/`) | One Rust window for Windows, Linux and Android. `settings/src/platform.rs` lists what a platform leaves out; everything else is shown everywhere. |
 | User hotkeys | AHK shell | Runtime `Hotkey()` bindings; CapsLock custom combination path. |
@@ -300,3 +300,11 @@ The General page has one box for text, pictures and audio (`text_page` in `setti
 `reader_core::launch` decides which speech or OCR worker to start, with which arguments, and how text is cut into spoken units. `smalltalkai-tts --plan` answers the same questions as JSON for the Android app, which runs the same worker programs. Rules for cutting, joining and summarising live dictation chunks are in `src/infer/chunks.rs` and are shared too.
 
 The headless STT media bridge receives stdin on a bounded queue and periodically runs the existing inference supervisor idle policy while no request is active. An idle bridge may remain resident, but its model worker exits; a later request reloads lazily. This uses the same shutdown policy as interactive dictation.
+
+## Typing window
+
+`smalltalkai-settings --say` is a window of its own (`settings/src/say.rs`) that asks the running Reader to speak. In the Reader, `say.rs` is a second reader with its own voice worker, output, queue and generations, made when it is first used. It runs the same `plan_text` and `run_session` as reading aloud, so splitting, preparing and playing text exists once.
+
+The sounds of quick sentences are in the reader's `phrases/<voice>/<sentence>/`, one file for each spoken part (`reader-core/src/phrases.rs`). `<voice>` is a hash of all speech settings of the window. Every settings change deletes the folders of other voices and of sentences that are no longer in the list. An online voice that falls back to a local one is heard but not kept.
+
+On Linux, `reader-core/src/pulse.rs` makes the microphone from two modules of the sound server: a null sink and a remapped source of its monitor. The shell makes and removes it with the setting, and the Reader makes it again before speaking if the sound server was restarted. Windows has no such thing without a driver, so people install a virtual cable.

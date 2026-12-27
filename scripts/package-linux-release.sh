@@ -4,16 +4,20 @@ set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 choice="${1:-all}"
 case "$choice" in
-  fedora|arch|all) ;;
-  *) echo "usage: $0 [fedora|arch|all]" >&2; exit 2 ;;
+  fedora|arch|ubuntu) distros=("$choice") ;;
+  all) distros=(fedora arch ubuntu) ;;
+  *) echo "usage: $0 [fedora|arch|ubuntu|all]" >&2; exit 2 ;;
 esac
+# A light default that leaves the computer usable; raise it for a faster build.
+cpus="${SMALLTALKAI_BUILD_CPUS:-2}"
+memory="${SMALLTALKAI_BUILD_MEMORY:-4g}"
 out=${SMALLTALKAI_PACKAGE_OUTPUT:-"$root/artifacts/linux-release"}
 mkdir -p "$out"
 if [[ "$(uname -m)" != x86_64 ]]; then
   echo 'Linux packages are currently built for x86_64 only' >&2
   exit 1
 fi
-version="$(awk '/^\[package\]/{pkg=1; next} pkg && /^version = /{gsub(/"/, "", $3); print $3; exit}' "$root/Cargo.toml")"
+version="$(awk '/^\[package\]/{pkg=1; next} pkg && /^version = /{gsub(/["\r]/, "", $3); print $3; exit}' "$root/Cargo.toml")"
 snapshot="$out/.build-source"
 source_archive_tmp="$out/.smalltalkai-$version-source.tar.gz"
 source_archive=""
@@ -51,7 +55,7 @@ build_one() {
   local image="localhost/smalltalkai-linux-builder-$distro"
   local source_volume="smalltalkai-linux-$distro-work"
   local -a runtime_args=()
-  local -a build_args=()
+  local -a build_args=(--env "CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-$cpus}")
   printf 'Source archive: %s sha256=%s\n' \
     "$(basename "$source_archive")" "$(cat "$source_hash_file")" > "$out/BUILD-INFO-$distro.txt"
   printf 'Runtimes: bundled Parakeet Vulkan, Sherpa CPU, and Dawn. NVIDIA runtimes are optional.\n' >> "$out/BUILD-INFO-$distro.txt"
@@ -68,47 +72,52 @@ build_one() {
   if [[ "${SMALLTALKAI_REUSE_BUILDER:-0}" == 1 ]] && podman image exists "$image"; then
     echo "Reusing local builder: $image"
   else
-    podman build --pull=always --memory=4g --cpu-period=100000 --cpu-quota=200000 --jobs=1 \
+    podman build --pull=always "--memory=$memory" --cpu-period=100000 --cpu-quota="$((cpus * 100000))" --jobs=1 \
       -f "$root/packaging/linux/$distro/Containerfile" \
       -t "$image" "$root"
   fi
   podman volume inspect "$source_volume" >/dev/null 2>&1 || podman volume create "$source_volume" >/dev/null
-  podman run --rm --memory=4g --cpus=2 --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
+  podman run --rm "--memory=$memory" "--cpus=$cpus" --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
     --security-opt label=disable \
     "${runtime_args[@]}" "${build_args[@]}" \
     -v "$source_volume:/work:rw" \
     -v "$snapshot:/source:ro" -v "$out:/out:rw" \
     --entrypoint /usr/bin/bash "$image" /source/packaging/linux/container-build.sh "$distro"
 
-  local package
-  local smoke_command
-  local package_mount
-  if [[ "$distro" == fedora ]]; then
-    package="$out/smalltalkai-$version-$(awk '/^Release:/{print $2}' "$root/packaging/linux/fedora/smalltalkai.spec" | sed 's/%{?dist}/.fc44/').x86_64.rpm"
-    package_mount=/package.rpm
-  else
-    package="$out/smalltalkai-$version-$(sed -n 's/^pkgrel=//p' "$root/packaging/linux/arch/PKGBUILD")-x86_64.pkg.tar.zst"
-    package_mount=/package.pkg.tar.zst
-  fi
-  test -n "$package"
-  local smoke_image
-  if [[ "$distro" == fedora ]]; then
-    smoke_image=quay.io/fedora/fedora:44
-    smoke_command="dnf -y install python3 binutils shadow-utils util-linux '$package_mount' && useradd -m tester && runuser -u tester -- python3 /smoke/scripts/test-linux-package.py"
-  else
-    smoke_image=docker.io/library/archlinux:base
-    smoke_command="pacman -Syu --noconfirm python binutils shadow util-linux && pacman -U --noconfirm '$package_mount' && useradd -m tester && runuser -u tester -- python3 /smoke/scripts/test-linux-package.py"
-  fi
-  podman run --rm --memory=4g --cpus=2 --user 0:0 \
-    --security-opt label=disable \
-    -v "$package:$package_mount:ro" \
-    -v "$snapshot/scripts/test-linux-package.py:/smoke/scripts/test-linux-package.py:ro" \
-    -v "$snapshot/scripts/settings_api.py:/smoke/scripts/settings_api.py:ro" \
-    --entrypoint /usr/bin/bash "$smoke_image" -lc "$smoke_command"
+  local package package_mount smoke_image install
+  local -a smoke_images
+  case "$distro" in
+    fedora)
+      package="$out/smalltalkai-$version-$(awk '/^Release:/{print $2}' "$root/packaging/linux/fedora/smalltalkai.spec" | sed 's/%{?dist}/.fc44/').x86_64.rpm"
+      package_mount=/package.rpm
+      smoke_images=(quay.io/fedora/fedora:44)
+      install="dnf -y install python3 binutils shadow-utils util-linux $package_mount" ;;
+    arch)
+      package="$out/smalltalkai-$version-$(sed -n 's/^pkgrel=//p' "$root/packaging/linux/arch/PKGBUILD")-x86_64.pkg.tar.zst"
+      package_mount=/package.pkg.tar.zst
+      smoke_images=(docker.io/library/archlinux:base)
+      install="pacman -Syu --noconfirm python binutils shadow util-linux && pacman -U --noconfirm $package_mount" ;;
+    ubuntu)
+      package="$out/smalltalkai_$(sed -n 's/^Version: //p' "$root/packaging/linux/ubuntu/control")_amd64.deb"
+      package_mount=/package.deb
+      # One package for all of them, so it is installed on each.
+      smoke_images=(docker.io/library/ubuntu:24.04 docker.io/library/ubuntu:26.04 docker.io/library/debian:13)
+      install="apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends python3 binutils $package_mount" ;;
+  esac
+  test -f "$package"
+  for smoke_image in "${smoke_images[@]}"; do
+    podman run --rm "--memory=$memory" "--cpus=$cpus" --user 0:0 \
+      --security-opt label=disable \
+      -v "$package:$package_mount:ro" \
+      -v "$snapshot/scripts/test-linux-package.py:/smoke/scripts/test-linux-package.py:ro" \
+      -v "$snapshot/scripts/settings_api.py:/smoke/scripts/settings_api.py:ro" \
+      --entrypoint /usr/bin/bash "$smoke_image" -lc "$install && useradd -m tester && runuser -u tester -- python3 /smoke/scripts/test-linux-package.py"
+    echo "Smoke test passed on $smoke_image"
+  done
 
   local image_id toolchain package_hash
   image_id="$(podman image inspect --format '{{.Id}}' "$image")"
-  toolchain="$(podman run --rm --memory=4g --cpus=2 --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
+  toolchain="$(podman run --rm "--memory=$memory" "--cpus=$cpus" --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
     --entrypoint rustc "$image" --version)"
   package_hash="$(sha256sum "$package" | cut -d' ' -f1)"
   printf '%s\n' \
@@ -116,32 +125,23 @@ build_one() {
     "$distro image_id=$image_id" \
     "$distro toolchain=$toolchain" \
     "$distro package=$(basename "$package") sha256=$package_hash" \
-    "$distro smoke=PASS" >> "$out/BUILD-INFO-$distro.txt"
+    "$distro smoke=PASS (${smoke_images[*]})" >> "$out/BUILD-INFO-$distro.txt"
 }
 
-case "$choice" in
-  fedora) build_one fedora 2>&1 | tee "$out/fedora-build.log" ;;
-  arch) build_one arch 2>&1 | tee "$out/arch-build.log" ;;
-  all) build_one fedora 2>&1 | tee "$out/fedora-build.log"; build_one arch 2>&1 | tee "$out/arch-build.log" ;;
-  *) echo "usage: $0 [fedora|arch|all]" >&2; exit 2 ;;
-esac
+for distro in "${distros[@]}"; do
+  build_one "$distro" 2>&1 | tee "$out/$distro-build.log"
+done
 
-for distro in fedora arch; do
+for distro in fedora arch ubuntu; do
   if [[ -f "$out/BUILD-INFO-$distro.txt" ]]; then
     cat "$out/BUILD-INFO-$distro.txt"
   fi
 done > "$out/BUILD-INFO.txt"
 
-{
-  find "$out" -maxdepth 1 -type f \( -name 'smalltalkai-*.rpm' -o -name 'smalltalkai-*.pkg.tar.zst' -o -name 'smalltalkai-*-source-*.tar.gz' \) -printf '%f\n'
-} | sort -u | while IFS= read -r filename; do
+find "$out" -maxdepth 1 -type f \( -name 'smalltalkai-*.rpm' -o -name 'smalltalkai-*.pkg.tar.zst' \
+  -o -name 'smalltalkai_*.deb' -o -name 'smalltalkai-*-source-*.tar.gz' \) -printf '%f\n' | sort |
+while IFS= read -r filename; do
   (cd "$out" && sha256sum "$filename")
 done > "$out/SHA256SUMS"
 
 printf 'Linux packages are in %s\n' "$out"
-
-if [[ -f "$out/BUILD-INFO-fedora.txt" && -f "$out/BUILD-INFO-arch.txt" ]]; then
-  cat "$out/BUILD-INFO-fedora.txt" "$out/BUILD-INFO-arch.txt" > "$out/BUILD-INFO.txt"
-else
-  cp "$out/BUILD-INFO-$choice.txt" "$out/BUILD-INFO.txt"
-fi

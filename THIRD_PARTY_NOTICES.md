@@ -55,6 +55,16 @@ The English Q8 model comes from
 The Windows Vulkan runtime is the official `mudler/parakeet.cpp` v0.5.0
 shared-library release.
 
+Optional voices are downloaded from their makers when the user asks for them, with their license:
+
+- [Phonon 31M English](https://huggingface.co/gradium/phonon-31m-en) and the
+  [Phonon voices](https://huggingface.co/gradium/phonon-voices) by Gradium, Apache 2.0. Phonon builds on Pocket
+  TTS and the Mimi codec by Kyutai. The read-aloud program runs it with the crates
+  [ptts](https://github.com/gradium-ai/xn-ptts) and [xn](https://github.com/LaurentMazare/xn), MIT or Apache 2.0.
+- [mesm-tts](https://huggingface.co/mesmertech/mesm-tts) by mesmer.tools, Apache 2.0. Its NOTICE file,
+  which is kept next to the voices, names the models it learned from: Kokoro, Paradee and Phonon. The app changes the
+  names, inputs and sound signs inside the voice files after the download, so that Sherpa-ONNX can run them.
+
 The three `fixtures/asr/real-fleurs-ar-eg-*.wav` recordings are resampled
 from the `ar_eg/test` split of [Google FLEURS](https://huggingface.co/datasets/google/fleurs),
 licensed under CC BY 4.0. They remain test fixtures and are not training data.

@@ -17,6 +17,7 @@ use tracing_subscriber::EnvFilter;
 mod arabic_pipeline;
 mod fold;
 mod lines;
+mod web_client;
 mod webgpu;
 
 enum LocalPipeline {
@@ -628,33 +629,6 @@ mod remote_fallback_tests {
     }
 }
 
-/// Trusts the phone's own certificates. The default verifier asks Android through
-/// Java, which this process does not have.
-fn system_roots(builder: reqwest::blocking::ClientBuilder) -> reqwest::blocking::ClientBuilder {
-    #[cfg(target_os = "android")]
-    {
-        let folders = [
-            "/apex/com.android.conscrypt/cacerts",
-            "/system/etc/security/cacerts",
-        ];
-        let certificates: Vec<_> = folders
-            .iter()
-            .filter_map(|folder| std::fs::read_dir(folder).ok())
-            .map(|files| {
-                files
-                    .flatten()
-                    .filter_map(|file| std::fs::read(file.path()).ok())
-                    .filter_map(|pem| reqwest::Certificate::from_pem(&pem).ok())
-                    .collect::<Vec<_>>()
-            })
-            .find(|certificates| !certificates.is_empty())
-            .unwrap_or_default();
-        builder.tls_certs_only(certificates)
-    }
-    #[cfg(not(target_os = "android"))]
-    builder
-}
-
 fn main() -> Result<()> {
     // ONNX Runtime reports usage to Microsoft unless told not to before it loads.
     std::env::set_var("ORT_DISABLE_TELEMETRY", "1");
@@ -671,10 +645,7 @@ fn main() -> Result<()> {
         return webgpu::probe(runtime);
     }
     let budgets = request_budgets(&args);
-    let client = system_roots(reqwest::blocking::Client::builder())
-        .redirect(reqwest::redirect::Policy::none())
-        .connect_timeout(budgets.connect)
-        .build()?;
+    let client = web_client::new(&args.provider, budgets.connect)?;
     let (sender, input) = std::sync::mpsc::sync_channel(1);
     thread::spawn(move || {
         let mut stdin = std::io::stdin().lock();
@@ -696,7 +667,7 @@ fn main() -> Result<()> {
         };
         match request {
             WorkerRequest::Shutdown => break,
-            WorkerRequest::Prepare { device: _ } => {
+            WorkerRequest::Prepare { .. } => {
                 let loads = args.provider == "local_paddle" && native_engine.is_none();
                 if loads {
                     native_engine = Some(load_ocr(&args)?);

@@ -1,13 +1,16 @@
-//! Live subtitles for whatever is playing.
+//! Live subtitles for whatever is playing, and live talking, which says the user's own words.
 //!
-//! They run on their own thread with their own speech worker, so dictation keeps its model and
-//! its speed, and nothing of this exists while they are off.
+//! Each runs on its own thread with its own speech worker, so dictation keeps its model and its
+//! speed, both can be on at once, and nothing of this exists while they are off.
 pub mod board;
 pub mod live;
 #[cfg(any(windows, target_os = "linux"))]
 pub mod panel;
+pub mod pieces;
 #[cfg(any(windows, target_os = "linux"))]
 mod service;
+#[cfg(any(windows, target_os = "linux"))]
+mod speaker;
 #[cfg(windows)]
 #[path = "window_win32.rs"]
 pub mod window;
@@ -15,12 +18,54 @@ pub mod window;
 #[path = "window_linux.rs"]
 pub mod window;
 
-#[cfg(any(windows, target_os = "linux"))]
-pub use service::{News, Subtitles};
+#[cfg(target_os = "linux")]
+mod stage;
+#[cfg(target_os = "linux")]
+mod window_x11;
 
-use crate::config::{AppConfig, InferenceDevice};
+#[cfg(any(windows, target_os = "linux"))]
+pub use service::{Listening, News, Subtitles};
+
+use crate::config::{AppConfig, InferenceDevice, SubtitlesConfig};
 use anyhow::{Context, Result};
 use std::path::PathBuf;
+
+/// Whose words these are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Words {
+    /// The subtitles.
+    Others,
+    /// Live talking, which says them with another voice.
+    Own,
+}
+impl Words {
+    pub const ALL: [Self; 2] = [Self::Others, Self::Own];
+    /// Its name in the answers and events of the service.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Others => "subtitles",
+            Self::Own => "live_talk",
+        }
+    }
+    pub fn of(self, config: &AppConfig) -> &SubtitlesConfig {
+        config.listeners()[self as usize]
+    }
+    pub fn of_mut(self, config: &mut AppConfig) -> &mut SubtitlesConfig {
+        let [others, own] = config.listeners_mut();
+        match self {
+            Self::Others => others,
+            Self::Own => own,
+        }
+    }
+    /// A text of the app about this one, such as "missing".
+    pub fn text(self, about: &str) -> String {
+        crate::localization::tr(&format!("{}.{about}", self.id()))
+    }
+    /// Whether the user wants to see them.
+    pub fn shown(self, config: &AppConfig) -> bool {
+        self == Self::Others || config.live_talk.show_words
+    }
+}
 
 /// A small English model that writes each word as it is spoken, sooner than any other here.
 pub const RECOMMENDED: &str = "realtime_eou_120m-v1-q4_k.gguf";
@@ -29,18 +74,21 @@ pub const LARGER: &str = "nemotron-3.5-asr-streaming-0.6b-q4_k.gguf";
 /// Models up to this size keep up on two threads.
 const SMALL_MODEL: u64 = 400 * 1024 * 1024;
 
-pub fn model(config: &AppConfig) -> &str {
-    config.subtitles.model.as_deref().unwrap_or(RECOMMENDED)
+pub fn model(subtitles: &SubtitlesConfig) -> &str {
+    subtitles.model.as_deref().unwrap_or(RECOMMENDED)
 }
 
 /// The model's file, the device to run it on, and the threads for it. A small model is hardly
 /// faster on more than two, and leaves the rest of the processor to whatever is being watched.
-pub fn choice(config: &AppConfig) -> Result<(PathBuf, InferenceDevice, Option<usize>)> {
-    let path = config.model_dir_path().join(model(config));
+pub fn choice(
+    config: &AppConfig,
+    subtitles: &SubtitlesConfig,
+) -> Result<(PathBuf, InferenceDevice, Option<usize>)> {
+    let path = config.model_dir_path().join(model(subtitles));
     let size = std::fs::metadata(&path)
-        .with_context(|| crate::localization::tr("subtitles.missing"))?
+        .context("the model is missing")?
         .len();
-    let device = config.subtitles.device;
+    let device = subtitles.device;
     let threads = if cfg!(target_os = "android") {
         // Its cores are slower, and live text cannot wait.
         Some(crate::infer::processor::fast_cores().min(4))

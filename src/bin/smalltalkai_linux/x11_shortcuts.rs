@@ -4,7 +4,7 @@ use super::*;
 #[cfg(target_os = "linux")]
 #[derive(Debug, Clone)]
 pub(crate) struct X11Shortcut {
-    pub(crate) id: &'static str,
+    pub(crate) id: String,
     pub(crate) keycode: u8,
     pub(crate) modifiers: u16,
     pub(crate) label: String,
@@ -38,6 +38,13 @@ pub(crate) fn enable_x11_detectable_autorepeat(
     Ok(())
 }
 
+/// The keys of the quick sentences.
+#[cfg(target_os = "linux")]
+pub(crate) fn phrase_keys(config: &AppConfig) -> impl Iterator<Item = (String, String)> {
+    let all = smalltalkai::shortcuts::phrases(config).into_iter();
+    all.map(|(id, _, chord)| (id, chord))
+}
+
 #[cfg(target_os = "linux")]
 pub(crate) fn x11_shortcuts_loop() -> Result<()> {
     use x11rb::connection::Connection;
@@ -51,8 +58,10 @@ pub(crate) fn x11_shortcuts_loop() -> Result<()> {
     let mut settings = wait::FileWatch::new(&[&AppConfig::config_path()]);
     let config = AppConfig::load()?;
     let shortcuts = smalltalkai::shortcuts::configured(&config, Some(&config.reading.shortcuts))
+        .map(|(id, chord)| (id.to_owned(), chord.to_owned()))
+        .chain(phrase_keys(&config))
         .filter(|(_, chord)| !hotkey_is_none(chord))
-        .map(|(id, chord)| parse_x11_shortcut(&connection, id, chord))
+        .map(|(id, chord)| parse_x11_shortcut(&connection, &id, &chord))
         .collect::<Result<Vec<_>>>()?;
 
     // Lock modifiers must not make an otherwise valid shortcut stop working.
@@ -91,7 +100,7 @@ pub(crate) fn x11_shortcuts_loop() -> Result<()> {
     write_shortcut_state(
         shortcuts
             .iter()
-            .map(|item| (item.id.to_owned(), item.label.clone()))
+            .map(|item| (item.id.clone(), item.label.clone()))
             .collect(),
     )?;
     write_hotkey_backend_state(
@@ -106,10 +115,7 @@ pub(crate) fn x11_shortcuts_loop() -> Result<()> {
         let Some(event) = connection.poll_for_event()? else {
             if settings.wait(&[connection.stream().as_fd()], None)
                 // A half-written file says nothing yet. The next write wakes this again.
-                && AppConfig::load().is_ok_and(|next| {
-                    next.general != config.general
-                        || next.reading.shortcuts != config.reading.shortcuts
-                })
+                && AppConfig::load().is_ok_and(|next| keys_differ(&next, &config))
             {
                 // Release the old keys before the next connection asks for its own.
                 connection
@@ -126,17 +132,17 @@ pub(crate) fn x11_shortcuts_loop() -> Result<()> {
                         && modifiers_match(item.modifiers, event.state.into())
                 }) {
                     if !pressed.contains_key(&event.detail)
-                        && portal_activation_allowed(shortcut.id)
+                        && portal_activation_allowed(&shortcut.id)
                     {
-                        pressed.insert(event.detail, shortcut.id);
-                        dispatch_shortcut_activation(shortcut.id.to_owned());
+                        pressed.insert(event.detail, shortcut.id.clone());
+                        dispatch_shortcut_activation(shortcut.id.clone());
                     }
                 }
             }
             Event::KeyRelease(event) => {
                 // The user may release a modifier before the trigger key.
                 if let Some(id) = pressed.remove(&event.detail) {
-                    dispatch_shortcut_deactivation(id.to_owned());
+                    dispatch_shortcut_deactivation(id);
                 }
             }
             _ => {}
@@ -154,7 +160,7 @@ pub(crate) fn modifiers_match(expected: u16, actual: u16) -> bool {
 #[cfg(target_os = "linux")]
 pub(crate) fn parse_x11_shortcut<C: x11rb::connection::Connection>(
     connection: &C,
-    id: &'static str,
+    id: &str,
     chord: &str,
 ) -> Result<X11Shortcut> {
     use x11rb::protocol::xproto::{ConnectionExt, ModMask};
@@ -194,7 +200,7 @@ pub(crate) fn parse_x11_shortcut<C: x11rb::connection::Connection>(
         .map(|offset| setup.min_keycode + offset as u8)
         .with_context(|| format!("key {key:?} is not present in the active X11 keyboard layout"))?;
     Ok(X11Shortcut {
-        id,
+        id: id.to_owned(),
         keycode,
         modifiers,
         label: chord.to_owned(),

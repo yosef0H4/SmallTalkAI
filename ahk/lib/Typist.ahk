@@ -20,11 +20,17 @@ class Typist {
         ; Windows asks this script for the text (WM_RENDERFORMAT) at the moment the
         ; target actually reads the clipboard. The old clipboard is restored only
         ; after that read, so it can never be pasted in place of the transcript.
+        ; Windows asks only once. When another program (a clipboard manager, a remote
+        ; desktop) reads first, the target's own read stays unseen: the delivery then
+        ; ends at once and the old clipboard comes back later, in the background.
         this.promiseText := ""
         this.promiseLost := false
         this.lastReceiptAt := 0
+        this.readByTarget := false
         this.injectedAt := 0
         this.publishedAt := 0
+        this.lateBackup := ""
+        this.lateTimer := ObjBindMethod(this, "RestoreLate")
         this.restoreTimeoutMs := Typist.restoreTimeoutMs
         OnMessage(0x0305, ObjBindMethod(this, "OnRenderFormat"))      ; WM_RENDERFORMAT
         OnMessage(0x0306, ObjBindMethod(this, "OnRenderAllFormats"))  ; WM_RENDERALLFORMATS
@@ -37,12 +43,22 @@ class Typist {
     static receiptQuietMs := 200
     ; Without any read, restore after this long: the paste was lost or ignored.
     static restoreTimeoutMs := 8000
+    ; Another program read the text, so nobody can say when the target does.
+    static lateRestoreMs := 5000
+    ; The target took nothing: say so, then stop waiting for it.
+    static unreadNoticeMs := 1000
+    static unreadLimitMs := 3000
+    ; Another program holds the clipboard: say so, then type the text instead.
+    static busyNoticeMs := 200
+    static busyLimitMs := 3000
 
     OnRenderFormat(wParam, lParam, msg, hwnd) {
         if hwnd != A_ScriptHwnd || this.promiseText == "" || Typist.promiseHolder !== this
             return
-        if this.injectedAt && this.pasteStage = 1
+        if wParam = 13 {
             this.lastReceiptAt := A_TickCount
+            this.readByTarget := this.injectedAt && this.pasteStage = 1 && Typist.ReaderIsActiveApp()
+        }
         if wParam = 13
             this.RenderPromise()
         return 0
@@ -68,6 +84,21 @@ class Typist {
         return 0
     }
 
+    ; The program that has the clipboard open, or 0 when Windows does not say.
+    static ClipboardUser() {
+        holder := DllCall("user32\GetOpenClipboardWindow", "Ptr")
+        pid := 0
+        if holder
+            DllCall("user32\GetWindowThreadProcessId", "Ptr", holder, "UInt*", &pid)
+        return pid
+    }
+
+    static ReaderIsActiveApp() {
+        active := 0
+        DllCall("user32\GetWindowThreadProcessId", "Ptr", DllCall("user32\GetForegroundWindow", "Ptr"), "UInt*", &active)
+        return active && Typist.ClipboardUser() = active
+    }
+
     ; The clipboard is already open (the system opens it for WM_RENDERFORMAT).
     RenderPromise() {
         handle := this.AllocClipboardBlock(this.promiseText . "`0", (StrLen(this.promiseText) + 1) * 2)
@@ -89,12 +120,11 @@ class Typist {
         return this.promiseText != "" && !this.promiseLost && Typist.promiseHolder == this && DllCall("user32\GetClipboardOwner", "Ptr") = A_ScriptHwnd
     }
 
-    Begin(sessionId, targetWindow, text, pacedTypingEnabled, typingSpeedWpm, trailingSpace, deliveryMode := "type", cleanClipboardOnPaste := true) {
-        if deliveryMode != "type" && deliveryMode != "clipboard" && deliveryMode != "smart_paste" && deliveryMode != "paste_shift_insert" && deliveryMode != "paste_ctrl_v" && deliveryMode != "paste_ctrl_shift_v"
-            deliveryMode := "type"
+    ; The text goes to whichever window is active when it is ready. `deliveryMode` may be
+    ; a function, asked at that moment, because the way to paste depends on the app.
+    Begin(sessionId, text, pacedTypingEnabled, typingSpeedWpm, trailingSpace, deliveryMode := "type", cleanClipboardOnPaste := true) {
         item := Map(
             "session_id", sessionId,
-            "target_window", targetWindow,
             "text", trailingSpace && text != "" ? text . " " : text,
             "paced_typing_enabled", !!pacedTypingEnabled,
             "typing_speed_wpm", Min(4000, Max(50, typingSpeedWpm + 0)),
@@ -111,12 +141,14 @@ class Typist {
 
     StartItem(item) {
         this.sessionId := item["session_id"]
-        this.targetWindow := item["target_window"]
         this.text := item["text"]
         this.textLength := StrLen(this.text)
         this.pacedTypingEnabled := item["paced_typing_enabled"]
         this.typingSpeedWpm := item["typing_speed_wpm"]
-        this.deliveryMode := item["delivery_mode"]
+        this.chooseMode := item["delivery_mode"]
+        this.deliveryMode := ""
+        this.typeInstead := false
+        this.clipboardBusySince := 0
         this.cleanClipboardOnPaste := item["clean_clipboard_on_paste"]
         this.offset := 1
         this.nextCharacterAt := 0
@@ -128,13 +160,12 @@ class Typist {
         this.pasteProbe := ""
         this.pasteExpected := ""
         this.pasteVerified := false
-        this.lastReceiptAt := 0
         this.injectedAt := 0
         this.active := true
         this.deliveryStartedAt := A_TickCount
         this.deliveryTimings := ""
         this.lastProgress := ""
-        this.logger.Write("info", "text-delivery begin mode=" . this.deliveryMode . " chars=" . this.textLength, this.sessionId)
+        this.logger.Write("info", "text-delivery begin chars=" . this.textLength, this.sessionId)
         SetTimer(this.timer, -1)
     }
 
@@ -147,25 +178,38 @@ class Typist {
     Tick(*) {
         if !this.active
             return
+        ; Once the paste shortcut is out, held keys change nothing.
+        if this.pasteStage = 1 {
+            this.WaitForRead()
+            return
+        }
+        if this.offset = 1 && !this.typeInstead
+            this.deliveryMode := this.ModeNow()
         ; Let Abort run between chunks while the send and offset update stay together.
         if this.deliveryMode = "type" && !this.pacedTypingEnabled
             Critical("On")
         if !this.ReadyToDeliver()
             return
-        this.ReportProgress(this.deliveryMode = "type" ? "typing" : (this.pasteStage = 0 ? "preparing-clipboard" : "waiting-for-paste"))
+        if this.deliveryMode = "type" || !this.clipboardBusySince
+            this.ReportProgress(this.deliveryMode = "type" ? "typing" : "preparing-clipboard")
         if this.deliveryMode = "type"
             this.TickType()
         else
             this.TickPaste()
     }
 
+    ModeNow() {
+        mode := IsObject(this.chooseMode) ? this.chooseMode.Call() : this.chooseMode
+        switch mode {
+            case "clipboard", "smart_paste", "paste_shift_insert", "paste_ctrl_v", "paste_ctrl_shift_v": return mode
+        }
+        return "type"
+    }
+
     ReadyToDeliver() {
-        if WinActive("A") != this.targetWindow {
-            reason := this.deliveryMode = "type" && this.offset > 1
-                ? "text delivery cancelled"
-                : "foreground-window mismatch; transcript was not delivered"
-            this.CancelCurrent(reason, true)
-            this.StartNext()
+        ; While windows change, Windows can have no active one for a moment.
+        if !WinActive("A") && A_TickCount - this.deliveryStartedAt < 1000 {
+            SetTimer(this.timer, -25)
             return false
         }
         if this.AnyPhysicalModifierDown() {
@@ -223,7 +267,7 @@ class Typist {
         if !this.nextCharacterAt || now - this.nextCharacterAt > 50
             this.nextCharacterAt := now
         ; Timer callbacks can arrive several character intervals late. Send
-        ; the due characters, with a fresh focus check between each one.
+        ; the due characters, checking for held keys before each one.
         Loop 8 {
             if this.nextCharacterAt > DllCall("GetTickCount64", "UInt64")
                 break
@@ -265,7 +309,9 @@ class Typist {
         ; Edit. Keep simulated keys for other controls and for actual control keys.
         if RegExMatch(this.text, "[\r\n\t\x08]")
             return false
-        window := "ahk_id " . this.targetWindow
+        if !this.ReadyToDeliver()
+            return false
+        window := "ahk_id " . WinActive("A")
         try {
             control := ControlGetFocus(window)
             if !control || WinGetClass("ahk_id " . control) != "Edit"
@@ -278,13 +324,6 @@ class Typist {
         }
         catch
             return false
-        if !this.ReadyToDeliver()
-            return false
-        if ControlGetFocus(window) != control {
-            this.CancelCurrent("focused input changed; transcript was not delivered", true)
-            this.StartNext()
-            return false
-        }
         EditPaste(this.text, control)
         return true
     }
@@ -350,6 +389,11 @@ class Typist {
         }
         operationSession := this.sessionId
         if this.pasteStage = 0 {
+            ; Clipboard mode waits too: A_Clipboard gives up after one second.
+            if !this.ClipboardIsFree() {
+                this.ClipboardBusy("in use by " . this.busyApp)
+                return
+            }
             try {
                 if this.deliveryMode = "clipboard" {
                     A_Clipboard := this.text
@@ -364,8 +408,13 @@ class Typist {
                     return
                 }
                 stageStarted := A_TickCount
-                this.SettleOutstandingPromise()
-                this.clipboardBackup := ClipboardAll()
+                ; The text from the last delivery is still there: keep the copy that was
+                ; waiting to come back, not that text.
+                this.clipboardBackup := this.TakeLateBackup()
+                if !IsObject(this.clipboardBackup) {
+                    this.SettleOutstandingPromise()
+                    this.clipboardBackup := ClipboardAll()
+                }
                 this.RecordTiming("clipboard_backup", stageStarted)
                 stageStarted := A_TickCount
                 if this.cleanClipboardOnPaste {
@@ -381,19 +430,17 @@ class Typist {
                 }
                 if !this.active || this.sessionId != operationSession
                     return
-                if WinActive("A") != this.targetWindow
-                    throw Error("foreground window changed before paste")
                 ; Reading the promised text here would render it early and hide the
                 ; target's read, so check ownership and availability instead.
                 if !this.ClipboardStillOurs()
                     throw Error("clipboard changed before paste")
-                this.pasteProbe := this.CaptureEditPasteProbe(this.targetWindow, this.text)
+                this.pasteProbe := this.CaptureEditPasteProbe(WinActive("A"), this.text)
                 this.RecordTiming("clipboard_publication_probe", stageStarted)
                 this.pasteExpected := IsObject(this.pasteProbe) ? this.pasteProbe["expected"] : ""
                 if !this.active || this.sessionId != operationSession
                     return
-                if WinActive("A") != this.targetWindow || !this.ClipboardStillOurs()
-                    throw Error("paste target or clipboard changed before injection")
+                if !this.ClipboardStillOurs()
+                    throw Error("clipboard changed before the paste shortcut")
                 ; Mark before injecting: cancellation after this point must retain
                 ; the temporary clipboard unless a standard Edit proves insertion.
                 this.pasteStage := 1
@@ -412,13 +459,56 @@ class Typist {
                 return
             } catch Error as err {
                 if this.active && this.sessionId = operationSession {
-                    this.RestoreClipboardIfOwned()
-                    this.CancelCurrent("Paste failed: " . err.Message, true)
-                    this.StartNext()
+                    ; Nothing was pasted. The next try takes this copy again.
+                    if this.cleanClipboardOnPaste && this.PromiseOwned() && IsObject(this.clipboardBackup)
+                        this.RestoreLater(Typist.lateRestoreMs)
+                    this.clipboardBackup := ""
+                    this.ClipboardBusy(err.Message)
                 }
                 return
             }
         }
+    }
+
+    ; True when the clipboard can be opened now. Never blocks.
+    ClipboardIsFree() {
+        if DllCall("user32\OpenClipboard", "Ptr", A_ScriptHwnd, "Int") {
+            DllCall("user32\CloseClipboard")
+            return true
+        }
+        this.busyApp := "an unknown program"
+        try this.busyApp := ProcessGetName(Typist.ClipboardUser())
+        return false
+    }
+
+    ; Another program holds or changes the clipboard. Try again for a while and say why,
+    ; then type the text, so it arrives anyway.
+    ClipboardBusy(reason) {
+        if !this.clipboardBusySince {
+            this.clipboardBusySince := A_TickCount
+            this.logger.Write("warning", "paste is waiting for the clipboard: " . reason, this.sessionId)
+        }
+        waited := A_TickCount - this.clipboardBusySince
+        if waited >= Typist.busyNoticeMs
+            this.ReportProgress("clipboard-busy")
+        if waited >= Typist.busyLimitMs {
+            ; Typed line breaks and tabs would press Enter and Tab in the app.
+            if this.deliveryMode = "clipboard" || RegExMatch(this.text, "[\r\n\t\x08]") {
+                this.CancelCurrent("Paste failed: " . reason, true)
+                this.StartNext()
+                return
+            }
+            this.logger.Write("warning", "typing instead of pasting: " . reason, this.sessionId)
+            this.typeInstead := true
+            this.deliveryMode := "type"
+        }
+        SetTimer(this.timer, -25)
+    }
+
+    ; After the paste shortcut: wait until the app has the text, then end the delivery.
+    WaitForRead() {
+        waited := A_TickCount - this.injectedAt
+        this.ReportProgress(waited >= Typist.unreadNoticeMs && !this.lastReceiptAt ? "app-not-ready" : "waiting-for-paste")
         if IsObject(this.pasteProbe) && !this.pasteVerified {
             currentText := this.ReadEditText(this.pasteProbe["hwnd"])
             if IsObject(currentText) && currentText["ok"] && currentText["text"] == this.pasteExpected
@@ -436,15 +526,20 @@ class Typist {
                 this.CompleteCurrent("clipboard_replaced")
                 return
             }
-            if this.lastReceiptAt && A_TickCount - this.lastReceiptAt >= Typist.receiptQuietMs {
-                this.RestoreClipboardIfOwned(true)
-                this.CompleteCurrent(this.pasteVerified ? "confirmed" : "read_by_target")
+            if this.lastReceiptAt && A_TickCount - Max(this.lastReceiptAt, this.injectedAt) >= Typist.receiptQuietMs {
+                if this.pasteVerified || this.readByTarget {
+                    this.RestoreClipboardIfOwned(true)
+                    this.CompleteCurrent(this.pasteVerified ? "confirmed" : "read_by_target")
+                } else {
+                    this.RestoreLater(Typist.lateRestoreMs)
+                    this.CompleteCurrent("read_by_other_app")
+                }
                 return
             }
-            if A_TickCount - this.injectedAt >= this.restoreTimeoutMs {
-                this.logger.Write("warning", "paste target never read the clipboard; restoring it", this.sessionId)
-                this.RestoreClipboardIfOwned(true)
-                this.CompleteCurrent("restored_without_read")
+            if waited >= Min(Typist.unreadLimitMs, this.restoreTimeoutMs) {
+                this.logger.Write("warning", "the app never read the clipboard; the old one comes back later", this.sessionId)
+                this.RestoreLater(Max(1, this.restoreTimeoutMs - waited))
+                this.CompleteCurrent("unread")
                 return
             }
             SetTimer(this.timer, -25)
@@ -503,6 +598,8 @@ class Typist {
                         this.promiseText := text
                         Typist.promiseHolder := this
                         this.promiseLost := false
+                        this.lastReceiptAt := 0
+                        this.readByTarget := false
                         this.publishedAt := A_TickCount
                         DllCall("user32\SetClipboardData", "UInt", 13, "Ptr", 0, "Ptr")
                         if !DllCall("user32\IsClipboardFormatAvailable", "UInt", 13, "Int")
@@ -584,8 +681,11 @@ class Typist {
             this.clipboardBackup := ""
             return
         }
-        if this.pasteStage = 1 && !afterPaste && !this.lastReceiptAt && !this.pasteVerified
+        if this.pasteStage = 1 && !afterPaste && !this.readByTarget && !this.pasteVerified {
+            ; Cancelled before the app took the text. It may still do so.
+            this.RestoreLater(Typist.lateRestoreMs)
             return
+        }
         if this.PromiseOwned() {
             try {
                 stageStarted := A_TickCount
@@ -599,6 +699,36 @@ class Typist {
             this.logger.Write("warning", "clipboard changed during paste; skipped restore", this.sessionId)
         }
         this.clipboardBackup := ""
+    }
+
+    ; Bring the old clipboard back without holding up the next text.
+    RestoreLater(delayMs) {
+        this.lateBackup := this.clipboardBackup
+        this.clipboardBackup := ""
+        SetTimer(this.lateTimer, -delayMs)
+    }
+
+    RestoreLate() {
+        backup := this.TakeLateBackup()
+        if !IsObject(backup)
+            return
+        try {
+            A_Clipboard := backup
+            this.promiseText := ""
+        }
+        catch Error as err {
+            this.logger.Write("warning", "clipboard restore failed, trying again: " . err.Message)
+            this.lateBackup := backup
+            SetTimer(this.lateTimer, -500)
+        }
+    }
+
+    ; The waiting copy, or "" when there is none or someone copied something newer.
+    TakeLateBackup() {
+        SetTimer(this.lateTimer, 0)
+        backup := this.lateBackup
+        this.lateBackup := ""
+        return this.PromiseOwned() ? backup : ""
     }
 
     CancelCurrent(reason := "text delivery cancelled", notify := false) {
@@ -616,7 +746,7 @@ class Typist {
             ; Restore only when the target has already read the transcript.
             this.RestoreClipboardIfOwned()
         }
-        this.logger.Write("warning", reason, this.sessionId)
+        this.logger.Write("warning", reason . " elapsed_ms=" . (A_TickCount - this.deliveryStartedAt) . this.deliveryTimings, this.sessionId)
         cancelledSession := this.sessionId
         this.active := false
         this.pasteStage := 0

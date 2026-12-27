@@ -22,7 +22,7 @@ pub struct Shortcut {
 
 use Binding::{General, Reader};
 
-pub const ACTIONS: [Shortcut; 13] = [
+pub const ACTIONS: [Shortcut; 15] = [
     Shortcut {
         id: "record",
         label: "shortcut.record_action",
@@ -90,10 +90,22 @@ pub const ACTIONS: [Shortcut; 13] = [
         binding: Reader(|s| &s.read_along),
     },
     Shortcut {
+        id: "say",
+        label: "menu.say",
+        icon: "🗨️",
+        binding: Reader(|s| &s.say),
+    },
+    Shortcut {
         id: "subtitles",
         label: "shortcut.subtitles_action",
         icon: "💬",
         binding: General(|g| &g.subtitles_hotkey),
+    },
+    Shortcut {
+        id: "live-talk",
+        label: "shortcut.live_talk_action",
+        icon: "📢",
+        binding: General(|g| &g.live_talk_hotkey),
     },
     Shortcut {
         id: "subtitles-lock",
@@ -125,6 +137,34 @@ pub fn configured<'a>(
     })
 }
 
+/// How the shortcut of a quick sentence is called. It stays the same wherever the sentence moves.
+fn phrase_id(phrase: &str) -> String {
+    let hash = phrase
+        .bytes()
+        .fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3)
+        });
+    format!("phrase_{hash:016x}")
+}
+/// The quick sentences that have keys: the name of the shortcut, the sentence and the keys.
+pub fn phrases(config: &AppConfig) -> Vec<(String, String, String)> {
+    let keys = &config.reading.shortcuts.phrases;
+    if keys.is_empty() {
+        return Vec::new();
+    }
+    let all = crate::reader::phrases(config).into_iter();
+    all.filter_map(|phrase| {
+        let chord = keys.get(&phrase)?.clone();
+        Some((phrase_id(&phrase), phrase, chord))
+    })
+    .collect()
+}
+/// The sentence of a shortcut.
+pub fn phrase_of(config: &AppConfig, id: &str) -> Option<String> {
+    let mut all = phrases(config).into_iter();
+    all.find(|one| one.0 == id).map(|(_, phrase, _)| phrase)
+}
+
 pub fn assigned(config: &AppConfig) -> BTreeMap<String, String> {
     if cfg!(target_os = "linux") {
         // Config contains suggested chords; the desktop owns the actual bindings.
@@ -154,7 +194,8 @@ fn compact_chord(chord: &str) -> String {
         .filter(|key| !key.trim().is_empty())
         .map(|key| {
             let label = match key.trim().to_ascii_lowercase().as_str() {
-                "meta" | "super" => "Meta",
+                "meta" => "Meta",
+                "super" => "Super",
                 "win" => "Win",
                 "control" | "ctrl" => "Ctrl",
                 "shift" => "Shift",
@@ -306,6 +347,26 @@ mod tests {
             "Shortcuts\nkeys"
         );
         assert_eq!(append("Pasting".into(), "keys", true), "Pasting\nkeys");
+    }
+    #[test]
+    fn a_sentence_keeps_its_shortcut_until_it_is_gone() {
+        let config = |phrases: &str| {
+            AppConfig::parse(&format!(
+                r#"{{"reading":{{"say":{{"phrases":{phrases}}},
+                "shortcuts":{{"phrases":{{"I'm typing.":"Ctrl+Alt+1","Gone.":"Ctrl+Alt+2"}}}}}}}}"#
+            ))
+            .unwrap()
+        };
+        let first = phrases(&config(r#"["I'm typing.","Yes."]"#));
+        let moved = config(r#"["No.","Yes.","I'm typing."]"#);
+        assert_eq!(first, phrases(&moved));
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].2, "Ctrl+Alt+1");
+        assert_eq!(
+            phrase_of(&moved, &first[0].0).as_deref(),
+            Some("I'm typing.")
+        );
+        assert_eq!(phrase_of(&moved, "phrase_0"), None);
     }
     #[test]
     fn defaults_and_explicit_off_round_trip() {

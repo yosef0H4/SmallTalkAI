@@ -349,9 +349,9 @@ fn presses_work(platform: &'static str, size: (f32, f32), language: &str, part: 
             REFUSES.set(false);
             // Asked by itself now and then, and the page shows what it knows.
             ASKED.with(|asked| {
-                asked
-                    .borrow_mut()
-                    .retain(|one| !one.starts_with("subtitles {}"))
+                asked.borrow_mut().retain(|one| {
+                    !one.starts_with("subtitles {}") && !one.starts_with("live_talk {}")
+                })
             });
             if ASKED.with(|asked| asked.borrow().is_empty()) {
                 continue;

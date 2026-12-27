@@ -196,7 +196,7 @@ fn render_states(directory: &std::path::Path) {
     };
     use smalltalkai::localization::{translate, Locale};
     use NoticeLevel::{Error, Info, Warning};
-    use OverlayPrimary::{Hidden, Recording, Transcribing};
+    use OverlayPrimary::{Hidden, Recording, Speaking, Transcribing};
     let shortcuts = |locale| {
         let bindings = [("record", "CapsLock+S"), ("cancel", "CapsLock+A")];
         let bindings = bindings.map(|(id, chord)| (id.to_owned(), chord.to_owned()));
@@ -215,6 +215,8 @@ fn render_states(directory: &std::path::Path) {
         ("recording-transcript", en, Recording, None, heard, true, 0.8),
         ("recording-warning", en, Recording, Some((Warning, "notice.microphoneFallback")), "", false, 0.5),
         ("recording-error", en, Recording, Some((Error, "notice.microphoneDisconnected")), "", true, 0.9),
+        ("speaking", en, Speaking, None, heard, false, 0.7),
+        ("arabic-speaking", ar, Speaking, None, arabic, true, 0.7),
         ("transcribing", en, Transcribing, None, "", false, 0.0),
         ("transcribing-notice", en, Transcribing, Some((Info, "notice.modelLoading")), "", true, 0.0),
         ("warning", en, Hidden, Some((Warning, "notice.noSpeech")), "", false, 0.0),
@@ -271,7 +273,13 @@ fn render_offscreen() {
             locale,
         );
         view.add_shortcuts(shortcuts);
-        assert_eq!(view.recording, primary == OverlayPrimary::Recording);
+        assert_eq!(
+            view.bars.is_some(),
+            matches!(
+                primary,
+                OverlayPrimary::Recording | OverlayPrimary::Speaking
+            )
+        );
         let image = PreviewImage::render(&view, 96, pack_waveform(0.95)).expect("render tooltip");
         let path = format!("{directory}/{}-{name}.png", locale.as_str());
         image.save_png(path.as_ref()).expect("write PNG");
@@ -381,6 +389,8 @@ fn render_offscreen() {
             ("preparing-clipboard", OverlayPrimary::PreparingClipboard, String::new()),
             ("pasting", OverlayPrimary::Pasting, String::new()),
             ("waiting-paste", OverlayPrimary::WaitingForPaste, String::new()),
+            ("clipboard-busy", OverlayPrimary::ClipboardBusy, String::new()),
+            ("app-not-ready", OverlayPrimary::AppNotReady, String::new()),
             ("waiting-keys", OverlayPrimary::WaitingForKeys, String::new()),
             ("mixed-transcribing", OverlayPrimary::Transcribing, "النموذج: \u{2066}nemotron-3.5-asr-streaming-0.6b-q4_k.gguf\u{2069}".into()),
             ("recording-countdown-500", OverlayPrimary::Recording, translate(locale, "notice.recordingCountdownMs", &[("milliseconds", "500")])),

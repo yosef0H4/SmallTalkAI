@@ -27,4 +27,8 @@
     </style>
     <color name="face">#DAD6D0</color>
     <color name="blue">#22508A</color>
+    <!-- For the widget, whose edges Android draws. -->
+    <color name="ink">#17161F</color>
+    <color name="hi">#FFFEFA</color>
+    <color name="dk">#1D1C26</color>
 </resources>

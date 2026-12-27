@@ -67,6 +67,7 @@ fn change_settings(
         Ok((before, config.clone()))
     })?;
     if config != before {
+        crate::reader::phrase_sounds(&config);
         let _ = capture_request(state, ShellCommand::ReloadConfig);
     }
     if before.reading.server != config.reading.server && crate::reader::status().is_some() {
@@ -116,6 +117,7 @@ pub const OPERATIONS: &[&str] = &[
     "agent-skills-markdown",
     "provider-discovery",
     "subtitles",
+    "live_talk",
     "set",
     "reset",
     "first-run",
@@ -136,6 +138,12 @@ pub const OPERATIONS: &[&str] = &[
     "dictation-preview",
     "preview-voice",
     "preview-voice-level",
+    "say",
+    "say-status",
+    "say-prepare",
+    "say-stop",
+    "say-phrases",
+    "say-make",
     "agent-skills-install",
     "agent-skills-export",
     "hotkey-capture",
@@ -198,6 +206,18 @@ impl Backend {
     }
 }
 
+/// The box's status with its bars as text. Null while nothing was said yet.
+fn say_status(watched: bool) -> Value {
+    let Some(mut status) = crate::reader::say_status(watched) else {
+        return Value::Null;
+    };
+    let level = crate::capture::audio::visualizer_level_from_rms(
+        crate::reader::voice_loudness(&status).unwrap_or_default(),
+    );
+    status["waveform"] = crate::capture::overlay::waveform_for_level(level).into();
+    status
+}
+
 fn handle(operation: &str, body: Value, state: &Backend) -> Result<Value> {
     if operation == "factory-reset" {
         let _profile = state.profile_lock.write().expect("profile lock");
@@ -232,17 +252,16 @@ fn handle(operation: &str, body: Value, state: &Backend) -> Result<Value> {
         "agent-skills-markdown" => Ok(json!(crate::agent_skills::markdown()?)),
         "agent-skills-export" => Ok(json!(crate::agent_skills::export()?.to_string_lossy())),
         // {"on":true}, or {} to only ask. Answers {"state":"off"|"on"}.
-        "subtitles" => {
-            let command = if !body["on"].is_null() {
-                ShellCommand::Subtitles {
-                    on: body["on"].as_bool(),
-                }
-            } else {
-                ShellCommand::Ping
+        "subtitles" | "live_talk" => {
+            let on = body["on"].as_bool();
+            let command = match (operation, on) {
+                (_, None) => ShellCommand::Ping,
+                ("subtitles", _) => ShellCommand::Subtitles { on },
+                _ => ShellCommand::LiveTalk { on },
             };
             let response = capture_request(state, command)?;
             anyhow::ensure!(response.ok, "{}", response.message);
-            Ok(json!({"state":response.values.get("subtitles")}))
+            Ok(json!({"state":response.values.get(operation)}))
         }
         "sound-apps" => Ok(json!({"apps":crate::capture::computer_sound::apps()})),
         "modules" => Ok(serde_json::to_value(crate::modules::inventory(
@@ -271,22 +290,27 @@ fn handle(operation: &str, body: Value, state: &Backend) -> Result<Value> {
             change_settings(state, |config| config.reset(&keys))
         }
         "first-run" => {
-            crate::modules::apply_first_run_runtimes()?;
+            crate::modules::fit_computer()?;
             change_settings(state, |_| Ok(()))
         }
         "choose-model" => {
             let feature = match body["feature"].as_str().unwrap_or("") {
                 "stt" => crate::admin::Feature::Stt,
                 "tts" => crate::admin::Feature::Tts,
+                "say" => crate::admin::Feature::Say,
+                "voice" => crate::admin::Feature::LiveTalk,
                 "ocr" => crate::admin::Feature::Ocr,
                 _ => anyhow::bail!("Unknown feature"),
             };
             let model = body["model"].as_str().context("Missing model")?;
+            crate::modules::fit_computer()?;
             crate::admin::select_model(feature, model)?;
             // Use an installed or bundled runtime when there is one. Nothing is downloaded.
             crate::modules::persist_auto_select(model)?;
             let _ = capture_request(state, ShellCommand::ReloadConfig);
-            Ok(json!({"config":AppConfig::load()?}))
+            let config = AppConfig::load()?;
+            crate::reader::phrase_sounds(&config);
+            Ok(json!({ "config": config }))
         }
         // {"feature":"stt","path":"..."}. The copy is ready when this answers {"id":...}.
         "add-model" => {
@@ -322,6 +346,7 @@ fn handle(operation: &str, body: Value, state: &Backend) -> Result<Value> {
                 }
                 "remove" if crate::own_models::is_folder(id) => {
                     let _guard = state.config_lock.lock().expect("config lock");
+                    stop_reader()?;
                     crate::own_models::remove(id)?;
                     state.assets.selection_changed();
                 }
@@ -329,6 +354,8 @@ fn handle(operation: &str, body: Value, state: &Backend) -> Result<Value> {
                     let _guard = state.config_lock.lock().expect("config lock");
                     if id == crate::assets::NVIDIA_RUNTIME {
                         release_runtime_workers(state)?;
+                    } else {
+                        stop_reader()?;
                     }
                     if state.assets.remove(id)? {
                         let _ = capture_request(state, ShellCommand::ReloadConfig);
@@ -413,6 +440,32 @@ fn handle(operation: &str, body: Value, state: &Backend) -> Result<Value> {
             let level = crate::capture::audio::visualizer_level_from_rms(rms);
             let waveform = crate::capture::overlay::waveform_for_level(level);
             Ok(json!({"waveform":waveform}))
+        }
+        "say" => {
+            crate::reader::say(body["text"].as_str().context("Missing text")?)?;
+            Ok(json!({"ok":true}))
+        }
+        // The sentences for one press, and how far their sounds are.
+        "say-phrases" => {
+            let sounds = crate::reader::phrase_sounds(&AppConfig::load()?);
+            #[cfg(target_os = "android")]
+            let making = crate::phone::state()["say_making"].take();
+            #[cfg(not(target_os = "android"))]
+            let making = crate::reader::status().unwrap_or_default()["say"]["making"].take();
+            Ok(crate::reader::phrases_answer(sounds, making))
+        }
+        "say-make" => {
+            crate::reader::say_make()?;
+            Ok(json!({"ok":true}))
+        }
+        "say-status" => Ok(say_status(body["watched"] == true)),
+        "say-prepare" => {
+            crate::reader::say_prepare()?;
+            Ok(json!({"ok":true}))
+        }
+        "say-stop" => {
+            crate::reader::say_stop()?;
+            Ok(json!({"ok":true}))
         }
         "reader-server-key" => {
             let key = reader_core::secrets::server_key()?
@@ -760,6 +813,11 @@ fn release_runtime_workers(state: &Backend) -> Result<()> {
         let result = capture_request(state, ShellCommand::PrepareFactoryReset)?;
         anyhow::ensure!(result.ok, "{}", result.message);
     }
+    stop_reader()
+}
+
+/// Windows keeps the files of a loaded voice. The reader starts again when it is needed.
+fn stop_reader() -> Result<()> {
     if crate::reader::status().is_some() {
         crate::reader::action("shutdown", "")?;
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -929,6 +987,23 @@ fn platform_action(body: Value, state: &Backend) -> Result<Value> {
             let response = capture_request(state, ShellCommand::ShowShortcuts)?;
             anyhow::ensure!(response.ok, "{}", response.message);
         }
+        "open_typing_box" => {
+            let name = format!("smalltalkai-settings{}", std::env::consts::EXE_SUFFIX);
+            let mut box_ =
+                std::process::Command::new(std::env::current_exe()?.with_file_name(name));
+            box_.arg("--say");
+            if let Some(capture) = &state.capture {
+                box_.arg("--state-file").arg(&capture.state_file);
+                if let Some(token) = &capture.token {
+                    box_.arg("--service-token").arg(token);
+                }
+            }
+            let mut child = box_.spawn().context("opening the typing box")?;
+            std::thread::spawn(move || {
+                let _ = child.wait();
+            });
+        }
+        "open_cable_page" => open_path(Path::new("https://vb-audio.com/Cable/"))?,
         "configure_shortcuts" => configure_shortcuts()?,
         "sync_shortcuts" => configure_shortcuts()?,
         "unload_models" => {
@@ -1258,7 +1333,12 @@ fn saved_discovery_key(
         let config = if request.feature == "stt" {
             serde_json::to_value(AppConfig::load()?.speech)?
         } else if request.feature == "tts" {
-            serde_json::to_value(crate::reader::load()?.speech.selection)?
+            let reading = crate::reader::load()?;
+            json!([
+                reading.speech.selection,
+                reading.say.selection,
+                reading.live_talk.selection
+            ])
         } else {
             return Ok(None);
         };

@@ -42,15 +42,16 @@ class TrayController {
             case "read_region", "read_along", "copy_region":
                 return ObjBindMethod(this.app, "ReaderAction", action)
             case "subtitles": return ObjBindMethod(this.app, "Subtitles", "subtitles")
+            case "live_talk": return ObjBindMethod(this.app, "Subtitles", "live-talk")
             case "abort": return ObjBindMethod(this.app, "CancelAll")
             case "settings": return ObjBindMethod(this.app, "OpenSettings")
+            case "say": return ObjBindMethod(this.app, "OpenSay")
             case "unload": return ObjBindMethod(this.app, "UnloadAllModels")
             case "toggle_hotkey": return ObjBindMethod(this.app, "ToggleHotkey")
             case "reload_settings": return ObjBindMethod(this.app, "ReloadSettings")
             case "reload_app": return ObjBindMethod(this.app, "ReloadApp")
             case "latest_log": return ObjBindMethod(this.app, "OpenLatestLog")
             case "restart_audio": return ObjBindMethod(this.app, "RestartAudioService")
-            case "test": return ObjBindMethod(this.app, "TestModel")
             case "exit": return (*) => ExitApp()
             default: throw Error("Unknown tray action",, action)
         }

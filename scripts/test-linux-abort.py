@@ -15,6 +15,9 @@ import threading
 import time
 from contextlib import ExitStack, suppress
 
+ROOT = Path(__file__).resolve().parents[1]
+ABORT = json.loads((ROOT / "assets/locales/desktop.en.json").read_text(encoding="utf-8"))["menu.abort"]
+
 
 def wait_for(probe, description, timeout=5):
     deadline = time.monotonic() + timeout
@@ -114,7 +117,7 @@ def exercise(bins, root, cycles):
             _, (_, _, children) = json.loads(layout.stdout)["data"]
             for child in children:
                 item, props, _ = child["data"]
-                if props.get("label", {}).get("data") == "Abort":
+                if props.get("label", {}).get("data") == ABORT:
                     return name, str(item)
         return None
 
@@ -129,7 +132,7 @@ def exercise(bins, root, cycles):
             daemon = subprocess.Popen([bins / "smalltalkai-linux", "daemon", "--config", config],
                                       env=env, cwd=root, stdout=log, stderr=log, start_new_session=True)
         try:
-            token_path = wait_for(lambda: next((root / "data").rglob("linux-token"), None),
+            token_path = wait_for(lambda: next((root / "runtime").rglob("linux-token"), None),
                                   "persistent daemon did not create a capture token")
             assert token_path.stat().st_mode & 0o777 == 0o600
             token = token_path.read_text().strip()

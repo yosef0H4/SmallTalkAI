@@ -36,6 +36,7 @@ GLYPHS = {
     "hand_left": ["M3 3v18", "M21 7H8", "M11.5 3.5L8 7l3.5 3.5", "M7.5 14h5v6h-5zM16 14h5v6h-5z"],
     "full": ["M3 12h18", "M7.5 7.5L3 12l4.5 4.5M16.5 7.5L21 12l-4.5 4.5"],
     "subtitles": ["M3 5h18v14H3z", "M6.5 11.5h4M13 11.5h4.5M6.5 15h7M16 15h1.5"],
+    "say": ["M3 4h18v13H11.5L7 21v-4H3z", "M7 8.5h10M7 12.5h6"],
     "lock": ["M5 11h14v10H5z", "M8 11V7.5a4 4 0 0 1 8 0V11", "M12 15v2.5"],
     "screenshot": ["M3 8V3h5M16 3h5v5M21 16v5h-5M8 21H3v-5", "M7.5 10.5v3h2l3 2.5v-8l-3 2.5z", "M15.5 9.5a3.5 3.5 0 0 1 0 5"],
     "screenshot_copy": ["M3 8V3h5M16 3h5v5M21 16v5h-5M8 21H3v-5", "M10.5 10.5H17V17h-6.5z", "M13.5 10.5V7H7v6.5h3.5"],
@@ -86,7 +87,6 @@ DESKTOP = {
     "reset": ["M4.5 3.5v5.5H10", "M5 9a7.7 7.7 0 1 1-0.6 5"],
     "flatter": ["M3 8h18v8.5H3z"],
     "bent": ["M3 5.5c5.5 3.5 12.5 3.5 18 0v10c-5.5 3.5-12.5 3.5-18 0z"],
-    "chat": ["M3 4h18v12.5H11L6.5 21v-4.500H3z", "M7.5 10.3h1M11.5 10.3h1M15.5 10.3h1"],
     "float": ["M3 4h14v9H3z", "M20.500 9v10.500H8"],
     "watch": ["M6.5 7h11v10h-11z", "M9 7V2.5h6V7M9 17v4.5h6V17", "M12 9.8V12.2h2.2"],
     "lock": ["M5 11h14v9.5H5z", "M8 11V7.500a4 4 0 0 1 8 0V11"],
@@ -108,7 +108,7 @@ BUTTONS = {
 # What the VR keyboard draws.
 IN_VR = [
     "record", "repeat", "emoji", "undo", "redo", "select", "cut", "copy", "paste", "delete", "shift", "shift_on",
-    "shift_lock", "menu", "enter", "send", "space", "close", "search", "subtitles", "previous", "skip",
+    "shift_lock", "menu", "enter", "space", "close", "search", "subtitles", "previous", "skip",
     "recent", "people", "animals", "food", "travel", "activities", "objects", "symbols", "flags", *DESKTOP,
 ]
 VR = Path(__file__).resolve().parents[2] / "vr/src/key_icons.rs"
@@ -127,10 +127,10 @@ def path(line: str) -> str:
             f'android:strokeLineJoin="miter" android:pathData="{line}" />')
 
 
-def write_glyph(name: str) -> None:
-    shapes = "\n        ".join(path(line) for line in GLYPHS[MIRRORED.get(name, name)])
+def write_glyph(name: str, file: str = "", color: str = "#ffffff") -> None:
+    shapes = "\n        ".join(path(line) for line in GLYPHS[MIRRORED.get(name, name)]).replace("#ffffff", color)
     turn = ' android:pivotX="12" android:scaleX="-1"' if name in MIRRORED else ""
-    (RES / "drawable" / f"key_{name}.xml").write_text(f'''<!-- Drawn in android/tools/icons.py. -->
+    (RES / "drawable" / f"{file or 'key_' + name}.xml").write_text(f'''<!-- Drawn in android/tools/icons.py. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
     <group{turn}>
@@ -181,3 +181,5 @@ if __name__ == "__main__":
         old.unlink()
     for each in (*GLYPHS, *MIRRORED):
         write_glyph(each)
+    # The app icon of Type to talk.
+    write_glyph("say", "talk_icon", "#22508A")

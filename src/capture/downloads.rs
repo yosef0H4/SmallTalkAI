@@ -151,8 +151,13 @@ impl Downloads {
                 }
             }
             Err(error) => {
-                tracing::error!(%error, "model download failed");
-                let mut event = notice(NoticeLevel::Error, "notice.downloadFailed");
+                let known = crate::localization::contains(&error);
+                let text = if known {
+                    &error
+                } else {
+                    "notice.downloadFailed"
+                };
+                let mut event = notice(NoticeLevel::Error, text);
                 event.kind = "model_download_failed".into();
                 event.values.insert("filename".into(), filename);
                 events.push(event);
@@ -197,7 +202,10 @@ impl Downloads {
                         });
                     },
                 )
-                .map_err(|error| error.to_string());
+                .map_err(|error| {
+                    tracing::error!(error = %format!("{error:#}"), "model download failed");
+                    crate::download::reason(&error)
+                });
                 let cancelled = cancellation.finish();
                 tell(News::Finished {
                     filename,

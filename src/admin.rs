@@ -174,10 +174,27 @@ pub enum Feature {
     Stt,
     /// Reading aloud
     Tts,
+    /// The typing box, when it has its own voice
+    Say,
     /// Text in pictures
     Ocr,
     /// Live subtitles
     Subtitles,
+    /// The voice of live talking, when it has its own
+    LiveTalk,
+    /// What hears you in live talking
+    LiveTalkHearing,
+}
+
+impl Feature {
+    /// Whose words it listens to, if it listens all the time.
+    fn words(self) -> Option<crate::subtitles::Words> {
+        match self {
+            Self::Subtitles => Some(crate::subtitles::Words::Others),
+            Self::LiveTalkHearing => Some(crate::subtitles::Words::Own),
+            _ => None,
+        }
+    }
 }
 
 pub fn dispatch(command: Command) -> Result<()> {
@@ -580,8 +597,8 @@ fn assets(command: AssetCommand) -> Result<()> {
         } => {
             use reader_core::routing::Feature as Kind;
             let feature = match feature {
-                Feature::Stt | Feature::Subtitles => Kind::Stt,
-                Feature::Tts => Kind::Tts,
+                Feature::Stt | Feature::Subtitles | Feature::LiveTalkHearing => Kind::Stt,
+                Feature::Tts | Feature::Say | Feature::LiveTalk => Kind::Tts,
                 Feature::Ocr => Kind::Ocr,
             };
             let id = crate::own_models::add(feature, &path, engine.as_deref())?;
@@ -607,12 +624,20 @@ fn assets(command: AssetCommand) -> Result<()> {
 fn models_for(feature: Feature) -> Result<Value> {
     use reader_core::routing::SelectionMode;
     let config = crate::config::AppConfig::load()?;
-    let subtitles = matches!(feature, Feature::Subtitles);
+    let subtitles = feature.words().is_some();
     let (kind, used) = match feature {
-        Feature::Stt | Feature::Subtitles => ("stt", Value::Null),
-        Feature::Tts | Feature::Ocr => {
+        Feature::Stt | Feature::Subtitles | Feature::LiveTalkHearing => ("stt", Value::Null),
+        Feature::Tts | Feature::Say | Feature::LiveTalk | Feature::Ocr => {
             let (kind, selection) = match feature {
                 Feature::Tts => ("tts", &config.reading.speech.selection),
+                Feature::Say | Feature::LiveTalk => {
+                    let own = match feature {
+                        Feature::Say => &config.reading.say.selection,
+                        _ => &config.reading.live_talk.selection,
+                    };
+                    let own = own.as_ref();
+                    ("tts", own.unwrap_or(&config.reading.speech.selection))
+                }
                 _ => ("ocr", &config.reading.ocr.selection),
             };
             let used = match selection.mode {
@@ -624,7 +649,10 @@ fn models_for(feature: Feature) -> Result<Value> {
     };
     let speech = &config.speech;
     let used: Vec<String> = match feature {
-        Feature::Subtitles => vec![crate::subtitles::model(&config).to_owned()],
+        _ if subtitles => {
+            let words = feature.words().expect("it listens");
+            vec![crate::subtitles::model(words.of(&config)).to_owned()]
+        }
         Feature::Stt if speech.selection_mode == crate::config::ModelSelectionMode::SingleModel => {
             speech.single_model_filename.iter().cloned().collect()
         }
@@ -691,19 +719,25 @@ pub(crate) fn select_model(feature: Feature, model: &str) -> Result<()> {
     use crate::config::{AppConfig, ModelSelectionMode};
     use reader_core::routing::{self, SelectionMode};
     let feature_id = match feature {
-        Feature::Stt | Feature::Subtitles => {
+        Feature::Stt | Feature::Subtitles | Feature::LiveTalkHearing => {
             let file = crate::models::catalog_for_config(&AppConfig::load()?)
                 .into_iter()
                 .find(|item| item.file == model)
                 .map(|item| item.file)
                 .context("unknown STT model ID; use assets list")?;
             return AppConfig::update(|config| {
+                if let Some(words) = feature.words() {
+                    let listener = words.of_mut(config);
+                    listener.model = Some(file);
+                    listener.runtime = None;
+                    return Ok(());
+                }
                 config.speech.selection_mode = ModelSelectionMode::SingleModel;
                 config.speech.single_model_filename = Some(file);
                 Ok(())
             });
         }
-        Feature::Tts => routing::Feature::Tts,
+        Feature::Tts | Feature::Say | Feature::LiveTalk => routing::Feature::Tts,
         Feature::Ocr => routing::Feature::Ocr,
     };
     let registry = routing::registry();
@@ -714,6 +748,16 @@ pub(crate) fn select_model(feature: Feature, model: &str) -> Result<()> {
         .context("unknown model ID for this feature; use assets list")?;
     AppConfig::update(|config| {
         let selection = match feature_id {
+            // Its first own voice starts from the ones that read aloud.
+            _ if matches!(feature, Feature::Say | Feature::LiveTalk) => {
+                let reading = &mut config.reading;
+                let usual = &reading.speech.selection;
+                let own = match feature {
+                    Feature::Say => &mut reading.say.selection,
+                    _ => &mut reading.live_talk.selection,
+                };
+                own.get_or_insert_with(|| usual.clone())
+            }
             routing::Feature::Tts => &mut config.reading.speech.selection,
             _ => &mut config.reading.ocr.selection,
         };

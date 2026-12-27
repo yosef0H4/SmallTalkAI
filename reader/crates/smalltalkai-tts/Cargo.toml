@@ -8,6 +8,9 @@ license.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 libloading.workspace = true
+# Speaks Phonon voices, on the processor. `hf` reads their word pieces.
+ptts = { version = "=0.10.2", default-features = false, features = ["hf"] }
+xn = "=0.2.16"
 reader-core = { path = "../reader-core" }
 serde_json.workspace = true
 reqwest = { version = "0.13", features = ["blocking", "json", "rustls"], default-features = false }

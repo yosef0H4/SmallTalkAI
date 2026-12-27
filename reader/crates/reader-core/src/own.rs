@@ -38,8 +38,12 @@ fn group(feature: Feature) -> Option<&'static str> {
 }
 /// Where the folders for `feature` are.
 pub fn folder(feature: Feature) -> Option<PathBuf> {
-    let data = crate::config::data_dir();
-    Some(data.parent()?.join("models").join(group(feature)?))
+    // A reader that works for one command has a data folder of its own, but no models there.
+    let home = match std::env::var_os("SMALLTALKAI_HOME") {
+        Some(home) => home.into(),
+        None => crate::config::data_dir().parent()?.to_owned(),
+    };
+    Some(home.join("models").join(group(feature)?))
 }
 /// What the settings call the model in the folder `name`.
 pub fn id(feature: Feature, name: &str) -> Option<String> {
@@ -89,10 +93,15 @@ fn model(feature: Feature, path: &Path) -> Option<Model> {
         paddle: None,
         voices: Vec::new(),
         own: true,
+        private_only: false,
     };
     if feature == Feature::Tts {
         let voice = Voice::find(path, None).ok()?;
+        if voice.kind == Kind::Phonon {
+            model.engine = "phonon".into();
+        }
         (model.languages, model.voices) = (voice.languages, voice.speakers);
+        model.private_only = private_only(path);
     } else {
         model.engine = "paddleocr".into();
         model.paddle = Some(images(path).ok()?);
@@ -103,12 +112,13 @@ fn model(feature: Feature, path: &Path) -> Option<Model> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Kokoro,
-    Kitten,
     /// Piper, MMS, MeloTTS and Coqui voices.
     Vits,
+    /// Gradium's Phonon, which has an engine of its own. See [`crate::phonon`].
+    Phonon,
 }
-/// A voice as sherpa-onnx publishes them. All names are files in its folder.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A voice as sherpa-onnx or Gradium publish them. All names are files in its folder.
+#[derive(Debug, Clone, PartialEq)]
 pub struct Voice {
     pub kind: Kind,
     pub model: String,
@@ -122,6 +132,8 @@ pub struct Voice {
     pub languages: Vec<String>,
     /// One name for each speaker, empty when it has none.
     pub speakers: Vec<String>,
+    /// How much louder to play it, so that it is as loud as others.
+    pub gain_db: f32,
 }
 const TOKENS: &str = "tokens.txt";
 const VOICES: &str = "voices.bin";
@@ -130,6 +142,9 @@ const DATA: &str = "espeak-ng-data";
 impl Voice {
     /// `chosen` is the file somebody picked, for a folder that holds more than one.
     pub fn find(directory: &Path, chosen: Option<&str>) -> Result<Self, Problem> {
+        if let Some(phonon) = crate::phonon::find(directory) {
+            return phonon;
+        }
         let names = names(directory);
         let mut candidates: Vec<&String> = names
             .iter()
@@ -142,7 +157,6 @@ impl Voice {
             let fact = |key: &str| facts.get(key).map(String::as_str).unwrap_or_default();
             let kind = match fact("model_type") {
                 "kokoro" => Kind::Kokoro,
-                "kitten-tts" => Kind::Kitten,
                 kind if kind.contains("vits") => Kind::Vits,
                 kind if kind.contains("tts") => {
                     other.get_or_insert(Problem::Unsupported(kind.to_owned()));
@@ -202,12 +216,18 @@ impl Voice {
                     .into_iter()
                     .collect(),
                 speakers,
+                gain_db: fact("gain_db").parse().unwrap_or_default(),
             });
         }
         Err(other.unwrap_or(Problem::NotThis))
     }
     /// Everything of it that is worth copying.
-    pub fn files(&self) -> Vec<String> {
+    pub fn files(&self, directory: &Path) -> Vec<String> {
+        if self.kind == Kind::Phonon {
+            let mut files = crate::phonon::files(directory);
+            files.push(self.model.clone());
+            return files;
+        }
         let mut files = vec![self.model.clone(), TOKENS.into()];
         if self.kind != Kind::Vits {
             files.push(VOICES.into());
@@ -263,7 +283,17 @@ fn letters_run_backwards(dictionary: &Path) -> bool {
     list.lines().count() < 1000 && list.lines().any(|line| line == "ا")
 }
 
-fn names(directory: &Path) -> Vec<String> {
+/// Whether its makers forbid earning money with it, as the page that came with it says.
+fn private_only(directory: &Path) -> bool {
+    let page = fs::read_to_string(directory.join("README.md")).unwrap_or_default();
+    let mut head = page.strip_prefix("---").unwrap_or_default().lines().skip(1);
+    head.by_ref()
+        .take_while(|line| *line != "---")
+        .filter_map(|line| line.strip_prefix("license:"))
+        .any(|license| license.split('-').any(|part| part.trim() == "nc"))
+}
+
+pub(crate) fn names(directory: &Path) -> Vec<String> {
     let mut names: Vec<String> = fs::read_dir(directory)
         .into_iter()
         .flatten()
@@ -381,21 +411,60 @@ mod tests {
         let voice = Voice::find(path, None).unwrap();
         assert_eq!((voice.kind, voice.speakers.len()), (Kind::Vits, 2));
         assert_eq!(voice.languages, ["ar"]);
-        assert_eq!(voice.files(), ["ar.onnx", TOKENS, DATA]);
+        assert_eq!(voice.files(path), ["ar.onnx", TOKENS, DATA]);
 
         // The file that was picked, not the other one beside it.
-        let kitten = [
-            ("model_type", "kitten-tts"),
+        let kokoro = [
+            ("model_type", "kokoro"),
             ("voice", "en-us"),
             ("n_speakers", "2"),
             ("speaker_names", "Ann,Bob"),
         ];
-        fs::write(path.join("model.onnx"), fixture(&kitten)).unwrap();
+        fs::write(path.join("model.onnx"), fixture(&kokoro)).unwrap();
         fs::write(path.join(VOICES), "").unwrap();
         let voice = Voice::find(path, Some("model.onnx")).unwrap();
-        assert_eq!(voice.kind, Kind::Kitten);
+        assert_eq!(voice.kind, Kind::Kokoro);
         assert_eq!(voice.speakers, ["Ann", "Bob"]);
         assert_eq!(voice.languages, ["en"]);
+    }
+
+    #[test]
+    fn a_phonon_folder_is_a_voice_with_its_speakers_and_terms() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("french");
+        fs::create_dir_all(path.join("voices")).unwrap();
+        let config = r#"{"flow_lm":{},"mimi":{},"languages":["fr"]}"#;
+        fs::write(path.join("config.json"), config).unwrap();
+        let missing = |file| Err(Problem::Missing(file));
+        assert_eq!(Voice::find(&path, None), missing("model.q8.gguf"));
+        fs::write(path.join("model.safetensors"), "").unwrap();
+        assert_eq!(Voice::find(&path, None), missing("tokenizer.json"));
+        for file in ["tokenizer.json", "default-voice.safetensors"] {
+            fs::write(path.join(file), "").unwrap();
+        }
+        fs::write(path.join("voices/Jules.safetensors"), "").unwrap();
+        fs::write(
+            path.join("README.md"),
+            "---\nlicense: mit\n---\ncc-by-nc-4.0",
+        )
+        .unwrap();
+        let french = model(Feature::Tts, &path).unwrap();
+        assert_eq!((&*french.engine, french.private_only), ("phonon", false));
+        assert_eq!(french.languages, ["fr"]);
+        assert_eq!(french.voices, ["default", "Jules"]);
+        fs::write(
+            path.join("README.md"),
+            "---\nlanguage: fr\nlicense: cc-by-nc-4.0\n---\n",
+        )
+        .unwrap();
+        assert!(model(Feature::Tts, &path).unwrap().private_only);
+        let files = Voice::find(&path, None).unwrap().files(&path);
+        for file in ["config.json", "voices", "README.md", "model.safetensors"] {
+            assert!(files.iter().any(|kept| kept == file), "{file}");
+        }
+        // Another program's settings, which are no voice.
+        fs::write(path.join("config.json"), r#"{"model_type":"bert"}"#).unwrap();
+        assert_eq!(Voice::find(&path, None), Err(Problem::NotThis));
     }
 
     #[test]

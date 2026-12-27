@@ -77,6 +77,28 @@
       }
     },
     {
+      "id": "phonon-cpu",
+      "feature": "tts",
+      "engine": "phonon",
+      "backend": "cpu",
+      "label": "Phonon · CPU",
+      "asset": "sherpa-cpu",
+      "platform_assets": {
+        "windows": "sherpa-cpu-windows"
+      }
+    },
+    {
+      "id": "mesm-cpu",
+      "feature": "tts",
+      "engine": "mesm",
+      "backend": "cpu",
+      "label": "Sherpa ONNX · CPU",
+      "asset": "sherpa-cpu",
+      "platform_assets": {
+        "windows": "sherpa-cpu-windows"
+      }
+    },
+    {
       "id": "sherpa-cuda",
       "feature": "tts",
       "engine": "sherpa",
@@ -190,6 +212,26 @@
         "vi"
       ],
       "asset": "supertonic3"
+    },
+    {
+      "id": "phonon",
+      "feature": "tts",
+      "engine": "phonon",
+      "label": "Phonon",
+      "languages": [
+        "en"
+      ],
+      "asset": "phonon"
+    },
+    {
+      "id": "mesm-tts",
+      "feature": "tts",
+      "engine": "mesm",
+      "label": "mesm-tts",
+      "languages": [
+        "en"
+      ],
+      "asset": "mesm-tts"
     },
     {
       "id": "paddle-ar-en",

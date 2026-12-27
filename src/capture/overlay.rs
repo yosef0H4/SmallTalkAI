@@ -59,7 +59,7 @@ mod platform {
 pub use overlay_model::{
     ascii_visualizer, empty_visualizer_levels, pack_waveform, render_overlay_text,
     set_visualizer_level, waveform_for_level, waveform_text, NoticeLevel, OverlayPrimary,
-    OverlayView, RecordingIndicators,
+    OverlayView, RecordingIndicators, Voice,
 };
 pub use platform::OverlayHandle;
 #[cfg(windows)]

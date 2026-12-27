@@ -19,6 +19,7 @@ fn worker_config(model_name: &str, idle: Duration, grace: Duration) -> WorkerCon
         std::env::temp_dir().join(format!("smalltalkai-worker-tests-{}", std::process::id()));
     WorkerConfig {
         threads: None,
+        urgent: true,
         executable: mock_binary(),
         runtime_dir: root.join("runtime"),
         model_path: root.join(model_name),

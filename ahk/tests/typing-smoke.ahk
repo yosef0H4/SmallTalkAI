@@ -7,7 +7,14 @@
 
 logger := ShellLog(A_Temp . "\smalltalkai-typing-smoke.log")
 global FinishedSessions := Array()
-typistInstance := Typist(logger, Notice, DeliveryFinished)
+; Behaves as if a key were held down, so nothing is ever typed into a real window.
+class HeldTypist extends Typist {
+    ReadyToDeliver() {
+        SetTimer(this.timer, -25)
+        return false
+    }
+}
+typistInstance := HeldTypist(logger, Notice, DeliveryFinished)
 
 Notice(text, level := "info") {
     SmallTalkAIConsoleLine("NOTICE[" . level . "]: " . text)
@@ -27,10 +34,10 @@ if typistInstance.active
     Fail("typist should start inactive")
 
 ; Inspect configured limits before the timer runs. No keys are injected.
-limitTypist := Typist(logger, Notice)
+limitTypist := HeldTypist(logger, Notice)
 Critical("On")
 for pair in [[1, 50], [49, 50], [850, 850], [1650, 1650], [2000, 2000], [4001, 4000]] {
-    limitTypist.Begin(99, -1, "x", true, pair[1], false)
+    limitTypist.Begin(99, "x", true, pair[1], false)
     SetTimer(limitTypist.timer, 0)
     if limitTypist.typingSpeedWpm != pair[2]
         Fail("typing speed clamp failed for " . pair[1])
@@ -51,21 +58,22 @@ for pair in [[prefix . "b", "tail"], [prefix, "🙂"], [prefix, "`r`n"]] {
         Fail("Instant typing split a UTF-16 pair or CRLF boundary")
 }
 
-; Use a target window that cannot match the foreground window so the timer-driven
-; path cancels before SendText and remains safe for headless runs.
 if typistInstance.GetFinger("م") != "" || typistInstance.GetFinger("界") != "" || typistInstance.GetFinger("🙂") != ""
     Fail("non-Latin characters must use the language-neutral timing path")
 if typistInstance.TransitionFactor("م", "ر") != 1.0
     Fail("non-Latin transitions must preserve Unicode with neutral timing")
 
-typistInstance.Begin(1, -1, "Unicode: مرحبا 世界 🙂 — safe typing", true, 50, true)
-typistInstance.Begin(2, -1, "Queued text", true, 50, true)
+typistInstance.Begin(1, "Unicode: مرحبا 世界 🙂 — safe typing", true, 50, true)
+typistInstance.Begin(2, "Queued text", true, 50, true)
 Sleep(150)
 
-if typistInstance.active
-    Fail("typist should have cancelled the active item in headless mode")
-if typistInstance.queue.Length != 0
-    Fail("expected the queued transcript to drain after cancellation, got queue length " . typistInstance.queue.Length)
+if !typistInstance.active || typistInstance.queue.Length != 1 || FinishedSessions.Length
+    Fail("the text did not wait while a key was held")
+typistInstance.CancelCurrent("first item")
+typistInstance.StartNext()
+if !typistInstance.active || typistInstance.sessionId != 2 || typistInstance.queue.Length
+    Fail("the queued text did not start after the first one ended")
+typistInstance.CancelCurrent("second item")
 if FinishedSessions.Length != 2 || FinishedSessions[1] != 1 || FinishedSessions[2] != 2
     Fail("delivery completion callback did not cover active and queued sessions")
 
@@ -73,8 +81,8 @@ typistInstance.Cancel("test cleanup", false, true)
 if typistInstance.queue.Length != 0
     Fail("typist queue was not cleared by Cancel()")
 
-typistInstance.Begin(3, -1, "Cancel me", false, 50, true)
-typistInstance.Begin(4, -1, "Queued cancel", false, 50, true)
+typistInstance.Begin(3, "Cancel me", false, 50, true)
+typistInstance.Begin(4, "Queued cancel", false, 50, true)
 typistInstance.Cancel("global cancel smoke", false, true)
 if typistInstance.active
     Fail("typist should be inactive after explicit cancel")

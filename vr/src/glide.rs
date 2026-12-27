@@ -4,7 +4,7 @@
 //! long the pointer took there and how sharply it turned. A search walks the tree of words beside
 //! the path, where letters are cheap to pass if the pointer slowed down or turned. At the end the
 //! best words are measured again exactly, and the words before them have a say.
-use crate::words::{keys, Behind, Words, LETTERS};
+use smalltalkai::words::{keys, Behind, Words, LETTERS};
 use std::sync::Arc;
 
 /// Between two points, in keys.
@@ -547,10 +547,31 @@ fn slowness(took: f32, usual: f32) -> f32 {
     }
 }
 
+/// The real word lists, for the tests here and those of the keyboard.
+#[cfg(test)]
+pub mod lists {
+    use super::{Engine, Words};
+    use std::sync::{Arc, OnceLock};
+
+    fn load(language: &str) -> Arc<Engine> {
+        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../android/keyboard/src/main/assets/dict");
+        Arc::new(Engine::new(Words::load(&folder, language).unwrap()))
+    }
+    pub fn english() -> &'static Arc<Engine> {
+        static WORDS: OnceLock<Arc<Engine>> = OnceLock::new();
+        WORDS.get_or_init(|| load("en"))
+    }
+    pub fn arabic() -> &'static Arc<Engine> {
+        static WORDS: OnceLock<Arc<Engine>> = OnceLock::new();
+        WORDS.get_or_init(|| load("ar"))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::words::{letter, tests as lists, Before};
+    use smalltalkai::words::{letter, Before};
 
     fn places(rows: &[(&str, f32)]) -> Places {
         let mut places = [None; LETTERS];
@@ -577,7 +598,7 @@ mod tests {
         behind: Behind,
     ) -> Vec<String> {
         let mut hand = Hand(word.bytes().map(u32::from).sum());
-        let way: Vec<(f32, f32)> = keys(&crate::words::fold(word))
+        let way: Vec<(f32, f32)> = keys(&smalltalkai::words::fold(word))
             .unwrap()
             .into_iter()
             .map(|slot| {
@@ -642,7 +663,9 @@ mod tests {
         for word in ["السلام", "عليكم", "كيف", "اليوم", "شكرا"] {
             let found = swipe(engine, &places, word, 0.2, (Before::Start, Before::Start));
             assert!(
-                found.iter().any(|other| crate::words::fold(other) == word),
+                found
+                    .iter()
+                    .any(|other| smalltalkai::words::fold(other) == word),
                 "{word}: {found:?}"
             );
         }

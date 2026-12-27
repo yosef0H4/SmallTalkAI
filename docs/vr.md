@@ -12,7 +12,7 @@ the hand. A hand that points ahead, rests or hangs down does not bring it up.
 To choose another position, press `···` and **Lock**. Now it stays on your hand however you hold it. Hold
 your hand how you want it and press **Unlock**: from now on it appears when your hand looks like that. This also
 works from SteamVR's menu. The Rotation slider shows how far your hand is turned over, live while it is locked, and
-can be moved afterwards. "Appears easily" is how exact the position must be.
+can be moved afterwards. "Sensitivity" is how exact the position must be.
 
 To move it, point at it with the other hand, hold the grip button, and let go where you want it. It
 turns with that hand too, and always comes back there.
@@ -29,9 +29,7 @@ It shows only what is of use now:
 | Left wrist, right wrist, float or off, Reset for all sizes and places, Lock and its sliders | after `···`, together with the row for correcting |
 
 **It types into the program in front**, also into any game, like a real keyboard: open a text box
-there and talk. While nothing is written, the panel shows that program's name. In VRChat there is one
-more button, with a speech bubble. It turns to the chat over your head, takes along what you just
-said, and waits for Send.
+there and talk. While nothing is written, the panel shows that program's name.
 
 **Float** lets go of the wrist: the panel stays in the air where it is. The grip button moves it, the
 trigger presses its buttons, and it comes along when you go elsewhere.
@@ -73,10 +71,8 @@ stay. Then come the volume, F1 to F12 and so on: `›` shows the next ones, and 
 - Settings, General, VR changes what is in the bar (`vr.keyboard_bar`), with the same editor as
   the Android keyboard, for example to add a Paste key. Most people never need to.
 
-**Where it types.** The button at the top left says it: the program in front, also a game. In
-VRChat, press it to write in the chat instead. In the chat, Ctrl pastes, undoes and deletes whole
-words; keys for the computer itself, such as Win, Alt with Tab, and the volume, still reach the computer.
-VRChat needs OSC turned on in its menu.
+**Where it types.** The box at the top left says it: the program in front, also a game. Linux with
+Wayland does not tell which one that is, so it says "Active window" there.
 
 **Place and look.** Point at the keyboard or touch it, and hold the grip button: it moves and turns
 with your hand, in every direction, until you let go. The bar under the space key does the same with
@@ -89,13 +85,14 @@ Only the keys are there: between them the game shows, and lasers go through besi
 has a background for those who want one.
 
 **Subtitles** follow the head a little late, so they rest while you look around. They grow upwards
-from their last line. Their colors come from the Subtitles page.
+from their last line. Their colors come from the Subtitles page. With [live talking](live-talking.md),
+your own words have a place of their own.
 
 | | Windows | Linux |
 | --- | --- | --- |
 | Keyboard, voice typing, subtitles | yes | built, not yet tried with a headset |
-| Types into VRChat's chat | yes | yes |
-| Types into other programs | yes | no |
+| Your own words from live talking | built, not yet tried with a headset | built, not yet tried with a headset |
+| Types into the program in front | yes | yes, except media and system keys |
 | A soft click with each key | yes | no |
 
 Settings are under `vr` in the [settings file](configuration.md). The running program reads changes
@@ -127,7 +124,7 @@ of the trigger to the letter.
 | The small panel on the wrist and in SteamVR's menu | `vr/src/buttons.rs`, `wrist.rs` |
 | What the keys do, without any VR | `vr/src/board.rs` |
 | The emoji, and finding them | `vr/src/emoji.rs` |
-| Suggestions and swiping | `vr/src/words.rs`, `glide.rs` |
+| Suggestions and swiping | `src/words.rs`, `vr/src/glide.rs` |
 | How it looks | `vr/src/draw.rs`, `text.rs`, `icons.rs` |
 | The pictures on the keys, shared with Android and Settings | `android/tools/icons.py` |
 | Where the text goes | `vr/src/writer.rs` |

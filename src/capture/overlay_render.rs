@@ -248,7 +248,7 @@ mod tests {
         assert!(panel
             .text
             .iter()
-            .any(|item| item.text.contains("جارٍ الكتابة")));
+            .any(|item| item.text.contains("جارٍ تحويل الكلام")));
         assert!(panel.width <= MAX_WIDTH as i32 && panel.height <= MAX_HEIGHT as i32);
     }
 }

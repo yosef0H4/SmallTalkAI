@@ -7,11 +7,18 @@ use std::ptr::null_mut;
 type Ctx = *mut c_void;
 type Stream = *mut c_void;
 
+/// A streaming model works in steps of this length, so it hears no more at a time.
+const STEP: usize = 16_000 * 160 / 1_000;
+
 pub struct ParakeetNative {
     api: Api,
     ctx: Ctx,
     /// The line a streaming model is in the middle of.
     stream: Stream,
+    /// The newest sound of that line, up to one step.
+    recent: Vec<i16>,
+    /// The model starts a line without a space, also in the middle of ours.
+    needs_space: bool,
 }
 
 impl ParakeetNative {
@@ -22,6 +29,8 @@ impl ParakeetNative {
             api,
             ctx,
             stream: null_mut(),
+            recent: Vec::new(),
+            needs_space: false,
         })
     }
 
@@ -44,13 +53,48 @@ impl ParakeetNative {
     }
 
     /// Gives a streaming model the next sound of a line and returns the words it adds, with
-    /// their spaces. `ends` brings the last ones, and the next call starts a new line.
+    /// their spaces. `ends` brings the last ones, and the next call starts a new line. A line
+    /// break after a word means that the model heard the speaker finish there.
     pub fn stream_pcm16_16k(
         &mut self,
         samples: &[i16],
         ends: bool,
         language: &str,
     ) -> Result<String> {
+        let mut all = String::new();
+        let steps = samples.len().div_ceil(STEP).max(1);
+        for step in 0..steps {
+            let from = (step * STEP).min(samples.len());
+            let sound = &samples[from..(from + STEP).min(samples.len())];
+            let last = ends && step + 1 == steps;
+            let (words, finished) = self.stream_step(sound, last, language)?;
+            all.push_str(&words);
+            self.recent.extend_from_slice(sound);
+            self.recent.drain(..self.recent.len().saturating_sub(STEP));
+            if finished && !last {
+                // It would write the last words once more when it hears the next ones. The new
+                // line hears the last moment again, in case somebody had already gone on.
+                self.end_stream();
+                self.needs_space = true;
+                let recent = std::mem::take(&mut self.recent);
+                all.push('\n');
+                all.push_str(&self.stream_step(&recent, false, language)?.0);
+            }
+        }
+        if ends {
+            self.recent.clear();
+            self.needs_space = false;
+        }
+        Ok(all)
+    }
+
+    /// The new words, and whether the speaker finished.
+    fn stream_step(
+        &mut self,
+        samples: &[i16],
+        ends: bool,
+        language: &str,
+    ) -> Result<(String, bool)> {
         if self.stream.is_null() {
             let language = CString::new(language)?;
             self.stream = unsafe { (self.api.stream_begin)(self.ctx, language.as_ptr()) };
@@ -78,7 +122,14 @@ impl ParakeetNative {
         if ends || text.is_err() {
             self.end_stream();
         }
-        text
+        let mut text = text?;
+        if self.needs_space && !text.trim().is_empty() {
+            self.needs_space = false;
+            if !text.starts_with(' ') {
+                text.insert(0, ' ');
+            }
+        }
+        Ok((text, events != 0))
     }
 
     fn end_stream(&mut self) {
@@ -385,6 +436,7 @@ unsafe fn vulkan_devices() -> Result<Vec<VulkanAdapter>> {
                         .map(|byte| format!("{byte:02x}"))
                         .collect(),
                     vendor_id: properties.vendor_id,
+                    device_id: properties.device_id,
                     name: description,
                     pci_address: has_pci.then(|| {
                         format!(
@@ -411,8 +463,10 @@ unsafe fn vulkan_devices() -> Result<Vec<VulkanAdapter>> {
 pub(crate) struct VulkanAdapter {
     #[serde(skip)]
     index: usize,
-    id: String,
-    vendor_id: u32,
+    pub(crate) id: String,
+    pub(crate) vendor_id: u32,
+    #[serde(skip)]
+    pub(crate) device_id: u32,
     pub(crate) name: String,
     pub(crate) pci_address: Option<String>,
     pub(crate) kind: c_int,

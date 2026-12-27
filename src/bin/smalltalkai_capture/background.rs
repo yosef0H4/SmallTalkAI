@@ -3,18 +3,25 @@ use super::*;
 
 pub(crate) fn handle_background(result: BackgroundResult, context: &mut BackgroundContext<'_>) {
     match result {
-        BackgroundResult::Subtitles(subtitles::News::Warning(text)) => {
+        BackgroundResult::Subtitles(_, subtitles::News::Warning(text)) => {
             context.overlay.notify_warning(text, Duration::from_secs(8));
         }
-        BackgroundResult::Subtitles(subtitles::News::Locked) => {
+        BackgroundResult::Subtitles(_, subtitles::News::Ready) => {
+            context
+                .overlay
+                .notify_info(tr("live_talk.on"), Some(Duration::from_secs(3)));
+        }
+        BackgroundResult::Subtitles(_, subtitles::News::Locked) => {
             context
                 .overlay
                 .notify_info(tr("subtitles.locked"), Some(Duration::from_secs(4)));
         }
-        BackgroundResult::Subtitles(subtitles::News::Failed(text)) => {
+        BackgroundResult::Subtitles(words, subtitles::News::Failed(text)) => {
             context.overlay.notify_error(text, Duration::from_secs(8));
-            *context.subtitles = None;
-            subtitles_state(None, context.events);
+            // Ending a busy worker takes a moment.
+            let ended = context.subtitles.slot(words).take();
+            std::thread::spawn(move || drop(ended));
+            subtitles_state(words, context.subtitles, context.events);
         }
         BackgroundResult::CliTranscription {
             generation,

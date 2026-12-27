@@ -191,7 +191,7 @@ while dependencies download. Regression tests cover both paths.
 Persistent setup files:
 
 - Installed package: `/usr/lib/smalltalkai/`; rebuild with
-  `scripts/package-debian-release.sh`. The `.deb` remains under
+  `scripts/package-debian-release.sh`, which needs Podman. The `.deb` remains under
   `artifacts/linux-release/`.
 - Boot service source: `packaging/linux/smalltalkai-server.service`; installed
   under `/usr/lib/systemd/user/` and enabled for this user.

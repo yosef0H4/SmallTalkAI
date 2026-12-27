@@ -34,6 +34,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
 tempfile = "3"
 url = "2"
+unicode-normalization = "0.1"
 
 [dev-dependencies]
 tiny_http = "0.12"
@@ -97,7 +98,7 @@ pangocairo = "0.22"
 smithay-client-toolkit = { version = "0.21", default-features = false, features = ["calloop"] }
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging"] }
-x11rb = { version = "0.14", features = ["xfixes", "xkb"] }
+x11rb = { version = "0.14", features = ["randr", "xfixes", "xkb"] }
 
 # `test = false`: a program without tests of its own is not built a second time for `cargo test`.
 [[bin]]

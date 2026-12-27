@@ -590,7 +590,7 @@ object FloatingReader {
 
         private fun recognize(picture: Bitmap, area: Rect, aloud: Boolean) {
             if (!prefs.canRecognize) {
-                app.startActivity(Intent(app, SetupActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                app.startActivity(Intent(app, SetupActivity::class.java).setAction(SetupActivity.OCR_MODELS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                 return
             }
             recognize(aloud) {

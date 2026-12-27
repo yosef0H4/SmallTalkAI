@@ -19,19 +19,20 @@ pub(crate) fn speech_lifecycle_notice(state: &str, language: &str) -> String {
     let label = if smalltalkai::localization::contains(&language_key) {
         smalltalkai::localization::translate(locale, &language_key, &[])
     } else {
-        String::new()
+        // One model for every language.
+        let id = match state {
+            "loading" => "notice.modelLoading",
+            "warming" => "notice.modelWarming",
+            "ready" => "notice.modelReady",
+            _ => "notice.modelUnloaded",
+        };
+        return smalltalkai::localization::translate(locale, id, &[]);
     };
     smalltalkai::localization::translate(
         locale,
         &format!("notice.speech.{state}"),
         &[("language", &label)],
     )
-    .split_whitespace()
-    .collect::<Vec<_>>()
-    .join(" ")
-    .trim_start_matches('·')
-    .trim()
-    .to_owned()
 }
 
 pub(crate) fn truncate_notice(text: &str, limit: usize) -> String {

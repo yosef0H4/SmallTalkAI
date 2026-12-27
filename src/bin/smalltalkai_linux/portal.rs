@@ -8,7 +8,14 @@ pub(crate) fn show_shortcuts() -> Result<()> {
 
 pub(crate) fn configure_shortcuts() -> Result<()> {
     let config = AppConfig::load()?;
-    let uses_portal = config.general.linux_hotkey_backend == LinuxHotkeyBackend::Portal;
+    // The desktop may have no shortcuts in its portal, and then another way is in use.
+    let active = fs::read_to_string(hotkey_backend_state_file())
+        .ok()
+        .and_then(|body| serde_json::from_str::<serde_json::Value>(&body).ok())
+        .filter(|state| state["status"] == "active")
+        .and_then(|state| state["active"].as_str().map(str::to_owned));
+    let uses_portal = config.general.linux_hotkey_backend == LinuxHotkeyBackend::Portal
+        && active.is_none_or(|active| active == "portal");
     if uses_portal {
         anyhow::ensure!(
             pid_file().exists(),
@@ -106,6 +113,78 @@ pub(crate) fn portal_trigger(chord: &str) -> Option<String> {
     Some(trigger.join("+"))
 }
 
+/// Id, name and keys of every action, and of the quick sentences that have keys.
+#[cfg(target_os = "linux")]
+fn wanted_shortcuts(config: &AppConfig) -> Vec<(String, String, Option<String>)> {
+    let locale = saved_ui_locale();
+    let label = |action: &smalltalkai::shortcuts::Shortcut| {
+        smalltalkai::localization::translate(locale, action.label, &[])
+    };
+    let chord = |id: &str| {
+        smalltalkai::shortcuts::configured(config, Some(&config.reading.shortcuts))
+            .find(|(configured, chord)| *configured == id && !hotkey_is_none(chord))
+            .map(|(_, chord)| chord.to_owned())
+    };
+    let phrases = smalltalkai::shortcuts::phrases(config).into_iter();
+    let phrases = phrases.map(|(id, phrase, chord)| (id, phrase, Some(chord)));
+    smalltalkai::shortcuts::ACTIONS
+        .iter()
+        .map(|action| (action.id.to_owned(), label(action), chord(action.id)))
+        .chain(phrases.filter(|(_, _, chord)| !chord.as_deref().is_none_or(hotkey_is_none)))
+        .collect()
+}
+
+/// The ones whose keys the app can ask a desktop for by itself.
+#[cfg(target_os = "linux")]
+fn own_keys(wanted: Vec<(String, String, Option<String>)>) -> Vec<(String, String, Chord)> {
+    wanted
+        .into_iter()
+        .filter_map(|(id, label, chord)| Some((id, label, Chord::parse(&chord?)?)))
+        .collect()
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn keys_differ(next: &AppConfig, now: &AppConfig) -> bool {
+    next.general != now.general
+        || next.reading.shortcuts != now.reading.shortcuts
+        || phrase_keys(next).ne(phrase_keys(now))
+}
+
+/// Keys on a GNOME whose portal has none. GNOME runs the `shortcut` command for them.
+#[cfg(target_os = "linux")]
+pub(crate) fn gnome_shortcuts_loop() -> Result<()> {
+    let mut settings = wait::FileWatch::new(&[&AppConfig::config_path()]);
+    let config = AppConfig::load()?;
+    let program = std::env::current_exe().context("finding the app")?;
+    write_shortcut_state(gnome_keys::bind(
+        &program,
+        own_keys(wanted_shortcuts(&config)),
+    )?)?;
+    write_hotkey_backend_state(
+        config.general.linux_hotkey_backend,
+        LinuxHotkeyBackend::Desktop,
+        "active",
+        None,
+    )?;
+    loop {
+        // A half-written file says nothing yet. The next write wakes this again.
+        if settings.wait(&[], None)
+            && AppConfig::load().is_ok_and(|next| keys_differ(&next, &config))
+        {
+            return Ok(());
+        }
+    }
+}
+
+/// Whether the desktop's portal lacks what was asked for. The library names that itself only when
+/// it reads the version; when the first read of the properties fails, as on GNOME 46, the plain
+/// D-Bus answer comes through instead.
+#[cfg(target_os = "linux")]
+pub(crate) fn interface_missing(error: &ashpd::Error) -> bool {
+    matches!(error, ashpd::Error::PortalNotFound(_))
+        || error.to_string().contains("No such interface")
+}
+
 #[cfg(target_os = "linux")]
 pub(crate) async fn portal_shortcuts_loop() -> Result<()> {
     use ashpd::desktop::global_shortcuts::{
@@ -118,7 +197,8 @@ pub(crate) async fn portal_shortcuts_loop() -> Result<()> {
 
     match ashpd::register_host_app(PORTAL_APP_ID.parse()?).await {
         // Portals before 1.19 have no register and look at the service's name instead.
-        Ok(()) | Err(ashpd::Error::PortalNotFound(_)) => {}
+        Ok(()) => {}
+        Err(error) if interface_missing(&error) => {}
         // Since 1.22 a connection can only register once, and this runs again for every change
         // of the shortcuts. The first registration still holds.
         Err(error) if error.to_string().contains("already associated") => {}
@@ -149,22 +229,14 @@ pub(crate) async fn portal_shortcuts_loop() -> Result<()> {
     let session = portal
         .create_session(CreateSessionOptions::default())
         .await?;
-    let locale = saved_ui_locale();
     let config = AppConfig::load()?;
-    let label = |action: &smalltalkai::shortcuts::Shortcut| {
-        smalltalkai::localization::translate(locale, action.label, &[])
-    };
-    let chord = |id: &str| {
-        smalltalkai::shortcuts::configured(&config, Some(&config.reading.shortcuts))
-            .find(|(configured, chord)| *configured == id && !hotkey_is_none(chord))
-            .map(|(_, chord)| chord.to_owned())
-    };
-    let shortcuts: Vec<_> = smalltalkai::shortcuts::ACTIONS
+    let wanted = wanted_shortcuts(&config);
+    let shortcuts: Vec<_> = wanted
         .iter()
-        .map(|action| {
+        .map(|(id, label, chord)| {
             // The desktop still decides, but without a suggestion every action starts unassigned.
-            let suggested = chord(action.id).and_then(|chord| portal_trigger(&chord));
-            NewShortcut::new(action.id, label(action)).preferred_trigger(suggested.as_deref())
+            let suggested = chord.as_deref().and_then(portal_trigger);
+            NewShortcut::new(id, label.clone()).preferred_trigger(suggested.as_deref())
         })
         .collect();
     let request = portal
@@ -172,13 +244,7 @@ pub(crate) async fn portal_shortcuts_loop() -> Result<()> {
         .await?;
     let bound = request.response()?;
     let mut hyprland = if hyprland::running() {
-        let wanted = smalltalkai::shortcuts::ACTIONS
-            .iter()
-            .filter_map(|action| {
-                let chord = hyprland::Chord::parse(&chord(action.id)?)?;
-                Some((action.id.to_owned(), label(action), chord))
-            })
-            .collect();
+        let wanted = own_keys(wanted);
         let events = hyprland::Events::connect()?;
         let mut keys = hyprland::Shortcuts::bind(PORTAL_APP_ID, wanted)?;
         write_shortcut_state(keys.apply()?)?;
@@ -245,7 +311,7 @@ pub(crate) async fn portal_shortcuts_loop() -> Result<()> {
             PortalEvent::Request
         };
         // Only Hyprland takes its keys from Settings. Other desktops keep their own.
-        let own_keys = async {
+        let news_of_own_keys = async {
             let Some((_, events)) = &hyprland else {
                 return std::future::pending().await;
             };
@@ -276,7 +342,7 @@ pub(crate) async fn portal_shortcuts_loop() -> Result<()> {
                 PortalEvent::Restarted
             }))
             .or(request)
-            .or(own_keys)
+            .or(news_of_own_keys)
             .await;
         match event {
             PortalEvent::Activated(id) => {
@@ -304,10 +370,7 @@ pub(crate) async fn portal_shortcuts_loop() -> Result<()> {
             PortalEvent::Settings => {
                 settings.changed();
                 // A half-written file says nothing yet. The next write wakes this again.
-                if AppConfig::load().is_ok_and(|next| {
-                    next.general != config.general
-                        || next.reading.shortcuts != config.reading.shortcuts
-                }) {
+                if AppConfig::load().is_ok_and(|next| keys_differ(&next, &config)) {
                     return Ok(());
                 }
             }

@@ -234,7 +234,7 @@ TypingSmoke() {
     Assert(WinActive("A") = window.Hwnd, "typing test window did not become active")
     edit.Focus()
     typistInstance := Typist(logger, NoopNotice)
-    typistInstance.Begin(9001, window.Hwnd, "hello world", false, 100, false)
+    typistInstance.Begin(9001, "hello world", false, 100, false)
     deadline := A_TickCount + 5000
     while typistInstance.active && A_TickCount < deadline
         Sleep(25)
@@ -375,7 +375,7 @@ DelayedPasteSmoke(logger, concurrentCopy, cleanClipboard := true, payload := "he
     Assert(DllCall("comctl32\SetWindowSubclass", "Ptr", edit.Hwnd, "Ptr", DelayedPasteCallback, "UPtr", 1, "Ptr", 0, "Int"), "failed to enable delayed paste test")
     typistInstance := Typist(logger, NoopNotice)
     startedAt := A_TickCount
-    typistInstance.Begin(concurrentCopy ? 9106 : (cleanClipboard ? 9105 : 9107), window.Hwnd, payload, false, 100, false, "paste_ctrl_v", cleanClipboard)
+    typistInstance.Begin(concurrentCopy ? 9106 : (cleanClipboard ? 9105 : 9107), payload, false, 100, false, "paste_ctrl_v", cleanClipboard)
     Sleep(150)
     if concurrentCopy
         A_Clipboard := "copied during paste"
@@ -424,7 +424,7 @@ PasteSmoke() {
         Assert(DllCall("comctl32\SetWindowSubclass", "Ptr", edit.Hwnd, "Ptr", pasteChord, "UPtr", 1, "UPtr", 0), "could not attach the fixture's paste shortcuts")
         typistInstance := Typist(logger, NoopNotice, FinishPasteFeedback, RecordPastePhase)
         startedAt := A_TickCount
-        typistInstance.Begin(item[2], window.Hwnd, "hello world", false, 100, false, item[1])
+        typistInstance.Begin(item[2], "hello world", false, 100, false, item[1])
         deadline := A_TickCount + 5000
         while typistInstance.active && A_TickCount < deadline
             Sleep(25)
@@ -456,11 +456,11 @@ PasteSmoke() {
     ; A target that never reads the clipboard keeps the transcript there for the
     ; restore timeout (a late read must not paste the old clipboard), then gets it back.
     typistInstance.restoreTimeoutMs := 1200
-    typistInstance.Begin(9104, window.Hwnd, "unread transcript", false, 100, false, "paste_ctrl_v")
+    typistInstance.Begin(9104, "unread transcript", false, 100, false, "paste_ctrl_v")
     Sleep(400)
     Assert(typistInstance.active, "an unread paste restored before its timeout")
     deadline := A_TickCount + 5000
-    while typistInstance.active && A_TickCount < deadline
+    while (typistInstance.active || IsObject(typistInstance.lateBackup)) && A_TickCount < deadline
         Sleep(25)
     Assert(!typistInstance.active, "unknown-control paste did not complete its delivery lifecycle")
     Assert(A_Clipboard = "prior clipboard", "an unread paste did not restore the clipboard after its timeout")
@@ -486,7 +486,7 @@ RichEditPasteSmoke(logger) {
     Sleep(100)
     typistInstance := Typist(logger, NoopNotice)
     startedAt := A_TickCount
-    typistInstance.Begin(9108, window.Hwnd, "rich hello", false, 100, false, "paste_ctrl_v")
+    typistInstance.Begin(9108, "rich hello", false, 100, false, "paste_ctrl_v")
     deadline := A_TickCount + 5000
     while typistInstance.active && A_TickCount < deadline
         Sleep(25)

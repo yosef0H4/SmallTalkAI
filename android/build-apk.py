@@ -169,7 +169,8 @@ def copy_assets() -> None:
         settings = read_json(locales / f"{lang}.json")
         desktop = read_json(locales / f"desktop.{lang}.json")
         android = read_json(ANDROID / f"app/src/main/locales/android.{lang}.json")
-        for key in ("reader.save_audio", "reader.share_audio", "reader.making_audio", "reader.cancel_audio", "reading.failed", "assets.cancelled"):
+        for key in ("reader.save_audio", "reader.share_audio", "reader.making_audio", "reader.cancel_audio", "reading.failed", "assets.cancelled",
+                    "win.say", "say.text", "say.failed", "say.speak", "say.save_phrase", "win.sentence_change", "win.remove"):
             android.setdefault(key, settings[key])
         write_json(assets / f"locales/desktop.{lang}.json", desktop)
         write_json(assets / f"locales/android.{lang}.json", android)
@@ -210,12 +211,19 @@ def main() -> None:
                         "read aloud and image text can then use the GPU")
     parser.add_argument("--worker-abi", default="arm64-v8a", choices=("arm64-v8a", "x86_64"),
                         help="x86_64 only for the emulator, whose ARM translation cannot run ONNX Runtime")
-    parser.add_argument("--check", action="store_true", help="Build no app: only compile its Kotlin and run the keyboard's tests")
+    parser.add_argument("--check", action="store_true", help="Build no app: only compile its Rust and Kotlin and run the keyboard's tests")
     args = parser.parse_args()
     if args.check:
         if not SDK.is_dir() or not JAVA.is_dir():
             print("skipped: no Android SDK or Java here")
             return
+        # The shared Rust code too: some of it is left out on phones, which only shows when it is compiled for one.
+        if shutil.which("cargo-ndk") and (SDK / "ndk").is_dir():
+            env = dict(os.environ, ANDROID_NDK_HOME=str(ndk()), CARGO_TARGET_DIR=str(ANDROID / ".cache" / "small"),
+                       CARGO_PROFILE_RELEASE_OPT_LEVEL="s")
+            run("cargo", "ndk", "-t", "arm64-v8a", "-P", "29", "check", "--release", "--locked", "-p", "smalltalkai-android", cwd=ROOT, env=env)
+        else:
+            print("skipped the Rust code: no NDK or cargo-ndk here")
         copy_assets()
         gradle(":app:compileReleaseKotlin", ":keyboard:testDebugUnitTest", "--max-workers=2", "--priority=low")
         return

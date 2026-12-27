@@ -1,5 +1,6 @@
 //! The caption being shown now, for programs that show it somewhere else, such as in a headset.
 use super::live::Caption;
+use super::Words;
 use crate::common::shell_protocol::ShellResponse;
 use std::sync::{Condvar, Mutex};
 use std::time::Duration;
@@ -11,14 +12,16 @@ const LONGEST: Duration = Duration::from_secs(20);
 struct State {
     /// Grows with each change.
     count: u64,
-    on: bool,
-    caption: Caption,
+    /// None while they are off.
+    others: Option<Caption>,
+    /// What the user said, while live talking is on.
+    own: Option<Caption>,
 }
 pub struct CaptionBoard {
     state: Mutex<State>,
     changed: Condvar,
 }
-/// One for the service, as there is one set of subtitles.
+/// One for the service, with the subtitles and the words of live talking.
 pub static CAPTIONS: CaptionBoard = CaptionBoard::new();
 
 impl CaptionBoard {
@@ -26,29 +29,31 @@ impl CaptionBoard {
         Self {
             state: Mutex::new(State {
                 count: 1,
-                on: false,
-                caption: Caption {
-                    settled: String::new(),
-                    unsure: String::new(),
-                },
+                others: None,
+                own: None,
             }),
             changed: Condvar::new(),
         }
     }
-    fn change(&self, on: bool, caption: Caption) {
+    fn change(&self, words: Words, caption: Option<&Caption>) {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        if (state.on, &state.caption) == (on, &caption) {
+        let State { count, others, own } = &mut *state;
+        let there = match words {
+            Words::Others => others,
+            Words::Own => own,
+        };
+        if there.as_ref() == caption {
             return;
         }
-        state.count += 1;
-        (state.on, state.caption) = (on, caption);
+        *count += 1;
+        *there = caption.cloned();
         self.changed.notify_all();
     }
-    pub(super) fn show(&self, caption: Caption) {
-        self.change(true, caption);
+    pub(super) fn show(&self, words: Words, caption: &Caption) {
+        self.change(words, Some(caption));
     }
-    pub(super) fn off(&self) {
-        self.change(false, Caption::default());
+    pub(super) fn off(&self, words: Words) {
+        self.change(words, None);
     }
     /// Answers at once when there is something newer than `after`, or else when it comes.
     pub fn wait(&self, after: u64, longest: Duration) -> ShellResponse {
@@ -59,11 +64,16 @@ impl CaptionBoard {
             .wait_timeout_while(state, longest.min(LONGEST), |state| state.count == after)
             .unwrap_or_else(|e| e.into_inner());
         let mut response = ShellResponse::ok("captions");
+        let (others, own) = (state.others.clone(), state.own.clone());
+        let (on, others) = (others.is_some(), others.unwrap_or_default());
+        let own = own.unwrap_or_default();
         for (name, value) in [
             ("count", state.count.to_string()),
-            ("on", state.on.to_string()),
-            ("settled", state.caption.settled.clone()),
-            ("unsure", state.caption.unsure.clone()),
+            ("on", on.to_string()),
+            ("settled", others.settled),
+            ("unsure", others.unsure),
+            ("own_settled", own.settled),
+            ("own_unsure", own.unsure),
         ] {
             response.values.insert(name.into(), value);
         }
@@ -85,10 +95,13 @@ mod tests {
             let waiting = scope.spawn(|| board.wait(seen, Duration::from_secs(10)));
             std::thread::sleep(Duration::from_millis(20));
             let started = std::time::Instant::now();
-            board.show(Caption {
-                settled: "hello ".into(),
-                unsure: "there".into(),
-            });
+            board.show(
+                Words::Others,
+                &Caption {
+                    settled: "hello ".into(),
+                    unsure: "there".into(),
+                },
+            );
             let answer = waiting.join().unwrap();
             assert!(started.elapsed() < Duration::from_secs(5));
             assert_eq!(answer.values["settled"], "hello ");
@@ -96,12 +109,24 @@ mod tests {
         });
         // The same caption again is no news.
         let seen = board.wait(0, Duration::ZERO).values["count"].clone();
-        board.show(Caption {
-            settled: "hello ".into(),
-            unsure: "there".into(),
-        });
+        board.show(
+            Words::Others,
+            &Caption {
+                settled: "hello ".into(),
+                unsure: "there".into(),
+            },
+        );
         assert_eq!(board.wait(0, Duration::ZERO).values["count"], seen);
-        board.off();
-        assert_eq!(board.wait(0, Duration::ZERO).values["settled"], "");
+        let own = Caption {
+            settled: "me".into(),
+            unsure: String::new(),
+        };
+        board.show(Words::Own, &own);
+        let both = board.wait(0, Duration::ZERO).values;
+        assert_eq!((&*both["settled"], &*both["own_settled"]), ("hello ", "me"));
+        board.off(Words::Others);
+        let one = board.wait(0, Duration::ZERO).values;
+        assert_eq!((&*one["settled"], &*one["own_settled"]), ("", "me"));
+        assert_eq!(one["on"], "false");
     }
 }

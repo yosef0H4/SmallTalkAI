@@ -231,6 +231,19 @@ impl Selection {
                             "Supertonic steps must be between 5 and 12"
                         );
                     }
+                    Some(id) if crate::speakers::of(id).is_some() => {
+                        anyhow::ensure!(
+                            binding.steps.is_none(),
+                            "Steps are only supported by Supertonic"
+                        );
+                        anyhow::ensure!(
+                            binding
+                                .voice
+                                .as_deref()
+                                .is_none_or(|voice| crate::speakers::find(id, voice).is_some()),
+                            "This model has no voice with that name"
+                        );
+                    }
                     Some(id) if crate::own::is_id(feature, id) => {
                         anyhow::ensure!(
                             binding.steps.is_none(),
@@ -323,12 +336,15 @@ pub struct Model {
     pub asset: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paddle: Option<crate::paddle::PaddleProfile>,
-    /// The speakers of a voice somebody added. Those of the catalog are listed elsewhere.
+    /// Its speakers by name. Those of Kokoro and Supertonic are listed elsewhere.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub voices: Vec<String>,
     /// Added by hand, so `asset` is its folder. See [`crate::own`].
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub own: bool,
+    /// Added by hand, and its makers do not allow earning money with it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub private_only: bool,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Registry {
@@ -346,6 +362,10 @@ fn read_registry() -> Registry {
     let mut registry: Registry =
         serde_json::from_str(include_str!("../../../../assets/catalog/modules.json"))
             .expect("validated module registry");
+    for model in &mut registry.models {
+        let speakers = crate::speakers::of(&model.id).unwrap_or_default();
+        model.voices = speakers.iter().map(|voice| voice.id.clone()).collect();
+    }
     for runtime in &mut registry.runtimes {
         if let Some(asset) = runtime.platform_assets.get(std::env::consts::OS) {
             runtime.asset = Some(asset.clone());
@@ -707,6 +727,12 @@ impl crate::AppConfig {
                 } else if model.own {
                     config.speech.provider = crate::SpeechProvider::LocalKokoro;
                     config.speech.voice = binding.voice.clone().unwrap_or_else(|| "sid:0".into());
+                } else if let Some(speakers) = crate::speakers::of(&model.id) {
+                    config.speech.provider = crate::SpeechProvider::LocalKokoro;
+                    config.speech.voice = binding
+                        .voice
+                        .clone()
+                        .unwrap_or_else(|| speakers[0].id.clone());
                 } else {
                     config.speech.provider = crate::SpeechProvider::LocalKokoro;
                     config.speech.voice = crate::kokoro::voice_for(

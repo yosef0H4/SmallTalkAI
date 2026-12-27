@@ -315,6 +315,10 @@ fn config_show() -> Result<ShellResponse> {
         "subtitles_lock_hotkey".into(),
         config.general.subtitles_lock_hotkey.clone(),
     );
+    response.values.insert(
+        "live_talk_hotkey".into(),
+        config.general.live_talk_hotkey.clone(),
+    );
     response
         .values
         .insert("cleanup_enabled".into(), config.cleanup.enabled.to_string());
@@ -508,6 +512,9 @@ fn config_show() -> Result<ShellResponse> {
         let key = format!("reader_{}", action.replace('-', "_"));
         response.values.insert(key, chord.to_owned());
     }
+    for (id, _, chord) in smalltalkai::shortcuts::phrases(&config) {
+        response.values.insert(id, chord);
+    }
     response.values.insert(
         "parakeet_runtime_dir".into(),
         config.speech.runtime_dir.clone(),
@@ -652,6 +659,7 @@ fn apply_string_config(config: &mut AppConfig, key: &str, value: &str) -> bool {
         "toggle_cleanup_hotkey" => &mut config.general.toggle_cleanup_hotkey,
         "subtitles_hotkey" => &mut config.general.subtitles_hotkey,
         "subtitles_lock_hotkey" => &mut config.general.subtitles_lock_hotkey,
+        "live_talk_hotkey" => &mut config.general.live_talk_hotkey,
         "audio_device_contains" => &mut config.audio.preferred_device_id,
         "parakeet_runtime_dir" => &mut config.speech.runtime_dir,
         "model_dir" => &mut config.speech.model_dir,

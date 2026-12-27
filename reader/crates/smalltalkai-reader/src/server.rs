@@ -183,6 +183,13 @@ pub(crate) fn server_tts_models() -> Vec<serde_json::Value> {
     if reader_core::routing::asset_installed("supertonic3", &assets) {
         models.push(serde_json::json!({"id":"supertonic3","object":"model","owned_by":"smalltalkai-reader","capabilities":["tts"]}));
     }
+    for entry in reader_core::routing::registry().models {
+        if reader_core::speakers::of(&entry.id).is_some()
+            && reader_core::routing::asset_installed(&entry.asset, &assets)
+        {
+            models.push(serde_json::json!({"id":entry.id,"object":"model","owned_by":"smalltalkai-reader","capabilities":["tts"]}));
+        }
+    }
     models
 }
 
@@ -191,6 +198,16 @@ pub(crate) fn server_voices() -> Vec<serde_json::Value> {
         .iter()
         .map(|voice| serde_json::json!({"id":voice.id,"model":"kokoro-v1","language":voice.language}))
         .chain((0..10).map(|id| serde_json::json!({"id":format!("sid:{id}"),"model":"supertonic3"})))
+        .chain(
+            reader_core::routing::registry()
+                .models
+                .iter()
+                .flat_map(|model| {
+                    let speakers = reader_core::speakers::of(&model.id).unwrap_or_default();
+                    speakers.iter().map(|voice| serde_json::json!({"id":voice.id,"model":model.id,"language":"en"}))
+                })
+                .collect::<Vec<_>>(),
+        )
         .collect()
 }
 
@@ -216,10 +233,10 @@ pub(crate) fn server_tts_route(
         .filter_map(|model| model["id"].as_str())
         .collect();
     let requested = requested_server_model(input, "kokoro-v1", &allowed)?;
-    let model = if requested == "supertonic3" {
-        "supertonic3"
-    } else {
+    let model = if requested == "kokoro-v1" {
         "kokoro"
+    } else {
+        requested.as_str()
     };
     let registry = reader_core::routing::registry();
     let entry = registry

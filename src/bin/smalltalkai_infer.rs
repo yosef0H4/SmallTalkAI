@@ -241,12 +241,15 @@ fn ensure_engine(engine: &mut Option<Engine>, args: &Args) -> Result<()> {
             ),
             false => {
                 // Parakeet always starts a thread for every core. Live subtitles run all the
-                // time, and are as quick on two cores for a tenth of the work.
-                #[cfg(windows)]
+                // time, and are as quick on two cores for a tenth of the work, or quicker: on
+                // Linux the threads of many cores took twice as long.
+                #[cfg(any(windows, target_os = "linux"))]
                 if let Some(cores) = args
                     .threads
                     .filter(|_| args.inference_device == InferenceDevice::Cpu)
                 {
+                    #[cfg(target_os = "linux")]
+                    use reader_core::processor::stay_on_cores;
                     stay_on_cores(cores);
                 }
                 Engine::Parakeet(

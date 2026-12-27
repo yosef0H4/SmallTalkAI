@@ -14,11 +14,13 @@ libloading.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
-unicode-normalization = "0.1"
 # Draws the icons. The text below already brings it along.
 zeno = "0.3"
 # Shapes and draws text, with the fonts this program names, so it never reads every font of the system.
 cosmic-text = { version = "0.19", default-features = false, features = ["std", "swash"] }
+
+[target.'cfg(not(windows))'.dependencies]
+reader-core = { path = "../reader/crates/reader-core" }
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.101", features = ["Win32_Foundation", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common"] }

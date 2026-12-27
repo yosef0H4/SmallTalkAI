@@ -110,6 +110,11 @@ pub extern "system" fn Java_ai_smalltalk_android_Native_bring(
     bring(match what.as_str() {
         "show" => Arrival::Show,
         "keyboard" => Arrival::Keyboard,
+        "models" => Arrival::Models(0),
+        "voices" => Arrival::Models(1),
+        "talk" => Arrival::Talk,
+        "sentences" => Arrival::Sentences,
+        "ocr-models" => Arrival::Models(2),
         "opening" => Arrival::Opening,
         "text" => Arrival::Text {
             name,

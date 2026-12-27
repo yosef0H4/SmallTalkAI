@@ -82,9 +82,9 @@ class ReaderWorker private constructor(private val process: Process, val route: 
     }
 
     /** Loads the model before there is something to do with it. */
-    fun prepare() {
+    fun prepare(voice: String = "") {
         val device = Regex("--device, (\\w+)").find(route)?.groupValues?.get(1)
-        send(JSONObject().put("type", "prepare").put("device", if (gpu && device != null) device else "cpu"))
+        send(JSONObject().put("type", "prepare").put("device", if (gpu && device != null) device else "cpu").put("voice", voice))
         await("ready")
     }
 

@@ -95,7 +95,7 @@ class Dictation(private val ime: InputMethodService, private val prefs: Prefs, p
     /** Loads the model, or says what is missing. Returns whether it is possible to talk. */
     fun prepare(): Boolean {
         infer.invalidate()
-        if (!infer.canTranscribe(allowsRemote)) say(host.strings.t("android.status.noModel"), error = true)
+        if (!hasModel) say(host.strings.t("android.status.noModel"), error = true)
         else if (!hasMic()) say(host.strings.t("android.status.noPermission"), error = true)
         else {
             infer.prepare(allowsRemote)
@@ -106,7 +106,8 @@ class Dictation(private val ime: InputMethodService, private val prefs: Prefs, p
 
     /** The settings may have changed. */
     fun refresh() = infer.invalidate()
-    val possible get() = infer.canTranscribe(allowsRemote) && hasMic()
+    val hasModel get() = infer.canTranscribe(allowsRemote)
+    val possible get() = hasModel && hasMic()
 
     fun useLanguage(language: String) {
         prefs.language = language
@@ -137,7 +138,7 @@ class Dictation(private val ime: InputMethodService, private val prefs: Prefs, p
 
     fun startRecording() {
         if (host.sensitive) return say(host.strings.t("android.status.privateField"))
-        if (!infer.canTranscribe(allowsRemote)) return say(host.strings.t("android.status.noModel"), error = true)
+        if (!hasModel) return say(host.strings.t("android.status.noModel"), error = true)
         if (!hasMic()) return say(host.strings.t("android.status.noPermission"), error = true)
         session++
         infer.dropPending()

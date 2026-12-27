@@ -1,6 +1,10 @@
+#[cfg(target_os = "linux")]
+pub mod chord;
 pub mod clipboard;
 pub mod colors;
 pub mod dictation_waveform;
+#[cfg(target_os = "linux")]
+pub mod gnome_keys;
 #[cfg(target_os = "linux")]
 pub mod hyprland;
 pub mod line_codec;
@@ -17,3 +21,6 @@ pub mod private_clipboard;
 
 #[cfg(target_os = "linux")]
 pub mod wayland_clipboard;
+
+#[cfg(target_os = "linux")]
+pub mod x11_layer;

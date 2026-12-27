@@ -7,6 +7,7 @@ A keyboard you can talk to, a floating reader, and Settings.
 - `rust/` is the bridge for the keyboard. It compiles the desktop's own sources with `#[path]`, so a change in `src/infer` or `src/common` also changes the phone.
 - `app/` is the native Kotlin app. Speech and OCR run in the desktop workers, packaged as `libsmalltalkai-tts.so` and `libsmalltalkai-ocr.so`.
 - `KeyboardIme.kt` is the full keyboard: the app's look, settings and talk key on top of `keyboard/`. `DictationIme.kt` is the voice-only one: the same keyboard with a big talk key and `layouts/voice.json` in place of the letters. It holds only what differs, so a change to `KeyboardIme.kt` or `keyboard/` reaches both.
+- `TalkActivity.kt` is type to talk: a small window that opens over any app and over the lock screen. `TalkDoors.kt` has the ways into it (tile, widget, icon), and `SentenceMenu.kt` what a held sentence offers. They are Kotlin only so that they open at once; the sentences, kept sounds, voice and speech rules are the desktop's (`src/reader.rs`, `src/phone.rs`). The voice stays loaded while the window is open.
 - Settings is native too: `SetupActivity.kt` is the window and one class for each page fills it. `Theme.kt` and `Controls.kt` draw the Windows 95 look for every window, the keyboard and the floating reader.
 - The one-colour icons are drawn in `tools/icons.py`.
 - The strings, prompts and catalogs come from `../assets/`. `app/src/main/locales/` only adds what a phone needs.

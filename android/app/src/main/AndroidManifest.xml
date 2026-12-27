@@ -46,7 +46,55 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity>
+
+        <!-- Type to talk. It opens over the lock screen, because nobody waits while a phone is unlocked. -->
+        <activity
+            android:name=".TalkActivity"
+            android:label="@string/type_to_talk"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:taskAffinity="ai.smalltalk.android.talk"
+            android:showWhenLocked="true"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden"
+            android:windowSoftInputMode="adjustResize|stateVisible" />
+        <!-- Its own icon, for buttons and gestures that open an app. Settings turns it on. -->
+        <activity-alias
+            android:name=".TalkIcon"
+            android:targetActivity=".TalkActivity"
+            android:label="@string/type_to_talk"
+            android:icon="@mipmap/ic_talk"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <service
+            android:name=".TalkTile"
+            android:label="@string/type_to_talk"
+            android:icon="@drawable/key_say"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+        <receiver
+            android:name=".TalkWidget"
+            android:label="@string/type_to_talk"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/talk_widget" />
+        </receiver>
+        <service
+            android:name=".TalkWidgetList"
+            android:permission="android.permission.BIND_REMOTEVIEWS"
+            android:exported="false" />
 
         <!-- "Share" and "Open with" from other apps. The chosen name decides what happens:
              pictures offer both, text is only read and recordings only become text. -->

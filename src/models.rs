@@ -510,7 +510,7 @@ fn download_from_url(
         };
         if expected_hash.is_some_and(|expected| expected != hash) {
             let _ = fs::remove_file(&part);
-            anyhow::bail!("downloaded model checksum mismatch");
+            anyhow::bail!(crate::download::Changed);
         }
     }
     let mut state = cancellation
@@ -560,6 +560,12 @@ fn remove_model_from(
             *assigned = None;
         }
     }
+    for listener in next.listeners_mut() {
+        if listener.model.as_deref() == Some(filename) {
+            listener.model = None;
+            listener.runtime = None;
+        }
+    }
     anyhow::ensure!(!path.is_dir(), "model path is a directory");
     let mut files = vec![path.clone()];
     for part in parts(&path) {
@@ -570,7 +576,7 @@ fn remove_model_from(
         files,
         |path| fs::remove_file(path),
         || {
-            if next.speech != config.speech {
+            if next.speech != config.speech || next.listeners() != config.listeners() {
                 save(&next)?;
             }
             Ok(())
@@ -877,6 +883,7 @@ mod tests {
         config.speech.model_dir = temp.path().display().to_string();
         let selected = "tdt_ctc-110m-q8_0.gguf".to_owned();
         config.speech.single_model_filename = Some(selected.clone());
+        config.subtitles.model = Some(selected.clone());
         config
             .speech
             .language_models
@@ -902,6 +909,7 @@ mod tests {
         assert!(!path.exists());
         let reloaded = AppConfig::load_from(&saved).unwrap();
         assert_eq!(reloaded.speech.single_model_filename, None);
+        assert_eq!(reloaded.subtitles.model, None);
         assert_eq!(reloaded.speech.language_models["fr"], None);
         assert_eq!(
             reloaded.speech.language_models["en"].as_deref(),

@@ -1,9 +1,10 @@
 # Linux packages
 
-The Linux release builds produce two x86_64 packages:
+The Linux release builds produce three x86_64 packages:
 
 - Fedora 44: `smalltalkai-0.3.1-75.fc44.x86_64.rpm`
 - Arch Linux / Omarchy: `smalltalkai-0.3.1-41-x86_64.pkg.tar.zst`
+- Ubuntu 24.04 and 26.04, Debian 13: `smalltalkai_0.3.1-1_amd64.deb`
 
 These packages include the app, Settings, reading/OCR workers, paste helper and Arabic fonts.
 Native runtimes and models are optional downloads in Settings → Models.
@@ -26,6 +27,9 @@ sudo dnf install ./smalltalkai-0.3.1-75.fc44.x86_64.rpm
 # Arch / Omarchy (update the system first, as usual for Arch packages)
 sudo pacman -Syu
 sudo pacman -U ./smalltalkai-0.3.1-41-x86_64.pkg.tar.zst
+
+# Ubuntu / Debian
+sudo apt install ./smalltalkai_0.3.1-1_amd64.deb
 ```
 
 After installing or upgrading, reload the user service definitions from your
@@ -127,7 +131,7 @@ user settings or model folders when uninstalling a package.
 
 ## Build locally with Podman
 
-Every desktop build must be installed through DNF/Pacman before launching it.
+Every desktop build must be installed through DNF, Pacman or APT before launching it.
 Do not run the app from `target/` or the frontend `dist/` directory. Isolated
 automated tests may still use build outputs.
 
@@ -136,13 +140,14 @@ From a checkout with rootless Podman available:
 ```sh
 scripts/package-linux-release.sh fedora
 scripts/package-linux-release.sh arch
-# or build both
+scripts/package-linux-release.sh ubuntu
+# or build all of them
 scripts/package-linux-release.sh all
 ```
 
 The containers install their own build dependencies, build with the locked Cargo
-dependencies and compile the full paste helper. Optional runtime downloads are verified when installed. The Fedora and Arch binaries are built separately
-against each distribution's libraries. Output goes to the ignored
+dependencies and compile the full paste helper. Optional runtime downloads are verified when installed. Each package is built against its own
+distribution's libraries. Output goes to the ignored
 `artifacts/linux-release/` directory; nothing is installed on the host and
 nothing is uploaded to GitHub. The matching source archive, build information
 and checksums are retained beside the packages.
@@ -154,11 +159,15 @@ without accessing a microphone, clipboard or graphical session. Container
 smoke tests do not replace a real desktop dictation test on each distribution.
 
 Fedora 44 packages are for Fedora 44; Arch packages are for a current Arch-based
-system. They are not universal Linux binaries. Windows packaging remains separate.
+system. The `.deb` is built on Ubuntu 24.04, and its smoke test runs on Ubuntu 24.04,
+Ubuntu 26.04 and Debian 13. They are not universal Linux binaries. Windows packaging remains separate.
 
 ## Inspect clipboard buffering
 
-Enable Settings → Advanced → Diagnostics → **Clipboard buffer notices**, then Save. This developer option is off by default. Each current copy shows a buffering notice followed by ready or failed in the existing overlay. New copies replace unfinished buffers. For metadata-only troubleshooting logs, run `journalctl --user -u smalltalkai-linux.service --since "5 minutes ago"`; copied content is never included in buffer logs.
+Enable Settings → System → Diagnostics → **Clipboard buffer notices**, then Save. This developer option is off by default. Each current copy shows a buffering notice followed by ready or failed in the existing overlay. New copies replace unfinished buffers. For metadata-only troubleshooting logs, run `journalctl --user -u smalltalkai-linux.service --since "5 minutes ago"`; copied content is never included in buffer logs.
+
+A build uses two CPU cores and 4 GB of memory. Set `SMALLTALKAI_BUILD_CPUS=8` and
+`SMALLTALKAI_BUILD_MEMORY=14g` for a faster one.
 
 For repeated local test builds, `SMALLTALKAI_REUSE_BUILDER=1` reuses an existing
 Podman builder instead of refreshing its base image and toolchain. Omit this

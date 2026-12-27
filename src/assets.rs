@@ -29,6 +29,25 @@ pub struct Asset {
     pub dependencies: Vec<String>,
     #[serde(default)]
     pub components: std::collections::BTreeMap<String, String>,
+    /// More files of the same download, put beside what the first one holds.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<ExtraFile>,
+}
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+pub struct ExtraFile {
+    pub path: String,
+    pub url: String,
+    pub sha256: String,
+    pub bytes: u64,
+    /// Only a mesm-tts voice has this. It is labelled for sherpa on the way.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gain_db: Option<f32>,
+}
+impl Asset {
+    /// What is downloaded for it, without its dependencies.
+    pub fn size(&self) -> u64 {
+        self.bytes + self.files.iter().map(|file| file.bytes).sum::<u64>()
+    }
 }
 
 pub const NVIDIA_RUNTIME: &str = "nvidia-runtime";
@@ -73,6 +92,7 @@ fn read_catalog() -> Vec<Asset> {
             required: Vec::new(),
             dependencies,
             components: Default::default(),
+            files: Vec::new(),
         });
     }
     assets
@@ -98,7 +118,7 @@ pub fn download_mb(id: &str) -> u64 {
             .iter()
             .find(|asset| asset.id == id)
             .map_or(0, |asset| {
-                asset.bytes
+                asset.size()
                     + asset
                         .dependencies
                         .iter()
@@ -182,16 +202,7 @@ fn clear_assignments(id: &str, config: &mut crate::config::AppConfig) {
             }
         }
     }
-    for (feature, selection) in [
-        (
-            reader_core::routing::Feature::Tts,
-            &mut config.reading.speech.selection,
-        ),
-        (
-            reader_core::routing::Feature::Ocr,
-            &mut config.reading.ocr.selection,
-        ),
-    ] {
+    for (feature, selection) in config.reading.selections_mut() {
         let default = reader_core::routing::bundled_default(feature).map(|runtime| runtime.id);
         for binding in
             std::iter::once(&mut selection.single).chain(selection.languages.values_mut())
@@ -282,6 +293,9 @@ struct Scheduler {
 #[derive(Default)]
 struct Job {
     state: Mutex<Progress>,
+    /// The bytes of the parts before the one that is downloaded now, and of all parts.
+    before: AtomicU64,
+    whole: AtomicU64,
     cancelled: AtomicBool,
 }
 pub type CompletionHook = Arc<dyn Fn(&str) -> bool + Send + Sync>;
@@ -407,7 +421,7 @@ impl Manager {
                 phase: "queued".into(),
                 ..Default::default()
             }),
-            cancelled: AtomicBool::new(false),
+            ..Default::default()
         });
         scheduler.jobs.insert(id.into(), job.clone());
         scheduler.queue.push_back(id.into());
@@ -441,6 +455,13 @@ impl Manager {
         let result = self
             .lock_assets(ids, Some(&job.cancelled))
             .and_then(|_locks| {
+                let whole = assets
+                    .iter()
+                    .filter(|one| one.id == asset.id || asset.dependencies.contains(&one.id))
+                    .filter(|one| !installed_at(&root, one))
+                    .map(Asset::size)
+                    .sum();
+                job.whole.store(whole, Ordering::Release);
                 for id in &asset.dependencies {
                     let dependency = assets
                         .iter()
@@ -481,7 +502,8 @@ impl Manager {
                     "failed"
                 }
                 .into();
-                state.error = format!("{error:#}");
+                tracing::error!(id = %asset.id, error = %format!("{error:#}"), "download failed");
+                state.error = crate::download::reason(&error);
             }
         }
         scheduler.active -= 1;
@@ -547,6 +569,9 @@ impl Manager {
         let _config_lock = crate::config::lock_config()?;
         let config = crate::config::AppConfig::load()?;
         let mut next = config.clone();
+        if id == NVIDIA_RUNTIME {
+            crate::cuda::use_everywhere(&mut next, None);
+        }
         for id in &ids {
             clear_assignments(id, &mut next);
         }
@@ -582,34 +607,46 @@ impl Job {
                 let mut state = self.state.lock().expect("asset progress");
                 state.id = asset.id.clone();
                 state.phase = "downloading".into();
-                state.downloaded = 0;
-                state.total = asset.bytes;
+                state.downloaded = self.before.load(Ordering::Acquire);
+                state.total = self.whole.load(Ordering::Acquire).max(asset.size());
             }
             // Outside of the staging folder, so an interrupted download can go on later.
             let part = root.join(format!(".{}.part", asset.id));
-            let hash = crate::download::fetch(
-                &asset.url,
-                &part,
-                &|| self.cancelled.load(Ordering::Acquire),
-                &mut |count, _| {
-                    self.state.lock().expect("asset progress").downloaded = count;
-                },
-            );
+            let parts: Vec<_> = (0..asset.files.len())
+                .map(|index| root.join(format!(".{}.{index}.part", asset.id)))
+                .collect();
+            let fetched = self
+                .fetch(&asset.url, &part, asset.bytes, &asset.sha256)
+                .and_then(|()| {
+                    asset.files.iter().zip(&parts).try_for_each(|(file, part)| {
+                        self.fetch(&file.url, part, file.bytes, &file.sha256)
+                    })
+                });
             if self.cancelled.load(Ordering::Acquire) {
-                let _ = fs::remove_file(&part);
+                for part in parts.iter().chain([&part]) {
+                    let _ = fs::remove_file(part);
+                }
             }
-            let hash = hash?;
-            self.state.lock().expect("asset progress").phase = "verifying".into();
-            if fs::metadata(&part)?.len() != asset.bytes || hash != asset.sha256 {
-                let _ = fs::remove_file(&part);
-                bail!("Download checksum mismatch");
-            }
+            fetched?;
             fs::rename(&part, &archive)?;
             self.check_cancelled()?;
             self.state.lock().expect("asset progress").phase = "extracting".into();
             let destination = staging.join("content");
             fs::create_dir(&destination)?;
             unpack(asset, &archive, &destination, &self.cancelled)?;
+            for (file, part) in asset.files.iter().zip(&parts) {
+                let target = destination.join(relative(Path::new(&file.path), 0)?);
+                let folder = target.parent().context("Missing parent")?;
+                fs::create_dir_all(folder)?;
+                if let Some(gain) = file.gain_db {
+                    let name = target.file_stem().and_then(|name| name.to_str());
+                    let name = name.context("Missing voice name")?;
+                    crate::mesm::install(&fs::read(part)?, name, gain, folder)?;
+                    fs::remove_file(part)?;
+                } else {
+                    fs::rename(part, &target)?;
+                }
+            }
             for (target, source) in &asset.components {
                 let source = relative(Path::new(source), 0)?;
                 let dependency = source
@@ -657,6 +694,26 @@ impl Job {
         })();
         let _ = fs::remove_dir_all(&staging);
         result
+    }
+    /// Downloads one file completely into `part`.
+    fn fetch(&self, url: &str, part: &Path, bytes: u64, sha256: &str) -> Result<()> {
+        let before = self.before.load(Ordering::Acquire);
+        self.state.lock().expect("asset progress").phase = "downloading".into();
+        let hash = crate::download::fetch(
+            url,
+            part,
+            &|| self.cancelled.load(Ordering::Acquire),
+            &mut |count, _| {
+                self.state.lock().expect("asset progress").downloaded = before + count;
+            },
+        )?;
+        self.state.lock().expect("asset progress").phase = "verifying".into();
+        if fs::metadata(part)?.len() != bytes || hash != sha256 {
+            let _ = fs::remove_file(part);
+            bail!(crate::download::Changed);
+        }
+        self.before.fetch_add(bytes, Ordering::AcqRel);
+        Ok(())
     }
     fn check_cancelled(&self) -> Result<()> {
         anyhow::ensure!(
@@ -866,6 +923,32 @@ mod tests {
         assert_eq!(stt.speech.language_runtimes["ar"], None);
         assert_eq!(stt.speech.language_models["ar"], None);
     }
+    /// A speaker without a file could be chosen, and would then say nothing.
+    #[test]
+    fn every_listed_speaker_is_downloaded() {
+        for (model, place) in [
+            ("phonon", ("voices/", ".safetensors")),
+            ("mesm-tts", ("", ".onnx")),
+        ] {
+            let asset = catalog().into_iter().find(|asset| asset.id == model);
+            let files = asset.unwrap().files;
+            for speaker in reader_core::speakers::of(model).unwrap() {
+                let path = format!("{}{}{}", place.0, speaker.id, place.1);
+                assert!(files.iter().any(|file| file.path == path), "{path}");
+            }
+        }
+    }
+    #[test]
+    fn removing_a_voice_also_clears_it_for_the_typing_window() {
+        let mut config = crate::config::AppConfig::default();
+        let mut own = config.reading.speech.selection.clone();
+        own.single.model = Some("kokoro".into());
+        own.single.voice = Some("af_bella".into());
+        config.reading.say.selection = Some(own);
+        clear_assignments("kokoro", &mut config);
+        let left = config.reading.say.selection.unwrap().single;
+        assert_eq!((left.model, left.voice), (None, None));
+    }
     #[test]
     fn catalog_is_pinned_and_closed() {
         let assets = catalog();
@@ -887,6 +970,13 @@ mod tests {
             assert!(asset.sha256.bytes().all(|c| c.is_ascii_hexdigit()));
             assert!(asset.url.starts_with("https://"));
             assert!(asset.bytes > 0);
+            let mut paths = std::collections::HashSet::new();
+            for file in &asset.files {
+                assert!(paths.insert(&file.path));
+                relative(Path::new(&file.path), 0).unwrap();
+                assert!(file.url.starts_with("https://") && file.bytes > 0);
+                assert_eq!(file.sha256.len(), 64);
+            }
             assert_eq!(
                 relative(Path::new(&asset.id), 0)
                     .unwrap()
@@ -1176,7 +1266,7 @@ mod delivery_tests {
             .install_one_at(&asset, root.path())
             .unwrap_err();
         server.join().unwrap();
-        assert!(error.to_string().contains("checksum"));
+        assert_eq!(crate::download::reason(&error), "download.changed");
         assert!(!installed_at(root.path(), &asset));
         assert_eq!(fs::read_dir(root.path()).unwrap().count(), 0);
     }

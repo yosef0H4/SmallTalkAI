@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-distro="${1:?expected fedora or arch}"
+distro="${1:?expected fedora, arch or ubuntu}"
 if [[ -n "${SMALLTALKAI_BUILD_CORE:-}" ]]; then
   build_core="$SMALLTALKAI_BUILD_CORE"
   unset SMALLTALKAI_BUILD_CORE
@@ -87,6 +87,8 @@ elif [[ "$distro" == arch ]]; then
   sed -i "s/sha256sums=('SKIP')/sha256sums=('${stage_hash}')/" "$pkgdir/PKGBUILD"
   (cd "$pkgdir" && makepkg --noconfirm --cleanbuild --force --nodeps)
   find "$pkgdir" -maxdepth 1 -type f -name '*.pkg.tar.zst' -exec cp -v '{}' "$work/out/" \;
+elif [[ "$distro" == ubuntu ]]; then
+  bash packaging/linux/ubuntu/build-deb.sh "$stage" "$work/out"
 else
   echo "unknown distro: $distro" >&2
   exit 2

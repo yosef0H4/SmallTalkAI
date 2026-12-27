@@ -1,0 +1,17 @@
+# Built on the oldest supported Ubuntu, so one package also runs on newer Ubuntu and Debian 13.
+FROM docker.io/library/ubuntu:24.04
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+    binutils build-essential ca-certificates clang cmake curl dpkg-dev git \
+    libasound2-dev libatspi2.0-dev libcairo2-dev libclang-dev libfontconfig-dev libfreetype-dev \
+    libglib2.0-dev libpango1.0-dev libpipewire-0.3-dev libssl-dev libvulkan-dev libwayland-dev \
+    libx11-dev libxkbcommon-dev libxtst-dev ninja-build patch pkg-config python3 python3-packaging \
+    unzip util-linux && rm -rf /var/lib/apt/lists/*
+# Ubuntu's image already has an "ubuntu" user with ID 1000.
+RUN userdel --remove ubuntu && useradd --create-home --uid 1000 builder && mkdir -p /work && chown builder:builder /work
+ENV HOME=/home/builder RUSTUP_HOME=/home/builder/.rustup CARGO_HOME=/home/builder/.cargo PATH=/home/builder/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin
+USER builder
+RUN curl --proto '=https' --tlsv1.2 -fsS https://sh.rustup.rs | sh -s -- -y --no-modify-path --profile minimal --default-toolchain 1.99.0
+ENV CARGO_HOME=/work/cargo-cache CARGO_TARGET_DIR=/work/cargo-target
+COPY packaging/linux/container-build.sh /packaging/linux/container-build.sh
+WORKDIR /work
+ENTRYPOINT ["/usr/bin/bash", "/packaging/linux/container-build.sh", "ubuntu"]

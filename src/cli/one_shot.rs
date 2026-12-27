@@ -197,6 +197,10 @@ impl OneShotBackend {
             .arg("--config")
             .arg(crate::reader::config_file())
             .env("SMALLTALKAI_READER_DATA", &self.workspace)
+            .env(
+                "SMALLTALKAI_HOME",
+                crate::config::AppConfig::local_data_dir(),
+            )
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()

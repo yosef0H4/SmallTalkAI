@@ -87,7 +87,15 @@ pub fn system_locale() -> Locale {
             Locale::En
         }
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "android")]
+    {
+        let phone = reader_core::phone::call("phone-language", &serde_json::Value::Null);
+        phone
+            .ok()
+            .and_then(|language| Some(Locale::from_tag(language.as_str()?)))
+            .unwrap_or(Locale::En)
+    }
+    #[cfg(not(any(windows, target_os = "android")))]
     {
         let env = |key| std::env::var(key).ok();
         message_locale(

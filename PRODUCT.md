@@ -9,7 +9,7 @@ adaptive
 Rust. The windows are drawn with Rune (MIT): `settings/` for Settings on every platform and `showcase/memory-demo/`. Windows has an AutoHotkey v2 shell, Linux a Rust shell, and Android a small Kotlin app for the keyboard, services and tiles. No JavaScript and no web page.
 
 ## Product Purpose
-Dictation, reading aloud, text from pictures, and live subtitles, all on the user's own device. It should be the fastest and lightest way to do these things.
+Dictation, reading aloud, typing to talk, text from pictures, and live subtitles, all on the user's own device. It should be the fastest and lightest way to do these things.
 
 ## Operating Context
 Windows, Linux and Android. Settings is opened now and then; dictation, reading and subtitles run without it. Models run in separate processes that end when idle.
@@ -19,7 +19,8 @@ One `config.json` that people can edit by hand. Each change applies at once; eve
 
 ## Product Principles
 - Fast and light: little memory, nothing running while idle.
-- Plain words in English and Arabic.
+- The words most people already know, in English and Arabic: CPU, clipboard, log. Not a description in place of a known name.
+- Settings is grouped by what turns into what: voice to text, text to voice, screen to text. Nothing is called an accessibility feature.
 - The user chooses devices, engines and models. Only the language may be detected.
 - Say which device and engine something runs on, by its real name.
 - On a phone, everything important is within reach of the thumb.

@@ -28,16 +28,21 @@ pub(crate) struct ClipboardTransaction {
 }
 
 impl ClipboardTransaction {
-    pub(crate) fn start(text: &str, primary: bool) -> Result<Self> {
+    pub(crate) fn start(text: &str, primary: bool, slow: &impl Fn()) -> Result<Self> {
         let mut command = ProcessCommand::new(std::env::current_exe()?);
         command.arg("clipboard-transaction");
         if primary {
             command.arg("--primary");
         }
-        Self::start_process(text, command)
+        Self::start_process(text, command, slow)
     }
 
-    pub(crate) fn start_process(text: &str, mut command: ProcessCommand) -> Result<Self> {
+    /// `slow` is told when another program keeps the clipboard waiting.
+    pub(crate) fn start_process(
+        text: &str,
+        mut command: ProcessCommand,
+        slow: &impl Fn(),
+    ) -> Result<Self> {
         let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -96,7 +101,15 @@ impl ClipboardTransaction {
             smalltalkai::common::wayland_clipboard::BACKUP_LIMIT + Duration::from_secs(5);
         #[cfg(not(target_os = "linux"))]
         let startup_limit = Duration::from_secs(50);
-        let ready = match transaction.replies.recv_timeout(startup_limit) {
+        let first = match transaction.replies.recv_timeout(EXPLAIN) {
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                // The program that owns the clipboard takes its time to hand it over.
+                slow();
+                transaction.replies.recv_timeout(startup_limit)
+            }
+            first => first,
+        };
+        let ready = match first {
             Ok(reply) => reply,
             Err(error) => {
                 // The output can close just before the process counts as exited.
@@ -161,6 +174,9 @@ impl Drop for ClipboardTransaction {
     }
 }
 
+/// The user is told why it takes longer than this.
+const EXPLAIN: Duration = Duration::from_secs(1);
+
 pub(crate) fn preserving_paste(
     text: &str,
     key: PasteKey,
@@ -168,15 +184,16 @@ pub(crate) fn preserving_paste(
     session_id: u64,
 ) -> Result<&'static str> {
     let preparation = Instant::now();
+    let slow = || delivery_progress(session_id, DeliveryPhase::ClipboardBusy);
     delivery_progress(session_id, DeliveryPhase::PreparingClipboard);
     eprintln!("[{APP}] paste stage=clipboard-preparation");
-    let mut transactions = vec![ClipboardTransaction::start(text, false)?];
+    let mut transactions = vec![ClipboardTransaction::start(text, false, &slow)?];
     eprintln!(
         "[{APP}] paste stage=clipboard-ready elapsed_ms={}",
         preparation.elapsed().as_millis()
     );
     if key == PasteKey::ShiftInsert {
-        transactions.push(ClipboardTransaction::start(text, true)?);
+        transactions.push(ClipboardTransaction::start(text, true, &slow)?);
     }
     if !is_current() {
         bail!("dictation superseded before paste");
@@ -197,8 +214,14 @@ pub(crate) fn preserving_paste(
     }
     delivery_progress(session_id, DeliveryPhase::WaitingForPaste);
     eprintln!("[{APP}] paste stage=waiting-for-read");
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let sent = Instant::now();
+    let deadline = sent + Duration::from_secs(10);
+    let mut explained = false;
     loop {
+        if !explained && sent.elapsed() >= EXPLAIN {
+            explained = true;
+            delivery_progress(session_id, DeliveryPhase::AppNotReady);
+        }
         for transaction in &mut transactions {
             if let Some(reply) = transaction.poll() {
                 if reply == "restored" {

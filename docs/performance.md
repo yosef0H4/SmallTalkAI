@@ -26,16 +26,16 @@ Dictation starts loading the model as soon as you begin recording. If it finishe
 | | CUDA | 1,166 | 39 | 528 | 486 |
 | PaddleOCR Arabic + English, 640 × 360 | CPU | 348 | 126 | 93 | 0 |
 | | CUDA | 1,954 | 249 | 927 | 304 |
-| | WebGPU | 1,129 | 19 | 283 | 174 |
+| | Dawn | 1,129 | 19 | 283 | 174 |
 | PaddleOCR Arabic + English, 1920 × 1080 | CPU | 415 | 203 | 153 | 0 |
 | | CUDA | 1,747 | 253 | 944 | 304 |
-| | WebGPU | 1,167 | 29 | 227 | 282 |
+| | Dawn | 1,167 | 29 | 227 | 282 |
 | Kokoro, 4.2 s of generated speech | CPU | 6,211 | 1,995 | 613 | 0 |
 | | CUDA | 4,977 | 190 | 1,108 | 1,304 |
-| | WebGPU | 4,089 | 605 | 469 | 822 |
+| | Dawn | 4,089 | 605 | 469 | 822 |
 | Supertonic 3, 5.5 s of generated speech | CPU | 1,289 | 728 | 295 | 0 |
 | | CUDA | 2,173 | 87 | 946 | 644 |
-| | WebGPU | 2,370 | 225 | 308 | 318 |
+| | Dawn | 2,370 | 225 | 308 | 318 |
 
 ## CPU and GPU activity
 
@@ -48,26 +48,26 @@ CPU time adds up the worker's time across its threads. CPU percentage is its ave
 | Parakeet 110M Q8 | CUDA | 703 | 39 | 5.3% | 18.6% |
 | PaddleOCR 640x360 | CPU | 625 | 463 | 21.0% | 0.0% |
 | PaddleOCR 640x360 | CUDA | 2,000 | 253 | 6.0% | 59.7% |
-| PaddleOCR 640x360 | WebGPU | 1,516 | 28 | 9.7% | 31.4% |
+| PaddleOCR 640x360 | Dawn | 1,516 | 28 | 9.7% | 31.4% |
 | PaddleOCR 1920x1080 | CPU | 953 | 727 | 22.2% | 0.0% |
 | PaddleOCR 1920x1080 | CUDA | 1,875 | 283 | 6.5% | 59.7% |
-| PaddleOCR 1920x1080 | WebGPU | 1,484 | 70 | 15.9% | 25.4% |
+| PaddleOCR 1920x1080 | Dawn | 1,484 | 70 | 15.9% | 25.4% |
 | Kokoro | CPU | 4,797 | 3,380 | 12.5% | 0.0% |
 | Kokoro | CUDA | 3,141 | 189 | 6.1% | 38.6% |
-| Kokoro | WebGPU | 3,344 | 88 | 0.9% | 93.1% |
+| Kokoro | Dawn | 3,344 | 88 | 0.9% | 93.1% |
 | Supertonic 3 | CPU | 3,859 | 2,438 | 21.5% | 0.0% |
 | Supertonic 3 | CUDA | 3,719 | 180 | 12.3% | 35.4% |
-| Supertonic 3 | WebGPU | 4,172 | 588 | 18.1% | 32.1% |
+| Supertonic 3 | Dawn | 4,172 | 588 | 18.1% | 32.1% |
 
 The runs used the same fixtures as the latency tests. CPU time for the first request comes from one fresh worker launch per case. The tests ran without a game or another competing workload.
 
 ## Which runtime would I start with?
 
-Start with CPU for occasional dictation or a single screenshot when keeping GPU memory free matters. If your goal is to leave the CPU free for other work, use Vulkan for dictation and WebGPU for OCR or Kokoro. CUDA is an option for faster warm speech generation, especially Kokoro, when you can spare the extra memory.
+Start with CPU for occasional dictation or a single screenshot when keeping GPU memory free matters. If your goal is to leave the CPU free for other work, use Vulkan for dictation and Dawn for OCR or Kokoro. CUDA is an option for faster warm speech generation, especially Kokoro, when you can spare the extra memory.
 
 - **Dictation.** CPU had the quickest first request (221 ms), but repeat dictation averaged 49% CPU on the CPU runtime and about 5% on both GPU runtimes. CUDA saved 25 ms over Vulkan per warm request and used about 260 MiB more VRAM. Its first request was about 1.2 seconds faster than Vulkan’s.
-- **OCR.** CPU was quickest for one scan from a cold start. WebGPU was quickest warm and did the least CPU work per scan at both image sizes. CUDA spent longer on each scan and used more memory. It showed lower average CPU than WebGPU under continuous requests because it finished fewer scans in the same period.
-- **Read aloud.** If you mostly select a passage every so often, pay attention to the first request. Kokoro generated the first sample fastest on WebGPU (4.1 s) and Supertonic 3 did so on CPU (1.3 s). CUDA generated warm samples fastest for both voices. For Kokoro, it saved about 415 ms over WebGPU while using twice as much CPU time and 482 MiB more VRAM. For Supertonic 3, it saved about 138 ms and cut CPU time per request from 588 ms to 180 ms, with roughly twice the VRAM.
+- **OCR.** CPU was quickest for one scan from a cold start. Dawn was quickest warm and did the least CPU work per scan at both image sizes. CUDA spent longer on each scan and used more memory. It showed lower average CPU than Dawn under continuous requests because it finished fewer scans in the same period.
+- **Read aloud.** If you mostly select a passage every so often, pay attention to the first request. Kokoro generated the first sample fastest on Dawn (4.1 s) and Supertonic 3 did so on CPU (1.3 s). CUDA generated warm samples fastest for both voices. For Kokoro, it saved about 415 ms over Dawn while using twice as much CPU time and 482 MiB more VRAM. For Supertonic 3, it saved about 138 ms and cut CPU time per request from 588 ms to 180 ms, with roughly twice the VRAM.
 
 The OCR images had the same short English text at both sizes. Different text, image content, hardware, and worker reuse can change these results.
 
@@ -81,7 +81,7 @@ In five more alternating trials of six warm requests each, the dedicated build a
 
 ### OCR and read-aloud on CPU across packages
 
-These paired runs forced CPU inference in both packages. Each run measured the first request and three warm requests, with package order reversed for the second run. Each cell lists the dedicated CPU package first and the WebGPU package in CPU mode second. Both used zero dedicated VRAM.
+These paired runs forced CPU inference in both packages. Each run measured the first request and three warm requests, with package order reversed for the second run. Each cell lists the dedicated CPU package first and the Dawn package in CPU mode second. Both used zero dedicated VRAM.
 
 | Workload | First request (ms) | Warm request (ms) | Warm CPU usage | Peak worker RAM (MiB) |
 | --- | ---: | ---: | ---: | ---: |
@@ -89,4 +89,4 @@ These paired runs forced CPU inference in both packages. Each run measured the f
 | Kokoro | 2,818 / 3,044 | 1,620 / 1,615 | 12.48% / 12.47% | 613 / 618 |
 | Supertonic 3 | 1,282 / 1,601 | 674 / 645 | 22.1% / 22.2% | 294 / 299 |
 
-The dedicated CPU package had faster first requests and used about 5 MiB less RAM in each workload. Warm CPU usage was close in all three. Settings uses the dedicated package for **CPU** and requests GPU acceleration when you choose **WebGPU**.
+The dedicated CPU package had faster first requests and used about 5 MiB less RAM in each workload. Warm CPU usage was close in all three. Settings uses the dedicated package for **CPU** and requests GPU acceleration when you choose **Dawn**.

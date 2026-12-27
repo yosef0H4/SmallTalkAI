@@ -41,6 +41,10 @@ pub enum DeliveryPhase {
     PreparingClipboard,
     Pasting,
     WaitingForPaste,
+    /// Another program has the clipboard open.
+    ClipboardBusy,
+    /// The paste shortcut was sent and the app has not read the text.
+    AppNotReady,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -91,6 +95,10 @@ pub enum ShellCommand {
     /// Turns live subtitles on or off, or over when `on` is missing.
     Subtitles {
         #[serde(default)]
+        on: Option<bool>,
+    },
+    /// Turns live talking on or off, or over when `on` is missing.
+    LiveTalk {
         on: Option<bool>,
     },
     /// Lets the subtitles be moved, or keeps them in place and lets clicks through.

@@ -51,7 +51,9 @@ pub fn speech_args(config: &AppConfig) -> Vec<OsString> {
         speech.device.as_str().into(),
     ]);
     let model = speech.selection.single.model.as_deref();
-    if model.is_some_and(|id| crate::own::is_id(Feature::Tts, id)) {
+    if model
+        .is_some_and(|id| crate::own::is_id(Feature::Tts, id) || crate::speakers::of(id).is_some())
+    {
         args.push("--own-voice".into());
     }
     match &speech.provider {
@@ -155,6 +157,9 @@ pub struct PlanRequest {
     warm_voice: bool,
     /// Language of the keyboard or picture, when the host knows it.
     language: Option<String>,
+    /// Where the sound of this text is kept.
+    #[serde(skip)]
+    pub phrase: Option<crate::phrases::Phrase>,
 }
 
 /// One worker process. Units that share it need no reload.
@@ -179,12 +184,16 @@ pub struct Unit {
     steps: Option<u32>,
     speed: f32,
     device: &'static str,
+    /// The file with the sound of a sentence that is kept, there or still to be made.
+    kept: Option<std::path::PathBuf>,
 }
 
 #[derive(Debug, Serialize)]
 pub struct Plan {
     routes: Vec<Route>,
     units: Vec<Unit>,
+    /// Who will speak, when this only loads a voice.
+    voice: String,
     sentence_gap_ms: u16,
     keep_warm_seconds: u16,
 }
@@ -255,12 +264,14 @@ pub fn plan(request: PlanRequest) -> Result<Plan> {
     let mut plan = Plan {
         routes: Vec::new(),
         units: Vec::new(),
+        voice: String::new(),
         sentence_gap_ms: config.playback.sentence_gap_ms,
         keep_warm_seconds: config.playback.keep_warm_seconds,
     };
     if request.warm_voice {
         let config = config.prewarm_config(Feature::Tts, request.language.as_deref())?;
         plan.routes.push(speech_route(&config));
+        plan.voice.clone_from(&config.speech.voice);
         return Ok(plan);
     }
     let Some(text) = request.text else {
@@ -322,7 +333,12 @@ pub fn plan(request: PlanRequest) -> Result<Plan> {
                 plan.routes.push(route);
                 plan.routes.len() - 1
             });
+        let kept = request
+            .phrase
+            .as_ref()
+            .map(|phrase| phrase.part(&current, &spoken));
         plan.units.push(Unit {
+            kept,
             route: index,
             sentence: unit.sentence_index,
             unit: unit.unit_index,

@@ -2,12 +2,12 @@ use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
 #[cfg(target_os = "linux")]
 use reader_core::wait;
-#[cfg(target_os = "linux")]
-use smalltalkai::common::hyprland;
 use smalltalkai::common::service_command::Switch;
 use smalltalkai::common::shell_protocol::{
     DeliveryPhase, NoticeLevel, ServiceEvent, ShellCommand, ShellResponse,
 };
+#[cfg(target_os = "linux")]
+use smalltalkai::common::{chord::Chord, gnome_keys, hyprland};
 use smalltalkai::config::{
     replace_file_atomic, unique_atomic_temp_path, AppConfig, LinuxHotkeyBackend, TextDeliveryMode,
 };
@@ -94,6 +94,8 @@ enum LinuxCommand {
     ReadSelection,
     ReadRegion,
     ReadAlong,
+    /// Open the box that says what you type
+    Say,
     CopyRegion,
     ReadClipboard,
     StopReading,
@@ -108,6 +110,9 @@ enum LinuxCommand {
         #[arg(long)]
         primary: bool,
     },
+    /// Paste the text from the input, for the VR keyboard where a desktop cannot type it
+    #[command(hide = true)]
+    PasteText,
     #[command(hide = true)]
     ClipboardCacheDaemon,
     #[command(hide = true)]
@@ -125,12 +130,23 @@ enum LinuxCommand {
         #[arg(value_enum, default_value = "toggle")]
         state: Switch,
     },
+    /// Turn live talking on or off: another voice says what you say
+    LiveTalk {
+        #[arg(value_enum, default_value = "toggle")]
+        state: Switch,
+    },
     /// Keep the subtitles in place ("on"), or let them be moved ("off")
     SubtitlesLock {
         #[arg(value_enum, default_value = "toggle")]
         state: Switch,
     },
     PrintShortcutCommands,
+    /// What a key does that the desktop runs a command for
+    #[cfg(target_os = "linux")]
+    #[command(hide = true)]
+    Shortcut {
+        id: String,
+    },
     InstallUserService,
 }
 
@@ -206,6 +222,7 @@ fn main() -> Result<()> {
             smalltalkai::reader::action("read_selection", "").map(|_| ())
         }
         LinuxCommand::ReadRegion => smalltalkai::reader::action("read_region", "").map(|_| ()),
+        LinuxCommand::Say => say_box(),
         LinuxCommand::ReadAlong => smalltalkai::reader::action("read_along", "").map(|_| ()),
         LinuxCommand::CopyRegion => smalltalkai::reader::action("copy_region", "").map(|_| ()),
         LinuxCommand::ReadClipboard => {
@@ -217,6 +234,7 @@ fn main() -> Result<()> {
         }
         LinuxCommand::ClipboardOwner { primary } => private_clipboard_owner(primary),
         LinuxCommand::ClipboardTransaction { primary } => clipboard_transaction_owner(primary),
+        LinuxCommand::PasteText => paste_input(),
         LinuxCommand::ClipboardCacheDaemon => clipboard_cache_daemon(),
         LinuxCommand::ClipboardCacheStatus => clipboard_cache_status(),
         LinuxCommand::Cancel => cancel(true),
@@ -225,9 +243,12 @@ fn main() -> Result<()> {
         LinuxCommand::Status => status(),
         LinuxCommand::Launch => launch(),
         LinuxCommand::ConfigureShortcuts => configure_shortcuts(),
+        #[cfg(target_os = "linux")]
+        LinuxCommand::Shortcut { id } => run_shortcut(&id),
         LinuxCommand::CycleDelivery => toggle_linux_delivery_mode(),
         LinuxCommand::ToggleCleanup => toggle_linux_cleanup(),
         LinuxCommand::Subtitles { state } => subtitles(state),
+        LinuxCommand::LiveTalk { state } => live_talk(state),
         LinuxCommand::SubtitlesLock { state } => lock_subtitles(state),
         LinuxCommand::PrintShortcutCommands => print_shortcut_commands(),
         LinuxCommand::InstallUserService => install_user_service(),
@@ -325,6 +346,8 @@ fn daemon(config: Option<PathBuf>) -> Result<()> {
     #[cfg(target_os = "linux")]
     start_login_observer(AppConfig::config_path());
     #[cfg(target_os = "linux")]
+    keep_own_microphone();
+    #[cfg(target_os = "linux")]
     let cache_supervisor_stop =
         start_clipboard_cache_supervisor(config.unwrap_or_else(AppConfig::config_path));
 
@@ -359,6 +382,11 @@ fn daemon(config: Option<PathBuf>) -> Result<()> {
     #[cfg(target_os = "linux")]
     {
         cache_supervisor_stop.store(true, Ordering::SeqCst);
+        if gnome_keys::running() {
+            if let Err(error) = gnome_keys::unbind() {
+                eprintln!("[{APP}] taking the shortcut keys back: {error:#}");
+            }
+        }
         let _ = smalltalkai::common::wayland_clipboard::set_cache_enabled(
             &clipboard_cache_socket(),
             false,
@@ -555,6 +583,10 @@ fn subtitles(state: Switch) -> Result<()> {
     let on = state.wanted();
     service_request(ShellCommand::Subtitles { on }, QUICK).map(drop)
 }
+fn live_talk(state: Switch) -> Result<()> {
+    let on = state.wanted();
+    service_request(ShellCommand::LiveTalk { on }, QUICK).map(drop)
+}
 fn lock_subtitles(state: Switch) -> Result<()> {
     let locked = state.wanted();
     service_request(ShellCommand::SubtitlesLock { locked }, QUICK).map(drop)
@@ -569,11 +601,13 @@ fn print_shortcut_commands() -> Result<()> {
     println!("Read selection:   {} read-selection", exe.display());
     println!("Listen to copies: {} listen-clipboard", exe.display());
     println!("Read screen:      {} read-region", exe.display());
+    println!("Type to talk:     {} say", exe.display());
     println!("Read along:       {} read-along", exe.display());
     println!("Copy screen text: {} copy-region", exe.display());
     println!("Switch delivery:  {} cycle-delivery", exe.display());
     println!("Toggle AI cleanup: {} toggle-cleanup", exe.display());
     println!("Subtitles:        {} subtitles", exe.display());
+    println!("Live talking:     {} live-talk", exe.display());
     println!("Lock subtitles:   {} subtitles-lock", exe.display());
     println!("Unload model:     {} unload-model", exe.display());
     println!("Start program:    systemctl --user start smalltalkai-linux.service");
@@ -582,15 +616,44 @@ fn print_shortcut_commands() -> Result<()> {
 }
 
 fn settings() -> Result<()> {
+    open_window(&[])
+}
+
+/// The typing box. A second start brings the open one to the front.
+fn say_box() -> Result<()> {
+    open_window(&["--say"])
+}
+
+fn open_window(options: &[&str]) -> Result<()> {
     ensure_dirs()?;
     let executable = find_exe("smalltalkai-settings")?;
     let mut command = ProcessCommand::new(executable);
-    command.arg("--state-file").arg(state_file());
+    command.args(options).arg("--state-file").arg(state_file());
     let mut child = command.spawn().context("starting SmallTalkAI Settings")?;
     std::thread::spawn(move || {
         let _ = child.wait();
     });
     Ok(())
+}
+
+/// The microphone that the app makes is there while a setting asks for it, so a call can choose it
+/// before anything is said.
+#[cfg(target_os = "linux")]
+fn keep_own_microphone() {
+    std::thread::spawn(|| {
+        let mut files = wait::FileWatch::new(&[&AppConfig::config_path()]);
+        let mut there = false;
+        loop {
+            let wanted = AppConfig::load().is_ok_and(|config| config.reading.wants_microphone());
+            if wanted != there {
+                match reader_core::pulse::own_microphone(wanted) {
+                    Ok(()) => there = wanted,
+                    Err(error) => eprintln!("[{APP}] own microphone: {error:#}"),
+                }
+            }
+            files.wait(&[], None);
+        }
+    });
 }
 
 fn launch() -> Result<()> {

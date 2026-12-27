@@ -7,6 +7,10 @@ mod media;
 mod models;
 mod pages;
 mod platform;
+#[cfg(not(target_os = "android"))]
+mod say;
+#[cfg(not(target_os = "android"))]
+mod spelling;
 mod state;
 pub mod still;
 mod subtitles;
@@ -16,6 +20,8 @@ mod vr;
 mod window;
 #[cfg(all(windows, feature = "look"))]
 mod window_check;
+#[cfg(not(target_os = "android"))]
+mod word_list;
 mod words;
 
 use kit::*;
@@ -34,14 +40,19 @@ const SIZE: (f32, f32) = (900.0, 640.0);
 pub fn start() {
     let mut state_file = None;
     let mut token = None;
+    let mut say = false;
     let mut args = std::env::args_os().skip(1);
     while let Some(arg) = args.next() {
         match arg.to_str() {
             // The installer asks every program for this once, so it starts faster the first time.
             Some("--help") => {
-                println!("smalltalkai-settings [--state-file FILE] [--service-token TOKEN]");
+                println!(
+                    "smalltalkai-settings [--say] [--state-file FILE] [--service-token TOKEN]"
+                );
                 return;
             }
+            // The typing box instead of Settings.
+            Some("--say") => say = true,
             Some("--state-file") => state_file = args.next().map(Into::into),
             Some("--service-token") => {
                 token = args.next().and_then(|value| value.into_string().ok())
@@ -50,6 +61,12 @@ pub fn start() {
             _ => {}
         }
     }
+    #[cfg(not(target_os = "android"))]
+    if say {
+        return say::start(state_file, token);
+    }
+    #[cfg(target_os = "android")]
+    let _ = say;
     // A build for taking pictures can run beside the installed app.
     let first = cfg!(feature = "look") || platform::headless() || rune::single_instance(APP_ID);
     if !first {
@@ -246,18 +263,20 @@ fn destination(s: &App, i: usize) -> El {
     let on = s.page == i;
     let name = t(page.name);
     let mut label = row()
-        .h(18.0)
+        .h(if narrow() { 30.0 } else { 18.0 })
         .max_w_full()
         .px(if narrow() { 1.0 } else { 7.0 })
         .center()
         .child({
             let color = if on { WHITE } else { th.ink };
-            let words = line(name.clone(), color);
-            // Six names share the width of a phone.
+            // Six names share the width of a phone, so the longer ones take two lines.
             if narrow() {
-                words.font(small_font())
+                note(name.clone())
+                    .color(color)
+                    .align(rune::Align::Center)
+                    .font(small_font())
             } else {
-                words
+                line(name.clone(), color)
             }
         });
     if on {
@@ -356,7 +375,7 @@ fn reach(s: &App) -> El {
             .grow(1.0)
             .flex_basis(0.0)
             .min_w(0.0)
-            .h(62.0)
+            .h(72.0)
     });
     col()
         .w_full()
@@ -412,7 +431,16 @@ fn found(s: &App) -> El {
     if found.is_empty() {
         list = list.child(row().padding(8.0).child(faint(t("module.no_results"))));
     }
-    for (n, (page, tab, name)) in found.into_iter().enumerate() {
+    for (
+        n,
+        pages::Found {
+            page,
+            tab,
+            area,
+            name,
+        },
+    ) in found.into_iter().enumerate()
+    {
         list = list.child(
             col()
                 .key(format!("found:{n}"))
@@ -425,8 +453,9 @@ fn found(s: &App) -> El {
                 .label(name)
                 .focusable(true)
                 .focus_ring(1.0, -1.0, th.off)
-                .on_press(move |s: &mut App| {
+                .on_press(move |s: &mut App, tx: &mut Tx| {
                     s.go(page, Some(tab));
+                    tx.scroll_into_view(pages::area_key(area));
                     // It may be one of those that are folded away.
                     s.select("more", "open");
                     if narrow() {
@@ -546,14 +575,14 @@ fn sheet(s: &App) -> El {
 }
 
 fn reset(s: &App) -> El {
-    let keys = pages::PAGES[s.page].tabs[s.tabs[s.page]].2;
+    let keys = pages::reset_keys(s.page, s.tabs[s.page]);
     button(
         s,
         "reset",
         &t("win.reset_page"),
         "",
-        s.broken.is_none() && s.changed(keys),
-        move |s, _| s.reset(keys),
+        s.broken.is_none() && s.changed(&keys),
+        move |s, _| s.reset(&keys),
     )
 }
 fn footer(s: &App) -> El {
@@ -612,23 +641,38 @@ fn footer(s: &App) -> El {
 macro_rules! scenes {
     ($($name:literal $page:literal $tab:literal)*) => { &[
         $(($name, |s: &mut App| { s.dialog = None; s.page = $page; s.tabs[$page] = $tab; }),)*
+        ("models", |s: &mut App| models::show(s, "stt")),
+        ("subtitles-model", |s: &mut App| models::show(s, "subs")),
+        ("voices", |s: &mut App| models::show(s, "tts")),
+        ("say-voice", |s: &mut App| models::show(s, "say")),
+        ("live-model", |s: &mut App| models::show(s, "hear")),
+        ("live-voice", |s: &mut App| models::show(s, "voice")),
+        ("own-say-voice", |s: &mut App| { models::show(s, "say"); let usual = s.get("reading.speech.selection").clone(); s.config["reading"]["say"]["selection"] = usual; }),
+        ("images", |s: &mut App| models::show(s, "ocr")),
+        ("remove-model", |s: &mut App| { models::show(s, "tts"); s.select("models:tts", "Supertonic 3"); s.dialog = Some(Dialog::Confirm { title: words::t("win.remove_model"), body: words::with("win.remove_model_help", &[("name", "Kokoro")]), yes: words::t("win.remove"), act: Act::Exit }); }),
+        ("used-voice", |s: &mut App| { models::show(s, "tts"); models::sample(s); s.select("models:tts", "Supertonic 3"); }),
+        ("failed", |s: &mut App| { models::show(s, "tts"); s.fail(words::t("download.changed")); }),
+        ("choose-say-voice", |s: &mut App| { models::show(s, "say"); models::sample(s); models::assign(s, "say", None); }),
+        ("making", |s: &mut App| { s.page = 2; s.tabs[2] = 1; s.sentences = json!({"phrases":[{"text":s.phrases()[0],"ready":true}],"making":{"done":1,"total":6,"problem":null}}); s.select("sentences", "1"); }),
+        ("sentence", |s: &mut App| { s.page = 2; s.tabs[2] = 1; s.edit("sentence").replace_text("Yes."); s.dialog = Some(Dialog::Sentence { at: Some(1) }); }),
+        ("own-words", |s: &mut App| { s.dialog = None; s.page = 2; s.tabs[2] = 2; s.set("live_talk.show_words", json!(true)); }),
         ("welcome", |s: &mut App| s.dialog = Some(Dialog::Welcome)),
-        ("assign", |s: &mut App| { s.dialog = None; s.page = 4; models::assign(s, "stt", Some("en".into())); }),
-        ("assign-voice", |s: &mut App| { s.dialog = None; s.page = 4; s.tabs[4] = 1; models::assign(s, "tts", None); }),
-        ("in-use", |s: &mut App| { s.page = 4; s.tabs[4] = 0; models::sample(s); s.select("models:stt", "Cohere Transcribe 2.0 Nano"); }),
-        ("downloading", |s: &mut App| { s.page = 4; s.tabs[4] = 0; models::sample(s); s.select("models:stt", "Whisper Tiny"); }),
-        ("own-model", |s: &mut App| { s.dialog = None; s.page = 4; s.tabs[4] = 0; models::sample(s); s.select("models:stt", "my-model"); }),
-        ("choose-own-voice", |s: &mut App| { s.page = 4; s.tabs[4] = 1; models::sample(s); models::assign(s, "tts", None); s.draft["model"] = json!("voices/my-voice"); s.draft["voice"] = json!(null); }),
-        ("choose-dictation", |s: &mut App| { s.page = 4; s.tabs[4] = 0; models::sample(s); models::assign(s, "stt", Some("en".into())); }),
-        ("choose-voice", |s: &mut App| { s.page = 4; s.tabs[4] = 1; models::sample(s); models::assign(s, "tts", None); }),
-        ("choose-online", |s: &mut App| { s.page = 4; s.tabs[4] = 1; models::sample(s); models::assign(s, "tts", None); s.draft["online"] = json!(true); }),
-        ("engines", |s: &mut App| { s.page = 4; s.dialog = Some(Dialog::Engines { feature: "stt" }); }),
+        ("assign", |s: &mut App| { s.dialog = None; models::show(s, "stt"); models::assign(s, "stt", Some("en".into())); }),
+        ("assign-voice", |s: &mut App| { s.dialog = None; models::show(s, "tts"); models::assign(s, "tts", None); }),
+        ("in-use", |s: &mut App| { models::show(s, "stt"); models::sample(s); s.select("models:stt", "Cohere Transcribe 2.0 Nano"); }),
+        ("downloading", |s: &mut App| { models::show(s, "stt"); models::sample(s); s.select("models:stt", "Whisper Tiny"); }),
+        ("own-model", |s: &mut App| { s.dialog = None; models::show(s, "stt"); models::sample(s); s.select("models:stt", "my-model"); }),
+        ("choose-own-voice", |s: &mut App| { models::show(s, "tts"); models::sample(s); models::assign(s, "tts", None); s.draft["model"] = json!("voices/my-voice"); s.draft["voice"] = json!(null); }),
+        ("choose-dictation", |s: &mut App| { models::show(s, "stt"); models::sample(s); models::assign(s, "stt", Some("en".into())); }),
+        ("choose-voice", |s: &mut App| { models::show(s, "tts"); models::sample(s); models::assign(s, "tts", None); }),
+        ("choose-online", |s: &mut App| { models::show(s, "tts"); models::sample(s); models::assign(s, "tts", None); s.draft["online"] = json!(true); }),
+        ("cuda", |s: &mut App| { models::show(s, "tts"); s.dialog = Some(Dialog::Confirm { title: "CUDA".into(), body: words::with("win.cuda_help", &[("size", "3.3 GB")]), yes: words::t("win.download"), act: Act::GetCuda }); }),
         ("shortcut", |s: &mut App| { s.tabs[0] = 1; s.dialog = Some(Dialog::Shortcut { path: "general.record_hotkey".into(), waiting: true, problem: String::new() }); }),
         ("cycle", |s: &mut App| { s.page = 1; s.dialog = Some(Dialog::Cycle); }),
-        ("add-app", |s: &mut App| { s.page = 1; s.tabs[1] = 1; s.dialog = Some(Dialog::AddApp); }),
-        ("page-keys", |s: &mut App| { s.page = 2; s.tabs[2] = 1; s.dialog = Some(Dialog::PageKeys { events: Vec::new() }); }),
-        ("combo", |s: &mut App| { s.dialog = None; s.page = 1; s.open = Some("output.delivery_mode".into()); }),
-        ("list-top", |s: &mut App| { s.dialog = None; s.page = 3; s.open = Some("subtitles.source".into()); }),
+        ("add-app", |s: &mut App| { s.page = 1; s.dialog = Some(Dialog::AddApp); }),
+        ("page-keys", |s: &mut App| { s.page = 3; s.dialog = Some(Dialog::PageKeys { events: Vec::new() }); }),
+        ("combo", |s: &mut App| { s.dialog = None; s.page = 1; s.tabs[1] = 0; s.open = Some("output.delivery_mode".into()); }),
+        ("list-top", |s: &mut App| { s.dialog = None; s.page = 1; s.tabs[1] = 1; s.open = Some("subtitles.source".into()); }),
         ("keyboard-more", |s: &mut App| { s.dialog = None; s.page = 0; s.tabs[0] = 2; s.select("more", "open"); s.select("top-bar", "emoji"); }),
         ("search", |s: &mut App| { s.dialog = None; s.edit("find").replace_text("key"); }),
         ("reset-all", |s: &mut App| { s.dialog = Some(Dialog::Confirm { title: words::t("win.factory_reset"), body: words::t("system.factory_reset_confirm"), yes: words::t("win.factory_reset_yes"), act: Act::FactoryReset }); }),
@@ -636,9 +680,8 @@ macro_rules! scenes {
 }
 static SCENES: &[(&str, fn(&mut App))] = scenes![
     "text" 0 0 "shortcuts" 0 1 "keyboard" 0 2 "floating" 0 3 "look" 0 4 "vr" 0 5
-    "dictation" 1 0 "paste" 1 1 "cleanup" 1 2
-    "read" 2 0 "along" 2 1 "selection" 2 2 "speech" 2 3
-    "subtitles" 3 0 "subtitles-look" 3 1
-    "models" 4 0 "voices" 4 1 "images" 4 2 "subtitles-model" 4 3
-    "engine" 5 0 "api" 5 1
+    "dictation" 1 0 "subtitles" 1 1
+    "read" 2 0 "talk" 2 1 "live-talk" 2 2
+    "screen" 3 0
+    "system" 5 0
 ];

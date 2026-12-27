@@ -144,8 +144,10 @@ pub(crate) fn activate_tray_action(action: &str) -> Result<()> {
         }
         "abort" => cancel(false),
         "settings" => settings(),
+        "say" => say_box(),
         "unload" => unload_all_models(),
         "subtitles" => subtitles(Switch::Toggle),
+        "live_talk" => live_talk(Switch::Toggle),
         "exit" => shutdown(),
         _ => bail!("unknown Linux tray action: {action}"),
     }

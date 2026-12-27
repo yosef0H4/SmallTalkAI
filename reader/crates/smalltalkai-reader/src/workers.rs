@@ -9,6 +9,8 @@ pub(crate) struct WorkerSupervisor {
     pub(crate) cancel_writer: Mutex<Option<CancelWriter>>,
     pub(crate) speculation: Mutex<Option<(u64, String, String)>>,
     pub(crate) idle_workers: Arc<(Mutex<Vec<IdleWorker>>, Condvar, AtomicBool)>,
+    /// The program whose window needs the voice. Nothing is unloaded for being idle while it runs.
+    pub(crate) window: Arc<AtomicU32>,
     pub(crate) retiring: Arc<AtomicBool>,
     pub(crate) published_device: Arc<RwLock<Option<String>>>,
     pub(crate) model_lifecycle: Arc<RwLock<ModelLifecycle>>,
@@ -198,7 +200,23 @@ pub(crate) fn speculation_mismatch(
     marker.0 == generation && marker.2 != expected
 }
 
+/// How soon a voice that was kept for an open window is looked at again.
+const LOOK_AGAIN: Duration = Duration::from_secs(30);
+
+fn window_is_open(window: &AtomicU32) -> bool {
+    let pid = window.load(Ordering::Acquire);
+    let open = pid != 0 && reader_core::residency::runs(pid);
+    if pid != 0 && !open {
+        window.store(0, Ordering::Release);
+    }
+    open
+}
+
 impl WorkerSupervisor {
+    /// How long to wait before looking again, while a window needs the voice.
+    pub(crate) fn kept_for_window(&self) -> Option<Duration> {
+        window_is_open(&self.window).then_some(LOOK_AGAIN)
+    }
     pub(crate) fn new(events: model_events::ModelEvents) -> Self {
         let idle_workers = Arc::new((
             Mutex::new(Vec::<IdleWorker>::new()),
@@ -206,6 +224,8 @@ impl WorkerSupervisor {
             AtomicBool::new(false),
         ));
         let weak = Arc::downgrade(&idle_workers);
+        let window = Arc::new(AtomicU32::new(0));
+        let needed = Arc::clone(&window);
         std::thread::spawn(move || {
             let Some(cache) = weak.upgrade() else { return };
             let (lock, changed, closed) = &*cache;
@@ -218,6 +238,10 @@ impl WorkerSupervisor {
                 }
                 let now = Instant::now();
                 if let Some(index) = entries.iter().position(|entry| entry.deadline <= now) {
+                    if window_is_open(&needed) {
+                        entries[index].deadline = now + LOOK_AGAIN;
+                        continue;
+                    }
                     let entry = entries.remove(index);
                     drop(entries);
                     terminate_idle(entry);
@@ -248,6 +272,7 @@ impl WorkerSupervisor {
             events,
             residency: RwLock::new(None),
             idle_workers,
+            window,
             retiring: Arc::new(AtomicBool::new(false)),
             published_device: Arc::new(RwLock::new(None)),
             desktop_priority_waiters: AtomicUsize::new(0),
@@ -775,6 +800,7 @@ impl WorkerSupervisor {
         }
         worker.write_request(&WorkerRequest::Prepare {
             device: worker.device.clone(),
+            voice: config.speech.voice.clone(),
         })?;
         drop(intent);
         let prepared = loop {
@@ -987,6 +1013,7 @@ impl WorkerSupervisor {
         config: &AppConfig,
         session: &Session,
         unit: &SpeechUnit,
+        mut made: impl FnMut(&[i16], u32),
     ) -> Result<()> {
         if !app.inner.generation.accepts(session.generation) {
             return Ok(());
@@ -1065,6 +1092,8 @@ impl WorkerSupervisor {
         drop(intent);
         let mut sample_offset = 0u64;
         let mut saw_final = false;
+        // The rest of the answer is still read, or the next text would get it.
+        let mut unplayed = None;
         loop {
             let frame = {
                 let worker = guard.as_mut().unwrap();
@@ -1094,35 +1123,12 @@ impl WorkerSupervisor {
                     );
                     sample_offset += samples.len() as u64;
                     saw_final = header.final_chunk;
-                    if !app.inner.audio.open(
-                        config.playback.output_device.as_deref(),
-                        config.playback.max_buffer_seconds,
-                        session.generation,
-                        &|| app.inner.generation.accepts(session.generation),
-                    )? {
-                        continue;
-                    }
-                    let audio =
-                        resample(&samples, header.sample_rate, app.inner.audio.output_rate());
-                    app.inner.audio.push(
-                        AudioFrame {
-                            generation: session.generation,
-                            sentence,
-                            unit: unit_id,
-                            samples: &audio,
-                        },
-                        &config.playback,
-                        || app.inner.generation.accepts(session.generation),
-                    )?;
-                    if !audio.is_empty() && app.inner.generation.accepts(session.generation) {
-                        let mut activity = app.inner.activity.lock().unwrap();
-                        if activity.generation == session.generation {
-                            if activity.phase == "paused" {
-                                activity.before_pause = "reading";
-                            } else {
-                                activity.set(session.generation, "reading");
-                            }
-                        }
+                    made(&samples, header.sample_rate);
+                    if unplayed.is_none() {
+                        let rate = header.sample_rate;
+                        unplayed = app
+                            .play_samples(config, session, unit, &samples, rate)
+                            .err();
                     }
                 }
                 WorkerFrame::Control(WorkerEvent::Ready { device, engine, .. }) => {
@@ -1162,7 +1168,7 @@ impl WorkerSupervisor {
                         saw_final,
                         "speech worker finished without a final PCM packet"
                     );
-                    return Ok(());
+                    return unplayed.map_or(Ok(()), Err);
                 }
                 WorkerFrame::Control(WorkerEvent::Cancelled { job_id, generation })
                     if job_id == session.job_id && generation == session.generation =>

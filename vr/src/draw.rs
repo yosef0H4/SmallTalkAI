@@ -306,8 +306,6 @@ struct Look {
 pub struct Around {
     /// The program that gets the text.
     pub target: String,
-    /// The text that will be sent, when it is not the line that was typed.
-    pub text: Option<String>,
     /// Something to tell the user, shown in place of the text.
     pub note: String,
     /// The moving bars while listening.
@@ -608,6 +606,9 @@ fn describe(look: &mut Look, key: &Key, board: &Board, around: &Around, colors: 
             look.label =
                 smalltalkai::localization::format("vr.target", &[("place", &around.target)]);
             look.size = 28.0;
+            look.surface = Some(Surface::Sunken);
+            look.face = colors.field;
+            look.ink = colors.off;
         }
         Key::Talk => talk(look, board, around, colors),
         Key::CancelTalk => {
@@ -630,11 +631,7 @@ fn describe(look: &mut Look, key: &Key, board: &Board, around: &Around, colors: 
             look.ink = ON_THUMB;
         }
         Key::Enter => {
-            look.icon = Some(if board.chat {
-                &pictures::SEND
-            } else {
-                &pictures::ENTER
-            });
+            look.icon = Some(&pictures::ENTER);
             look.face = colors.thumb;
             look.ink = ON_THUMB;
         }
@@ -834,7 +831,7 @@ fn line(look: &mut Look, board: &Board, around: &Around, colors: &Palette) {
         return;
     }
     let shown = if around.note.is_empty() {
-        around.text.as_deref().unwrap_or(board.line())
+        board.line()
     } else {
         &around.note
     };
@@ -843,7 +840,7 @@ fn line(look: &mut Look, board: &Board, around: &Around, colors: &Palette) {
     }
     look.label = shown.replace('\n', " ");
     let first = shown.chars().find(|c| c.is_alphabetic());
-    let arabic = first.is_some_and(crate::words::is_arabic);
+    let arabic = first.is_some_and(smalltalkai::words::is_arabic);
     look.place = if arabic { Place::End } else { Place::Start };
 }
 fn talk(look: &mut Look, board: &Board, around: &Around, colors: &Palette) {
@@ -978,7 +975,7 @@ pub mod tests {
             quiet.0 && quiet.1 > 0 && loud.1 > 3 * quiet.1,
             "{quiet:?} {loud:?}"
         );
-        assert_eq!(count("Writing…"), (false, 0));
+        assert_eq!(count("Transcribing…"), (false, 0));
         assert_eq!(count(""), (false, 0));
     }
 
@@ -1012,7 +1009,7 @@ pub mod tests {
                 painter.draw(
                     &board,
                     &Around {
-                        target: "VRChat".into(),
+                        target: "Game".into(),
                         ..Default::default()
                     },
                 );

@@ -29,6 +29,38 @@ impl Estimate {
     }
 }
 
+/// Whether a program has not ended yet.
+pub fn runs(pid: u32) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        // One that ended keeps its entry until its parent looks.
+        std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
+            stat.rsplit_once(") ")
+                .is_some_and(|(_, state)| !state.starts_with(['Z', 'X']))
+        })
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
+        use windows_sys::Win32::System::Threading::{
+            GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+        };
+        let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        if handle.is_null() {
+            return false;
+        }
+        let mut code = 0;
+        let known = unsafe { GetExitCodeProcess(handle, &mut code) } != 0;
+        unsafe { CloseHandle(handle) };
+        known && code == STILL_ACTIVE as u32
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
+    {
+        let _ = pid;
+        false
+    }
+}
+
 pub fn measure(pid: u32, device: Device) -> Estimate {
     let (ram_bytes, ram_source) = ram(pid);
     if ram_bytes.is_some_and(|v| v > RAM_LIMIT_BYTES) {
@@ -223,6 +255,22 @@ mod tests {
         assert!(estimate(Some(317 * MIB), None).within_budget());
         // Measured larger GPU voice worker exceeds both budgets.
         assert!(!estimate(Some(1350 * MIB), Some(1170 * MIB)).within_budget());
+    }
+
+    #[test]
+    fn a_program_runs_until_it_ends_even_before_anyone_collects_it() {
+        assert!(runs(std::process::id()));
+        let program = if cfg!(windows) { "whoami" } else { "true" };
+        let mut child = std::process::Command::new(program)
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while runs(child.id()) {
+            assert!(std::time::Instant::now() < until, "it still seems to run");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(child.wait().unwrap().success());
     }
 
     #[test]

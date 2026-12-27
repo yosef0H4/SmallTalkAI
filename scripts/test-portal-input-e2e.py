@@ -233,6 +233,9 @@ def private_session(root):
         kwin_env = env.copy()
         kwin_env.pop("QT_QPA_PLATFORM", None)
         kwin_env.pop("GDK_BACKEND", None)
+        # Told that it is a full Plasma session, KWin crashes where the rest of Plasma is missing.
+        for key in ("XDG_CURRENT_DESKTOP", "KDE_FULL_SESSION", "KDE_SESSION_VERSION"):
+            kwin_env.pop(key, None)
         kwin = subprocess.Popen(
             ["kwin_wayland", "--virtual", "--socket", env["WAYLAND_DISPLAY"],
              "--width", "900", "--height", "600", "--no-global-shortcuts",

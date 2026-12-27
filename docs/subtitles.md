@@ -16,7 +16,8 @@ The color of the words can be chosen, and what is around them: an outline, a sha
 with its own color and thickness. There can also be a box behind them, in any color and strength.
 Transparency fades all of it together, up to 90%, so that what is behind stays visible.
 
-In a headset they can also be shown [inside SteamVR](vr.md).
+In a headset they can also be shown [inside SteamVR](vr.md). What you say yourself can have its own
+subtitles, with [live talking](live-talking.md).
 
 The lock is optional. It keeps them in place and lets everything through. Lock them on the
 subtitles, in Settings or with a shortcut; unlock them in Settings or with a shortcut.
@@ -47,7 +48,8 @@ with `SUBTITLES_REAL_TIME`). "Shows after" counts from the start of a word:
 | Parakeet Realtime, GPU | 0.33 s | 0.1 of a core | 109 MB |
 
 Parakeet's library starts a thread for every core, and they stay busy between two pieces of sound:
-5.5 cores for the same speed. So its worker sets `OMP_WAIT_POLICY=PASSIVE` and keeps to two cores.
+5.5 cores for the same speed. So its worker sets `OMP_WAIT_POLICY=PASSIVE` and keeps to two cores. On
+Linux it is also twice as fast this way: 0.44 instead of 0.92 seconds for each second of sound.
 
 On a phone the library would start eight threads, wait for the slowest core and fall behind. The
 app gives it up to four (`PARAKEET_THREADS`) and keeps them on the fast cores.
@@ -60,6 +62,9 @@ current line again and again. A word is settled once two passes in a row agree o
 ends the line. The model rests at least three times as long as it works, so a slow model updates
 less often. If any model still falls behind, old sound is skipped so that the text stays with
 what is being said now, and the app says so once.
+
+Parakeet Realtime also tells when a speaker finished. The app then starts it fresh, as it would write the
+last words again when somebody goes on, and gives it no more sound until then.
 
 Windows keeps only 30 ms of the computer's sound for us, so `computer_sound.rs` collects it at
 every signal, each 10 ms. Reading it less often loses sound without any error.

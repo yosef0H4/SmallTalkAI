@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="talk"
+        android:icon="@mipmap/ic_talk"
+        android:shortcutShortLabel="@string/type_to_talk">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="ai.smalltalk.android"
+            android:targetClass="ai.smalltalk.android.TalkActivity" />
+    </shortcut>
+</shortcuts>

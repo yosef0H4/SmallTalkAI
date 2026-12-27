@@ -49,6 +49,7 @@ class SettingsHost(private val context: Context) {
         "key" -> key(body)
         "languages" -> JSONArray(Prefs.keyboardLanguages(context))
         "phone" -> state()
+        "phone-language" -> java.util.Locale.getDefault().language
         "settings-changed" -> onMain { changed() }
         "unload" -> onMain { unload() }
         "test-model" -> test(body.getString("filename"))
@@ -66,6 +67,7 @@ class SettingsHost(private val context: Context) {
             JSONObject().put("path", "${Strings(context).t("android.reader.downloads")}/$saved")
         }
         "reader-save-audio" -> audio(body)
+        "say-make" -> onMain { QuickSentences.make(context) }
         "platform-action" -> act(body)
         else -> error("Android cannot do $operation")
     }
@@ -81,6 +83,7 @@ class SettingsHost(private val context: Context) {
     private fun state() = JSONObject().put("microphone", micAllowed)
         .put("keyboard", ime.enabledInputMethodList.any { it.packageName == context.packageName })
         .put("floating_allowed", FloatingReader.allowed(context)).put("floating_shown", FloatingReader.shown)
+        .put("talk", TalkDoors.state(context)).put("say_making", QuickSentences.making ?: JSONObject.NULL)
         .put("gpu_error", prefs.gpuError.takeIf { it.isNotEmpty() }?.let { Strings(context).t("android.setup.gpuFailed", "error" to it) } ?: JSONObject.NULL)
 
     /** The keyboard and the reader keep a copy of the settings. */
@@ -90,6 +93,7 @@ class SettingsHost(private val context: Context) {
         if (devices() != before) prefs.forgetGpuFailures()
         SetupActivity.current?.askForNetwork()
         Subtitles.changed(context)
+        TalkWidget.refresh(context)
     }
 
     private fun devices() = Regex("\"(runtime|runtime_dir|language_runtimes|inference_device|language_devices)\":(\"[^\"]*\"|\\{[^}]*\\})")
@@ -174,6 +178,13 @@ class SettingsHost(private val context: Context) {
             "allow_floating" -> open(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, self)
             "toggle_floating" -> {
                 FloatingReader.toggle(screen)
+                Native.bring("changed", "", "", 2)
+            }
+            "open_typing_box" -> screen.startActivity(TalkActivity.intent(screen))
+            "add_talk_tile" -> TalkDoors.addTile(screen)
+            "add_talk_widget" -> TalkDoors.addWidget(screen)
+            "toggle_talk_icon" -> {
+                TalkDoors.toggleIcon(context)
                 Native.bring("changed", "", "", 2)
             }
             "app_info" -> open(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, self)

@@ -186,6 +186,7 @@ class CapsLockTapController {
         this.capsPending := false
         this.capsConsumed := false
         this.capslockBehavior := "preserve_tap"
+        this.keepsOff := false
         this.capsDownCallback := ObjBindMethod(this, "WaitForCapsRelease")
         this.capsUpCallback := ObjBindMethod(this, "HandleCapsUp")
         this.hintTimer := ObjBindMethod(this, "ShowHint")
@@ -218,6 +219,19 @@ class CapsLockTapController {
             this.capsPending := false
             this.capsConsumed := false
         }
+    }
+
+    ; "Always off" holds even when no shortcut uses CapsLock, and turns it off if it is on now.
+    ApplyBehavior(capslockBehavior) {
+        keepOff := capslockBehavior = "always_off"
+        if keepOff && !this.keepsOff
+            this.Register(capslockBehavior)
+        else if !keepOff && this.keepsOff
+            this.Unregister()
+        this.keepsOff := keepOff
+        this.capslockBehavior := capslockBehavior
+        if keepOff && GetKeyState("CapsLock", "T")
+            SetCapsLockState("Off")
     }
 
     ConfigureHint(label, capslockBehavior, instanceId) {

@@ -147,9 +147,10 @@ pub(crate) fn retry_delivery_inner(released: Option<std::sync::mpsc::Receiver<()
         shell_notice("notice.retryDisabled", true);
         return Ok(());
     }
-    let response = service_request(ShellCommand::LastDelivery, QUICK).ok();
+    let response = service_request(ShellCommand::LastDelivery, QUICK);
     let dictation_at = response
         .as_ref()
+        .ok()
         .and_then(|response| response.values.get("remembered_at_ms"))
         .and_then(|value| value.parse().ok())
         .unwrap_or(0);
@@ -157,11 +158,9 @@ pub(crate) fn retry_delivery_inner(released: Option<std::sync::mpsc::Receiver<()
         println!("[{APP}] repeated last reading action");
         return Ok(());
     }
-    let Some(text) = response
-        .as_ref()
-        .and_then(|response| response.values.get("text"))
-        .filter(|text| !text.is_empty())
-    else {
+    // Without an answer nobody knows whether there is something to repeat.
+    let response = response?;
+    let Some(text) = response.values.get("text").filter(|text| !text.is_empty()) else {
         shell_notice("notice.retryEmpty", true);
         return Ok(());
     };
@@ -301,22 +300,12 @@ pub(crate) fn transcript_outcome(events: &[ServiceEvent], session_id: u64) -> Tr
                 .values
                 .get("terminal")
                 .is_some_and(|flag| flag == "true")
-                || terminal_transcription_notice(&event.text)
             {
                 return TranscriptOutcome::Terminal;
             }
         }
     }
     TranscriptOutcome::Pending
-}
-
-pub(crate) fn terminal_transcription_notice(text: &str) -> bool {
-    let text = text.to_ascii_lowercase();
-    text.contains("no speech detected")
-        || text.contains("recording too short")
-        || text.contains("speech engine failed")
-        || text.contains("speech model is missing")
-        || text.contains("superseded by newer recording")
 }
 
 pub(crate) fn transform_text(text: &str) -> Result<String> {
@@ -482,6 +471,21 @@ pub(crate) fn paste_text(
     }
     sent?;
     Ok("paste submitted (transcript retained in clipboard)")
+}
+
+/// Pastes what comes in, with the paste keys of the app in front.
+pub(crate) fn paste_input() -> Result<()> {
+    let text = std::io::read_to_string(std::io::stdin())?;
+    if text.is_empty() {
+        return Ok(());
+    }
+    let config = AppConfig::load()?;
+    let identity = focused_app_identity();
+    let mode = config.output.paste_for_app(identity.as_deref());
+    let _clipboard_lock = acquire_clipboard_lock(&|| true)?;
+    let key = paste_key_for_mode(mode, identity.is_none());
+    paste_text(&text, key, &|| true, config.output.preserve_clipboard, 0)?;
+    Ok(())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

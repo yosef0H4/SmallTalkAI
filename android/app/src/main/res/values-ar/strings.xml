@@ -6,4 +6,5 @@
     <string name="read_aloud">اقرأ بصوت عالٍ</string>
     <string name="floating_reader">الزر العائم</string>
     <string name="subtitles">الترجمة على الشاشة</string>
+    <string name="type_to_talk">اكتب ليتكلم</string>
 </resources>

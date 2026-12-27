@@ -24,6 +24,7 @@ const KOTLIN: &[&str] = &[
     "reader-save-audio",
     "preview-voice",
     "preview-voice-level",
+    "say-make",
 ];
 
 pub(crate) fn answer(operation: &str, body: &Value) -> Option<Result<Value>> {
@@ -69,9 +70,40 @@ pub fn ask(operation: &str, body: &Value) -> Result<Value> {
                 reading.speech.selection.mode = reader_core::routing::SelectionMode::SingleModel;
                 reading.speech.selection.single = serde_json::from_value(body["binding"].clone())?;
             }
+            // Type to talk has its own voice and rules, and keeps the sound of its sentences.
+            let phrase = (body["say"] == true)
+                .then(|| crate::reader::kept_phrase(text("text")))
+                .transpose()?
+                .flatten();
+            if body["say"] == true {
+                reading = reading.for_say();
+            }
             request["config"] = serde_json::to_value(reading)?;
-            let plan = reader_core::launch::plan(serde_json::from_value(request)?)?;
-            Ok(serde_json::to_value(plan)?)
+            let mut request: reader_core::launch::PlanRequest = serde_json::from_value(request)?;
+            request.phrase = phrase;
+            Ok(serde_json::to_value(reader_core::launch::plan(request)?)?)
+        }
+        // Every part of the sentence has its sound now.
+        "say-kept" => {
+            if let Some(phrase) = crate::reader::kept_phrase(text("text"))? {
+                phrase.finish()?;
+            }
+            Ok(Value::Null)
+        }
+        "say-phrases" => {
+            let sounds = crate::reader::phrase_sounds(&AppConfig::load()?);
+            Ok(crate::reader::phrases_answer(sounds, Value::Null))
+        }
+        // {"old","new","at"}, as in `change_phrase`.
+        "say-change" => {
+            let mut place = 0;
+            AppConfig::update(|config| {
+                let mut all = crate::reader::phrases(config);
+                let at = body["at"].as_u64().map(|at| at as usize);
+                place = crate::reader::change_phrase(&mut all, text("old"), text("new"), at);
+                config.set([("reading.say.phrases", json!(all))])
+            })?;
+            Ok(json!(place))
         }
         "subtitles" => subtitles(),
         // {"text"}, with "problem" when the words stayed as they were.
@@ -160,7 +192,7 @@ fn route(language: &str, file: Option<&str>) -> Result<Value> {
 /// setting changes.
 fn subtitles() -> Result<Value> {
     let config = AppConfig::load()?;
-    let (path, device, threads) = crate::subtitles::choice(&config)?;
+    let (path, device, threads) = crate::subtitles::choice(&config, &config.subtitles)?;
     let subtitles = &config.subtitles;
     let engine = crate::models::model_engine(&config.speech, &path);
     Ok(json!({

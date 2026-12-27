@@ -76,10 +76,16 @@ pub struct Live {
     empty_passes: u32,
     /// Sound the model listened to since it last found a new word.
     wordless: usize,
+    /// A streaming model said that the speaker finished, and nobody spoke since. It hears no more
+    /// until somebody does: from silence alone it makes up words.
+    finished: bool,
     done: String,
     settled: Vec<String>,
     unsure: Vec<String>,
     behind: bool,
+    /// For live talking: the words that settled since they were last taken, and whether a line
+    /// ended with them. None when nobody takes them.
+    fresh: Option<(String, bool)>,
 }
 
 impl Live {
@@ -90,14 +96,46 @@ impl Live {
         }
     }
 
+    /// Also hands over each word once, see [`Self::take_fresh`].
+    pub fn telling(streams: bool) -> Self {
+        Self {
+            fresh: Some(Default::default()),
+            ..Self::new(streams)
+        }
+    }
+
     pub fn streams(&self) -> bool {
         self.streams
+    }
+
+    /// The words that settled since the last call, and whether a line ended with them.
+    pub fn take_fresh(&mut self) -> (String, bool) {
+        self.fresh.as_mut().map(std::mem::take).unwrap_or_default()
+    }
+    fn tell(&mut self, words: &str) {
+        if let Some((fresh, _)) = &mut self.fresh {
+            fresh.push_str(words);
+        }
+    }
+    /// How long nobody has been speaking.
+    pub fn quiet(&self) -> Duration {
+        Duration::from_millis((self.quiet / ms(1)) as u64)
     }
 
     /// The next sound for a streaming model, and whether the line ends with it. Answer with
     /// [`Self::wrote`] or [`Self::failed`].
     pub fn take_piece(&mut self) -> Option<(Vec<i16>, bool)> {
         if self.pass.is_some() || self.speech < SHORTEST {
+            return None;
+        }
+        if self.finished {
+            let extra = self.sorted.saturating_sub(LEAD_IN);
+            self.pcm.drain(..extra);
+            self.sorted -= extra;
+            if self.quiet >= PAUSE {
+                self.end_line(true);
+                self.forget_quiet();
+            }
             return None;
         }
         if self.pcm.len() > PIECES_TOO_FAR_BEHIND {
@@ -114,12 +152,20 @@ impl Live {
         Some((self.pcm[..self.sorted].to_vec(), ends))
     }
 
-    /// Takes the words that the last piece added.
+    /// Takes the words that the last piece added. A line break after them: the speaker finished.
     pub fn wrote(&mut self, text: &str) {
         let Some((length, end)) = self.pass.take() else {
             return;
         };
+        let finished = text.ends_with('\n');
+        let text = &*text.replace('\n', "");
+        if let Some((_, ended)) = self.fresh.as_mut().filter(|_| finished) {
+            *ended = true;
+        }
+        // Somebody may have gone on while the model listened.
+        self.finished = finished && self.quiet + length > self.sorted;
         if !text.is_empty() {
+            self.tell(text);
             let starts = self.done.is_empty() || self.done.ends_with('\n');
             let text = if starts { text.trim_start() } else { text };
             self.settled.push(text.to_owned());
@@ -148,6 +194,7 @@ impl Live {
             if loud {
                 self.speech += FRAME;
                 self.quiet = 0;
+                self.finished = false;
             } else {
                 self.quiet += FRAME;
             }
@@ -174,6 +221,7 @@ impl Live {
         self.sorted -= extra;
         self.speech = 0;
         self.heard = 0;
+        self.finished = false;
     }
 
     /// Whether the sound that arrived still needs a pass, now or soon.
@@ -260,10 +308,12 @@ impl Live {
                 .zip(&previous)
                 .take_while(|(new, old)| same(new, old))
                 .count();
+            self.tell(&fresh[..agreed].concat());
             self.settled.extend_from_slice(&fresh[..agreed]);
             self.unsure = fresh[agreed..].to_vec();
             return;
         }
+        self.tell(&fresh.concat());
         self.settled.extend_from_slice(fresh);
         if end == End::Cut {
             // Words after the cut stay visible until the next pass hears them again.
@@ -301,6 +351,9 @@ impl Live {
     }
 
     fn end_line(&mut self, paused: bool) {
+        if let Some((_, ended)) = &mut self.fresh {
+            *ended |= paused;
+        }
         for word in self.settled.drain(..) {
             self.done.push_str(&word);
         }
@@ -369,7 +422,7 @@ fn quietest(samples: &[i16], from: usize) -> usize {
 }
 
 /// Words with the space before them. Scripts without spaces are taken character by character.
-fn words(text: &str) -> Vec<String> {
+pub(super) fn words(text: &str) -> Vec<String> {
     let mut words: Vec<String> = Vec::new();
     let mut joins = false;
     for (index, word) in text.split_whitespace().enumerate() {
@@ -531,6 +584,81 @@ mod tests {
             let shown = caption.settled + &caption.unsure;
             assert_eq!(shown.trim(), "Next one", "{streams}");
         }
+    }
+
+    #[test]
+    fn live_talking_gets_every_word_once() {
+        let mut live = Live::telling(false);
+        live.push(&speech(900));
+        live.take_pass().unwrap();
+        live.heard("one two", quick());
+        assert_eq!(live.take_fresh(), (String::new(), false));
+        live.push(&speech(500));
+        live.take_pass().unwrap();
+        live.heard("one two three", quick());
+        assert_eq!(live.take_fresh(), (" one two".into(), false));
+        live.push(&quiet(700));
+        assert_eq!(live.quiet(), Duration::from_millis(700));
+        live.take_pass().unwrap();
+        live.heard("one two three four", quick());
+        assert_eq!(live.take_fresh(), (" three four".into(), true));
+        assert_eq!(live.take_fresh(), (String::new(), false));
+
+        let mut live = Live::telling(true);
+        live.push(&speech(400));
+        live.take_piece().unwrap();
+        live.wrote(" hel");
+        live.push(&quiet(700));
+        live.take_piece().unwrap();
+        live.wrote("lo");
+        assert_eq!(live.take_fresh(), (" hello".into(), true));
+    }
+
+    #[test]
+    fn a_model_that_hears_the_speaker_finish_is_believed_before_the_pause() {
+        let mut live = Live::telling(true);
+        live.push(&speech(400));
+        live.take_piece().unwrap();
+        live.wrote("thank you\n");
+        assert_eq!(live.take_fresh(), ("thank you".into(), true));
+        live.push(&speech(400));
+        live.take_piece().unwrap();
+        live.wrote("\n yes");
+        assert_eq!(live.take_fresh(), (" yes".into(), false));
+        // The subtitles go on in the same line until a real pause.
+        assert_eq!(live.caption().settled, "thank you yes");
+    }
+
+    #[test]
+    fn a_model_that_heard_the_end_gets_no_silence_only_the_next_words() {
+        let mut live = Live::telling(true);
+        live.push(&speech(400));
+        live.push(&quiet(200));
+        live.take_piece().unwrap();
+        live.wrote("yes\n");
+        live.push(&quiet(200));
+        assert_eq!(live.take_piece(), None);
+        // Somebody goes on: the model hears it from a moment before.
+        assert_eq!(live.pcm.len(), ms(200));
+        live.push(&quiet(140));
+        assert_eq!(live.take_piece(), None);
+        live.push(&speech(60));
+        live.push(&quiet(20));
+        assert_eq!(live.take_piece().unwrap().0.len(), LEAD_IN + ms(80));
+        live.wrote(" no\n");
+        live.push(&quiet(700));
+        assert_eq!(live.take_piece(), None);
+        assert_eq!(live.caption().settled, "yes no\n");
+        // The next line starts as usual.
+        live.push(&speech(200));
+        assert_eq!(live.take_piece().unwrap(), (live.pcm.clone(), false));
+        live.wrote("");
+        // It said so while the next words were already there.
+        live.push(&speech(100));
+        live.take_piece().unwrap();
+        live.push(&speech(100));
+        live.wrote("so\n");
+        assert_eq!(live.take_piece().unwrap().0.len(), ms(100));
     }
 
     #[test]

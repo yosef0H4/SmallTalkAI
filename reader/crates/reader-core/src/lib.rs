@@ -16,15 +16,20 @@ pub mod own;
 pub mod paddle;
 #[cfg(target_os = "android")]
 pub mod phone;
+pub mod phonon;
+pub mod phrases;
 pub mod processing;
 pub mod processor;
 pub mod program_cache;
 pub mod provider_prompts;
 pub mod provider_url;
+#[cfg(all(target_os = "linux", feature = "desktop-audio"))]
+pub mod pulse;
 pub mod recorded_action;
 pub mod request_budget;
 pub mod residency;
 pub mod secrets;
+pub mod speakers;
 pub mod text;
 pub mod text_prep;
 #[cfg(target_os = "linux")]

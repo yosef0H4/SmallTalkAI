@@ -92,6 +92,34 @@ The settings server detects external edits with a content hash before Save. A su
 
 On Windows and Linux, GPU mode selects a physical Vulkan GPU, preferring a discrete GPU over integrated graphics. It rejects CPU/software Vulkan devices and errors if no physical GPU is available. CPU mode always uses the CPU.
 
+## Type to talk
+
+`reading.say` belongs to the [typing window](type-to-talk.md); its shortcut is `reading.shortcuts.say`.
+`reading.shortcuts.phrases` gives quick sentences keys of their own: `{"I'm typing.": "Ctrl+Alt+1"}`.
+
+| Setting | Meaning |
+| --- | --- |
+| `selection` | Its own voices, in the form of `reading.speech.selection`. Left out: the same voices |
+| `output_device`, `second_output_device` | It speaks on both. `null`: none. `"default"`: what the system uses. On Linux `"pulseaudio:smalltalkai_voice"` is the microphone that the app makes. One that is gone is never replaced by another device |
+| `lead_ms` | Silence before the first word, 0 to 2000 |
+| `keep_open` | Keep the window open after speaking |
+| `suggest_words` | Show words to choose from while typing. Ctrl+Space shows them either way |
+| `spelling` | Misspelled words: `off`, `mark` (default, a red line) or `fix` |
+| `phrases` | The quick sentences: up to 50, each up to 300 characters. `null`: those of the app |
+
+## Live talking
+
+What [live talking](live-talking.md) hears and shows is in `live_talk`, and how it speaks in
+`reading.live_talk`. Its shortcut is `general.live_talk_hotkey`.
+
+| Setting | Meaning |
+| --- | --- |
+| `live_talk.show_words` | Show your own words on the screen |
+| `live_talk.subtitles` | The model that hears you, and how your words look. The same settings as `subtitles` |
+| `reading.live_talk.selection` | Its own voices. Left out: the same voices as reading aloud |
+| `reading.live_talk.output_device`, `second_output_device` | As in Type to talk. Both are `null` at first, and then it does not start |
+| `reading.live_talk.speed_percent`, `excluded_words` | How fast it speaks, and words it leaves out |
+
 ## Interface language
 
 `general.ui_language` accepts `auto` (default), `en`, or `ar` within schema 10. Missing/invalid values become `auto`. This setting is independent of keyboard layout, speech model assignments, and transcript content. A change applies at once, also to desktop menus and notices. System uses Windows user UI language or Linux message-locale preferences, with English fallback.

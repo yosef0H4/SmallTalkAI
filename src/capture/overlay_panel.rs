@@ -152,7 +152,7 @@ pub fn layout(
         },
         measure,
     };
-    if view.recording {
+    if view.bars.is_some() {
         rows.bars(&view.indicators);
     } else if !view.status.is_empty() {
         rows.paragraph(Some(Icon::App), &view.status);
@@ -544,7 +544,7 @@ pub struct Shown {
 
 impl Shown {
     pub fn update(&mut self, view: &OverlayView, dpi: u32, waveform: u32) -> Repaint {
-        let waveform = if view.recording { waveform } else { 0 };
+        let waveform = if view.bars.is_some() { waveform } else { 0 };
         if self
             .view
             .as_ref()
@@ -711,7 +711,7 @@ mod tests {
         view.notice = Some((NoticeLevel::Info, "Loading".into()));
         assert_eq!(shown.update(&view, 144, 6), Repaint::Everything);
         assert_eq!(shown.update(&view, 144, 6), Repaint::Nothing);
-        view.recording = false;
+        view.bars = None;
         assert_eq!(shown.update(&view, 144, 6), Repaint::Everything);
         // A meter that keeps running does not matter outside a recording.
         assert_eq!(shown.update(&view, 144, 9), Repaint::Nothing);

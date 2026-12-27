@@ -838,6 +838,9 @@ def run_private_session(root, cache_only=False):
         # metadata; the portal mock's injected client is a disposable test
         # binary. Disable that policy only inside this private compositor.
         kwin_env["KWIN_WAYLAND_NO_PERMISSION_CHECKS"] = "1"
+        # Told that it is a full Plasma session, KWin crashes where the rest of Plasma is missing.
+        for key in ("XDG_CURRENT_DESKTOP", "KDE_FULL_SESSION", "KDE_SESSION_VERSION"):
+            kwin_env.pop(key, None)
         kwin = subprocess.Popen([
             "kwin_wayland", "--virtual", "--socket", env["WAYLAND_DISPLAY"],
             "--width", "900", "--height", "600", "--no-global-shortcuts",
@@ -902,7 +905,7 @@ def run_private_session(root, cache_only=False):
             except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
                 raise RuntimeError(f"Private compositor did not offer expected clipboard MIME {mime}: {exc}")
             if actual != payload:
-                raise RuntimeError(f"Initial clipboard payload mismatch for {mime}")
+                raise RuntimeError(f"Initial clipboard payload mismatch for {mime}: {actual[:80]!r}")
         original_text = clipboard_data(env, "text/plain;charset=utf-8")
         if original_text != "original clipboard Ω".encode():
             raise RuntimeError("Initial clipboard text was not the fixture value")

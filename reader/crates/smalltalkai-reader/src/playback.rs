@@ -1,11 +1,19 @@
 //! Sound output: the queue, pausing, speed and the devices.
 use super::*;
 
+/// Something that plays until it is dropped.
+pub(crate) type Playing = Box<dyn std::any::Any + Send>;
+
 #[derive(Clone)]
 pub(crate) struct AudioOutput {
     pub(crate) inner: Arc<AudioInner>,
+    /// Plays the same on a second device, when the settings ask for it.
+    also: Option<Arc<AudioOutput>>,
+    /// What is wrong with the chosen devices, as in the text catalog. Empty when nothing is.
+    trouble: Arc<Mutex<&'static str>>,
 }
 
+#[derive(Clone, Copy)]
 pub(crate) struct AudioFrame<'a> {
     pub(crate) generation: u64,
     pub(crate) sentence: u32,
@@ -16,8 +24,10 @@ pub(crate) struct AudioFrame<'a> {
 pub(crate) struct AudioInner {
     pub(crate) state: Mutex<AudioState>,
     pub(crate) changed: Condvar,
-    pub(crate) stream: Mutex<Option<cpal::Stream>>,
+    pub(crate) stream: Mutex<Option<Playing>>,
     pub(crate) stream_epoch: AtomicU64,
+    /// The last reading of which something was heard.
+    pub(crate) begun: AtomicU64,
     pub(crate) rate: AtomicU64,
     pub(crate) current_sentence: AtomicUsize,
     pub(crate) current_unit: AtomicUsize,
@@ -36,12 +46,11 @@ pub(crate) struct AudioState {
     pub(crate) generation: u64,
     pub(crate) producer_done: bool,
     pub(crate) stream_open: bool,
-    pub(crate) voice_preview: Option<VoicePreview>,
-}
-
-pub(crate) struct VoicePreview {
-    pub(crate) session_id: u64,
+    pub(crate) voice_preview: Option<u64>,
+    /// How loud the voice is right now.
     pub(crate) rms: f32,
+    /// When the last word that was handed over has left the speaker.
+    heard: Option<Instant>,
 }
 
 #[derive(Clone, Copy)]
@@ -81,10 +90,13 @@ impl AudioOutput {
                     producer_done: true,
                     stream_open: false,
                     voice_preview: None,
+                    rms: 0.0,
+                    heard: None,
                 }),
                 changed: Condvar::new(),
                 stream: Mutex::new(None),
                 stream_epoch: AtomicU64::new(0),
+                begun: AtomicU64::new(u64::MAX),
                 rate: AtomicU64::new(48_000),
                 current_sentence: AtomicUsize::new(0),
                 current_unit: AtomicUsize::new(0),
@@ -95,6 +107,14 @@ impl AudioOutput {
                 fatal_error: Mutex::new(None),
                 fatal_reported: AtomicBool::new(false),
             }),
+            also: None,
+            trouble: Arc::default(),
+        }
+    }
+    pub(crate) fn with_second() -> Self {
+        Self {
+            also: Some(Arc::new(Self::new())),
+            ..Self::new()
         }
     }
     pub(crate) fn output_rate(&self) -> u32 {
@@ -102,8 +122,7 @@ impl AudioOutput {
     }
     pub(crate) fn open(
         &self,
-        preferred: Option<&str>,
-        max_buffer_seconds: u8,
+        playback: &PlaybackSettings,
         generation: u64,
         current: &impl Fn() -> bool,
     ) -> Result<bool> {
@@ -131,8 +150,12 @@ impl AudioOutput {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         self.inner.fatal_reported.store(false, Ordering::Relaxed);
         let stream_epoch = self.inner.stream_epoch.fetch_add(1, Ordering::AcqRel) + 1;
-        let (stream, rate) =
-            open_preferred_output(preferred, |device| self.open_stream(device, stream_epoch))?;
+        let (stream, rate) = match &playback.only_on {
+            None => {
+                open_preferred_output(playback, |device| self.open_stream(device, stream_epoch))?
+            }
+            Some(devices) => self.open_chosen(devices, playback, generation, current)?,
+        };
         let mut state = self
             .inner
             .state
@@ -142,23 +165,154 @@ impl AudioOutput {
             return Ok(false);
         }
         self.inner.rate.store(rate as u64, Ordering::Relaxed);
-        state.max_samples = rate as usize * max_buffer_seconds.clamp(1, 8) as usize;
+        state.max_samples = rate as usize * playback.max_buffer_seconds.clamp(1, 8) as usize;
         state.stream_open = true;
         *stream_lock = Some(stream);
         Ok(true)
+    }
+    /// Opens the chosen devices and no other. One that is gone does not silence the other, but the
+    /// user is told.
+    fn open_chosen(
+        &self,
+        devices: &[String],
+        playback: &PlaybackSettings,
+        generation: u64,
+        current: &impl Fn() -> bool,
+    ) -> Result<(Playing, u32)> {
+        let epoch = self.inner.stream_epoch.load(Ordering::Acquire);
+        self.is_in_trouble("");
+        let mut here = None;
+        for id in devices {
+            let opened = chosen_device(id).and_then(|device| {
+                let same = device.id().ok();
+                match &here {
+                    None => {
+                        let stays = id != reader_core::config::SYSTEM_DEFAULT;
+                        here = Some((self.open_one(&device, stays, epoch)?, same));
+                    }
+                    // The system may use the other chosen one.
+                    Some((_, first)) if same.is_some() && same == *first => {}
+                    Some(_) => {
+                        let only = PlaybackSettings {
+                            only_on: Some(vec![id.clone()]),
+                            ..playback.clone()
+                        };
+                        if let Some(also) = &self.also {
+                            also.open_here(&only, generation, current)?;
+                        }
+                    }
+                }
+                Ok(())
+            });
+            if let Err(error) = opened {
+                tracing::warn!(%error, "a chosen sound output does not work");
+                self.is_in_trouble(ONE_OUTPUT_GONE);
+            }
+        }
+        let problem = if devices.is_empty() {
+            NO_OUTPUT
+        } else {
+            OUTPUT_GONE
+        };
+        here.map(|(opened, _)| opened).ok_or_else(|| {
+            self.is_in_trouble(problem);
+            anyhow::anyhow!(problem)
+        })
+    }
+    /// The same as `open`, but never with a second device, so it does not call itself forever.
+    fn open_here(
+        &self,
+        playback: &PlaybackSettings,
+        generation: u64,
+        current: &dyn Fn() -> bool,
+    ) -> Result<bool> {
+        self.open(playback, generation, &current)
+    }
+    fn is_in_trouble(&self, problem: &'static str) {
+        *self
+            .trouble
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = problem;
+    }
+    pub(crate) fn trouble(&self) -> &'static str {
+        *self
+            .trouble
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+    fn is_open(&self) -> bool {
+        self.inner
+            .stream
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_some()
+    }
+    /// Lets go of the devices in the middle of a reading, with what they had not played yet.
+    fn close(&self) {
+        if let Some(also) = &self.also {
+            also.close();
+        }
+        let stream = self
+            .inner
+            .stream
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        let mut state = self
+            .inner
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.inner.stream_epoch.fetch_add(1, Ordering::AcqRel);
+        state.stream_open = false;
+        state.queue.clear();
+        drop(state);
+        drop(stream);
+    }
+    /// `stays` never lets the system move the sound to another device.
+    #[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
+    fn open_one(&self, device: &cpal::Device, stays: bool, epoch: u64) -> Result<(Playing, u32)> {
+        #[cfg(target_os = "linux")]
+        if let Some(sink) = device
+            .id()
+            .ok()
+            .filter(|id| stays && id.host() == cpal::HostId::PulseAudio)
+        {
+            use crate::pinned::{Pinned, CHANNELS, HEARD_AFTER};
+            let rate = device.default_output_config()?.sample_rate();
+            let (state, error_state) = (Arc::clone(&self.inner), Arc::clone(&self.inner));
+            let about = (CHANNELS, rate, HEARD_AFTER);
+            let stream = Pinned::open(
+                sink.id(),
+                rate,
+                move |data| fill(&state, epoch, data, about, |v| v, |s| s),
+                move |error| failed(&error_state, epoch, error),
+            )?;
+            return Ok((Box::new(stream), rate));
+        }
+        self.open_stream(device, epoch)
     }
     pub(crate) fn open_stream(
         &self,
         device: &cpal::Device,
         stream_epoch: u64,
-    ) -> Result<(cpal::Stream, u32)> {
+    ) -> Result<(Playing, u32)> {
         use cpal::Sample;
 
         let supported = device
             .default_output_config()
             .context("reading default output format")?;
         let sample_format = supported.sample_format();
-        let config: cpal::StreamConfig = supported.into();
+        #[allow(unused_mut)]
+        let mut config: cpal::StreamConfig = supported.into();
+        // It would queue two seconds: words would be marked long before they are heard.
+        #[cfg(target_os = "linux")]
+        if device
+            .id()
+            .is_ok_and(|id| id.host() == cpal::HostId::PulseAudio)
+        {
+            config.buffer_size = cpal::BufferSize::Fixed(config.sample_rate / 20);
+        }
         let rate = config.sample_rate;
         let ctx = Arc::clone(&self.inner);
         let channels = config.channels as usize;
@@ -214,22 +368,85 @@ impl AudioOutput {
             other => bail!("unsupported output format: {other:?}"),
         }?;
         stream.play().context("starting audio output")?;
-        Ok((stream, rate))
+        Ok((Box::new(stream), rate))
     }
+    /// Plays speech. Voices begin with a third of a second of silence or more, which is left out
+    /// at the start of a reading, so it is heard sooner.
     pub(crate) fn push(
+        &self,
+        mut frame: AudioFrame<'_>,
+        playback: &PlaybackSettings,
+        current: impl Fn() -> bool,
+    ) -> Result<()> {
+        if self.inner.begun.load(Ordering::Relaxed) != frame.generation {
+            // The rate is known once the device is open.
+            if !self.open(playback, frame.generation, &current)? {
+                return Ok(());
+            }
+            let Some(from) = first_sound(frame.samples, self.output_rate()) else {
+                return Ok(());
+            };
+            frame.samples = &frame.samples[from..];
+            self.inner.begun.store(frame.generation, Ordering::Relaxed);
+        }
+        self.push_all(frame, playback, current)
+    }
+    /// Plays every sample, also silence at the start.
+    pub(crate) fn push_all(
         &self,
         frame: AudioFrame<'_>,
         playback: &PlaybackSettings,
         current: impl Fn() -> bool,
     ) -> Result<()> {
-        if !self.open(
-            playback.output_device.as_deref(),
-            playback.max_buffer_seconds,
-            frame.generation,
-            &current,
-        )? {
+        if !self.open(playback, frame.generation, &current)? {
             return Ok(());
         }
+        let rate = self.output_rate();
+        let Err(error) = self.push_to_all(frame, &current) else {
+            return Ok(());
+        };
+        if playback.only_on.is_none() || !current() {
+            return Err(error);
+        }
+        // One of the chosen devices went away. The words go on where they still can.
+        tracing::warn!(%error, "opening the chosen sound outputs again");
+        self.close();
+        if !self.open(playback, frame.generation, &current)? {
+            return Ok(());
+        }
+        let samples = resample(frame.samples, rate, self.output_rate());
+        self.push_to_all(
+            AudioFrame {
+                samples: &samples,
+                ..frame
+            },
+            &current,
+        )
+    }
+    fn push_to_all(&self, frame: AudioFrame<'_>, current: &impl Fn() -> bool) -> Result<()> {
+        let Some(also) = self.also.as_ref().filter(|also| also.is_open()) else {
+            return self.push_here(frame, current);
+        };
+        // In short pieces, so both devices start together and keep pace.
+        for samples in frame.samples.chunks(4_096) {
+            self.push_here(AudioFrame { samples, ..frame }, current)?;
+            if !also.is_open() {
+                continue;
+            }
+            let samples = resample(samples, self.output_rate(), also.output_rate());
+            let same = AudioFrame {
+                samples: &samples,
+                ..frame
+            };
+            if let Err(error) = also.push_here(same, current) {
+                tracing::warn!(%error, "the second sound output stopped");
+                also.close();
+                self.is_in_trouble(ONE_OUTPUT_GONE);
+            }
+        }
+        Ok(())
+    }
+    fn push_here(&self, frame: AudioFrame<'_>, current: &impl Fn() -> bool) -> Result<()> {
         let mut cursor = 0;
         while cursor < frame.samples.len() {
             if let Some(error) = self
@@ -294,6 +511,9 @@ impl AudioOutput {
         self.replace_with_preview(generation, None);
     }
     pub(crate) fn replace_with_preview(&self, generation: u64, session_id: Option<u64>) {
+        if let Some(also) = &self.also {
+            also.replace(generation);
+        }
         let mut stream = self
             .inner
             .stream
@@ -318,15 +538,17 @@ impl AudioOutput {
         s.queue.clear();
         s.paused = false;
         s.producer_done = false;
-        s.voice_preview = session_id.map(|session_id| VoicePreview {
-            session_id,
-            rms: 0.0,
-        });
+        s.voice_preview = session_id;
+        s.rms = 0.0;
+        s.heard = None;
         drop(s);
         drop(previous);
         self.inner.changed.notify_all();
     }
     pub(crate) fn pause(&self, value: bool, generation: u64) {
+        if let Some(also) = &self.also {
+            also.pause(value, generation);
+        }
         let mut s = self
             .inner
             .state
@@ -339,6 +561,9 @@ impl AudioOutput {
         self.inner.changed.notify_all();
     }
     pub(crate) fn finish(&self, generation: u64) {
+        if let Some(also) = &self.also {
+            also.finish(generation);
+        }
         let mut s = self
             .inner
             .state
@@ -350,6 +575,23 @@ impl AudioOutput {
         }
     }
     pub(crate) fn wait_drained(&self, generation: u64) -> Result<()> {
+        let also = self.also.as_ref().filter(|also| also.is_open());
+        let here = self.wait_drained_here(generation);
+        let Some(also) = also else {
+            return here;
+        };
+        // The words were said when one of the two has said them.
+        match (here, also.wait_drained_here(generation)) {
+            (Ok(()), Ok(())) => Ok(()),
+            (Err(error), Err(_)) => Err(error),
+            (Err(error), _) | (_, Err(error)) => {
+                tracing::warn!(%error, "one of two sound outputs failed");
+                self.is_in_trouble(ONE_OUTPUT_GONE);
+                Ok(())
+            }
+        }
+    }
+    fn wait_drained_here(&self, generation: u64) -> Result<()> {
         let mut state = self
             .inner
             .state
@@ -370,6 +612,19 @@ impl AudioOutput {
                 .wait(state)
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
         }
+        // The device still has some of it. Closing now would swallow a short word.
+        while let Some(left) = state
+            .heard
+            .filter(|_| state.generation == generation)
+            .and_then(|heard| heard.checked_duration_since(Instant::now()))
+        {
+            state = self
+                .inner
+                .changed
+                .wait_timeout(state, left)
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .0;
+        }
         if state.generation == generation {
             drop(state);
             let mut stream = self
@@ -386,6 +641,7 @@ impl AudioOutput {
                 self.inner.stream_epoch.fetch_add(1, Ordering::AcqRel);
                 state.stream_open = false;
                 state.voice_preview = None;
+                state.rms = 0.0;
                 drop(state);
                 stream.take();
             }
@@ -402,6 +658,9 @@ impl AudioOutput {
         Ok(())
     }
     pub(crate) fn stop(&self, generation: u64) {
+        if let Some(also) = &self.also {
+            also.stop(generation);
+        }
         let mut stream = self
             .inner
             .stream
@@ -417,6 +676,7 @@ impl AudioOutput {
         state.paused = false;
         state.producer_done = true;
         state.voice_preview = None;
+        state.rms = 0.0;
         self.inner.stream_epoch.fetch_add(1, Ordering::AcqRel);
         state.stream_open = false;
         *self
@@ -442,54 +702,106 @@ impl AudioOutput {
     pub(crate) fn queued(&self) -> usize {
         self.inner.state.lock().unwrap().queue.len()
     }
+    /// Leaves out the silence after the last word that waits, except for a short pause.
+    pub(crate) fn drop_silence_at_the_end(&self) {
+        if let Some(also) = &self.also {
+            also.drop_silence_at_the_end();
+        }
+        let mut state = self
+            .inner
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let quiet = state.queue.iter().rev();
+        let quiet = quiet.take_while(|tagged| is_quiet(tagged.sample)).count();
+        let pause = self.output_rate() as usize * PAUSE_MS / 1_000;
+        let rest = state.queue.len() - quiet.saturating_sub(pause);
+        state.queue.truncate(rest);
+    }
     pub(crate) fn preview_rms(&self, session_id: u64) -> f32 {
+        let state = self
+            .inner
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if state.voice_preview == Some(session_id) {
+            state.rms
+        } else {
+            0.0
+        }
+    }
+    /// How loud the voice is right now, for the sound bars.
+    pub(crate) fn rms(&self) -> f32 {
         self.inner
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .voice_preview
-            .as_ref()
-            .filter(|preview| preview.session_id == session_id)
-            .map_or(0.0, |preview| preview.rms)
+            .rms
     }
 }
 
+/// The pause that stays between two pieces of live talking.
+const PAUSE_MS: usize = 120;
+
+/// Quieter than this is the silence of a voice.
+fn is_quiet(sample: i16) -> bool {
+    sample.unsigned_abs() <= 100
+}
+
+/// Where speech starts, with a little of what is before it for soft first letters.
+fn first_sound(samples: &[i16], rate: u32) -> Option<usize> {
+    const BEFORE_MS: usize = 60;
+    let first = samples.iter().position(|&sample| !is_quiet(sample))?;
+    Some(first.saturating_sub(rate as usize * BEFORE_MS / 1000))
+}
+
+// What the user is told about the chosen devices, as in the text catalog.
+pub(crate) const NO_OUTPUT: &str = "say.no_output";
+pub(crate) const OUTPUT_GONE: &str = "say.output_gone";
+pub(crate) const ONE_OUTPUT_GONE: &str = "say.one_output_gone";
+
+fn output_device(id: &str) -> Option<cpal::Device> {
+    let id = id.parse::<cpal::DeviceId>().ok()?;
+    let usual = reader_core::audio_devices::default_host();
+    let host = if id.host() == usual.id() {
+        usual
+    } else {
+        cpal::host_from_id(id.host()).ok()?
+    };
+    let mut devices = host.output_devices().ok()?;
+    devices.find(|device| device.id().is_ok_and(|candidate| candidate == id))
+}
+fn system_output() -> Result<cpal::Device> {
+    reader_core::audio_devices::default_host()
+        .default_output_device()
+        .context("no default audio output device")
+}
+/// Exactly this one: words meant for a call must not come out of the speakers instead.
+fn chosen_device(id: &str) -> Result<cpal::Device> {
+    if id == reader_core::config::SYSTEM_DEFAULT {
+        return system_output();
+    }
+    output_device(id).context("the chosen sound output is not connected")
+}
+
 pub(crate) fn open_preferred_output<T>(
-    preferred: Option<&str>,
+    playback: &PlaybackSettings,
     mut open: impl FnMut(&cpal::Device) -> Result<T>,
 ) -> Result<T> {
-    let host = reader_core::audio_devices::default_host();
+    let preferred = playback.output_device.as_deref();
     if let Some(preferred) = preferred.filter(|id| !id.trim().is_empty()) {
-        let device = preferred.parse::<cpal::DeviceId>().ok().and_then(|id| {
-            let alternate_host;
-            let host = if id.host() == host.id() {
-                &host
-            } else {
-                alternate_host = cpal::host_from_id(id.host()).ok()?;
-                &alternate_host
-            };
-            host.output_devices().ok().and_then(|mut devices| {
-                devices.find(|device| device.id().is_ok_and(|candidate| candidate == id))
-            })
-        });
-        if let Some(device) = device {
-            match open(&device) {
-                Ok(output) => {
-                    tracing::info!("using preferred playback device");
-                    return Ok(output);
-                }
-                Err(error) => {
-                    tracing::warn!(%error, "preferred playback device failed; trying system default")
-                }
+        match output_device(preferred).map(|device| open(&device)) {
+            Some(Ok(output)) => {
+                tracing::info!("using preferred playback device");
+                return Ok(output);
             }
-        } else {
-            tracing::info!("preferred playback device unavailable; using system default");
+            Some(Err(error)) => {
+                tracing::warn!(%error, "preferred playback device failed; trying system default")
+            }
+            None => tracing::info!("preferred playback device unavailable; using system default"),
         }
     }
-    let device = host
-        .default_output_device()
-        .context("no default audio output device")?;
-    open(&device)
+    open(&system_output()?)
 }
 
 pub(crate) fn list_output_devices() -> Result<()> {
@@ -505,6 +817,13 @@ pub(crate) fn list_output_devices() -> Result<()> {
     Ok(())
 }
 
+/// How long until `frames` that are handed over now are over. `ahead` is what the device says it has
+/// before them; it may say nothing yet, so as much again is counted at least.
+fn tail(ahead: Duration, frames: usize, rate: u32) -> Duration {
+    let own = Duration::from_secs_f64(frames as f64 / f64::from(rate.max(1)));
+    ahead.clamp(own, Duration::from_secs(3).max(own)) + own
+}
+
 pub(crate) fn build_output<T>(
     device: &cpal::Device,
     config: &cpal::StreamConfig,
@@ -518,104 +837,126 @@ where
     T: cpal::SizedSample + Copy,
 {
     let error_state = Arc::clone(&state);
+    let rate = config.sample_rate;
     device
         .build_output_stream(
             *config,
-            move |data: &mut [T], _| {
-                if state.stream_epoch.load(Ordering::Acquire) != epoch {
-                    for sample in data.iter_mut() {
-                        *sample = to_sample(0.0)
-                    }
-                    return;
-                }
-                if let Ok(mut queue) = state.state.try_lock() {
-                    if !queue.stream_open || state.stream_epoch.load(Ordering::Acquire) != epoch {
-                        for sample in data.iter_mut() {
-                            *sample = to_sample(0.0)
-                        }
-                        return;
-                    }
-                    state.callback_buffers.fetch_add(1, Ordering::Relaxed);
-                    state
-                        .callback_frames
-                        .fetch_add((data.len() / channels) as u64, Ordering::Relaxed);
-                    let measure_preview = queue.voice_preview.is_some();
-                    let mut power = 0.0;
-                    for frame in data.chunks_mut(channels) {
-                        let value = if queue.paused {
-                            0.0
-                        } else if let Some(entry) = queue.queue.pop_front() {
-                            state
-                                .current_sentence
-                                .store(entry.sentence as usize, Ordering::Relaxed);
-                            state
-                                .current_unit
-                                .store(entry.unit as usize, Ordering::Relaxed);
-                            from_sample(to_sample(entry.sample as f32 / 32768.0))
-                        } else {
-                            0.0
-                        };
-                        if measure_preview {
-                            power += value * value;
-                        }
-                        for sample in frame {
-                            *sample = to_sample(value)
-                        }
-                    }
-                    if let Some(preview) = &mut queue.voice_preview {
-                        preview.rms = (power / data.len().div_ceil(channels).max(1) as f32).sqrt();
-                    }
-                    drop(queue);
-                } else {
-                    state.callback_contention.fetch_add(1, Ordering::Relaxed);
-                    for sample in data.iter_mut() {
-                        *sample = to_sample(0.0)
-                    }
-                }
-                state.changed.notify_one();
+            move |data: &mut [T], info| {
+                let time = info.timestamp();
+                let ahead = time.playback.duration_since(time.callback);
+                fill(
+                    &state,
+                    epoch,
+                    data,
+                    (channels, rate, ahead),
+                    from_sample,
+                    to_sample,
+                );
             },
-            move |error| {
-                if error_state.stream_epoch.load(Ordering::Acquire) != epoch {
-                    return;
-                }
-                if !error_state
-                    .state
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .stream_open
-                    || error_state.stream_epoch.load(Ordering::Acquire) != epoch
-                {
-                    return;
-                }
-                let message = error.to_string();
-                let recoverable = message.to_ascii_lowercase().contains("underrun")
-                    || message.to_ascii_lowercase().contains("overrun");
-                let first = error_state.callback_errors.fetch_add(1, Ordering::Relaxed) == 0;
-                if recoverable {
-                    if first {
-                        tracing::warn!(%message,"recoverable CPAL audio underrun")
-                    }
-                } else {
-                    *error_state
-                        .fatal_error
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(message.clone());
-                    if !error_state.fatal_reported.swap(true, Ordering::Relaxed) {
-                        tracing::error!(%message,"fatal CPAL audio backend error")
-                    }
-                    let mut audio = error_state
-                        .state
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    audio.queue.clear();
-                    audio.producer_done = true;
-                    drop(audio);
-                    error_state.changed.notify_all();
-                }
-            },
+            move |error| failed(&error_state, epoch, error.to_string()),
             None,
         )
         .context("opening audio output stream")
+}
+
+/// Writes what is played next. `ahead` is how long until the first of it is heard.
+fn fill<T: Copy>(
+    state: &AudioInner,
+    epoch: u64,
+    data: &mut [T],
+    (channels, rate, ahead): (usize, u32, Duration),
+    from_sample: impl Fn(T) -> f32,
+    to_sample: impl Fn(f32) -> T,
+) {
+    if state.stream_epoch.load(Ordering::Acquire) != epoch {
+        for sample in data.iter_mut() {
+            *sample = to_sample(0.0)
+        }
+        return;
+    }
+    if let Ok(mut queue) = state.state.try_lock() {
+        if !queue.stream_open || state.stream_epoch.load(Ordering::Acquire) != epoch {
+            for sample in data.iter_mut() {
+                *sample = to_sample(0.0)
+            }
+            return;
+        }
+        state.callback_buffers.fetch_add(1, Ordering::Relaxed);
+        state
+            .callback_frames
+            .fetch_add((data.len() / channels) as u64, Ordering::Relaxed);
+        let mut power = 0.0;
+        if !queue.paused && !queue.queue.is_empty() {
+            queue.heard = Some(Instant::now() + tail(ahead, data.len() / channels, rate));
+        }
+        for frame in data.chunks_mut(channels) {
+            let value = if queue.paused {
+                0.0
+            } else if let Some(entry) = queue.queue.pop_front() {
+                state
+                    .current_sentence
+                    .store(entry.sentence as usize, Ordering::Relaxed);
+                state
+                    .current_unit
+                    .store(entry.unit as usize, Ordering::Relaxed);
+                from_sample(to_sample(entry.sample as f32 / 32768.0))
+            } else {
+                0.0
+            };
+            power += value * value;
+            for sample in frame {
+                *sample = to_sample(value)
+            }
+        }
+        queue.rms = (power / data.len().div_ceil(channels).max(1) as f32).sqrt();
+        drop(queue);
+    } else {
+        state.callback_contention.fetch_add(1, Ordering::Relaxed);
+        for sample in data.iter_mut() {
+            *sample = to_sample(0.0)
+        }
+    }
+    state.changed.notify_one();
+}
+
+/// The device stopped working, unless it only was late.
+fn failed(state: &AudioInner, epoch: u64, message: String) {
+    if state.stream_epoch.load(Ordering::Acquire) != epoch {
+        return;
+    }
+    if !state
+        .state
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .stream_open
+        || state.stream_epoch.load(Ordering::Acquire) != epoch
+    {
+        return;
+    }
+    let recoverable = message.to_ascii_lowercase().contains("underrun")
+        || message.to_ascii_lowercase().contains("overrun");
+    let first = state.callback_errors.fetch_add(1, Ordering::Relaxed) == 0;
+    if recoverable {
+        if first {
+            tracing::warn!(%message,"recoverable CPAL audio underrun")
+        }
+    } else {
+        *state
+            .fatal_error
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(message.clone());
+        if !state.fatal_reported.swap(true, Ordering::Relaxed) {
+            tracing::error!(%message,"fatal CPAL audio backend error")
+        }
+        let mut audio = state
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        audio.queue.clear();
+        audio.producer_done = true;
+        drop(audio);
+        state.changed.notify_all();
+    }
 }
 
 pub(crate) fn resample(input: &[i16], input_rate: u32, output_rate: u32) -> Vec<i16> {
@@ -638,4 +979,69 @@ pub(crate) fn resample(input: &[i16], input_rate: u32, output_rate: u32) -> Vec<
         out.push((a * (1.0 - frac) + b * frac).round() as i16)
     }
     out
+}
+
+#[cfg(test)]
+mod start_tests {
+    use super::*;
+
+    #[test]
+    fn the_last_word_is_heard_before_the_output_closes() {
+        let (audio, soon) = (AudioOutput::new(), Duration::from_millis(120));
+        let wait = |heard: Instant| {
+            audio.replace(4);
+            audio.finish(4);
+            audio.inner.state.lock().unwrap().heard = Some(heard);
+            let from = Instant::now();
+            audio.wait_drained(4).unwrap();
+            from.elapsed()
+        };
+        assert!(wait(Instant::now() + soon) >= soon - Duration::from_millis(5));
+        // Stop does not wait for it.
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(soon);
+                audio.stop(5);
+            });
+            assert!(wait(Instant::now() + Duration::from_secs(20)) < Duration::from_secs(10));
+        });
+        let ms = Duration::from_millis;
+        assert_eq!(tail(ms(0), 4_800, 48_000), ms(200));
+        assert_eq!(tail(ms(500), 4_800, 48_000), ms(600));
+        assert_eq!(tail(ms(60_000), 4_800, 48_000), ms(3_100));
+    }
+
+    #[test]
+    fn the_silence_after_a_piece_becomes_a_short_pause() {
+        let audio = AudioOutput::with_second();
+        audio.inner.rate.store(1_000, Ordering::Relaxed);
+        let fill = |samples: &[i16]| {
+            let queue = samples.iter().map(|&sample| TaggedSample {
+                sample,
+                sentence: 0,
+                unit: 0,
+            });
+            audio.inner.state.lock().unwrap().queue = queue.collect();
+            audio.drop_silence_at_the_end();
+            audio.queued()
+        };
+        let mut piece = vec![3_000; 500];
+        piece.extend([20; 60]);
+        assert_eq!(fill(&piece), 560, "shorter than the pause");
+        piece.extend([20; 400]);
+        assert_eq!(fill(&piece), 500 + PAUSE_MS);
+        assert_eq!(fill(&[]), 0);
+    }
+
+    #[test]
+    fn only_the_silence_before_the_first_word_is_left_out() {
+        let mut voice = vec![20; 8_000];
+        assert_eq!(first_sound(&voice, 24_000), None);
+        voice.extend([-4_000; 100]);
+        voice.extend([0; 9_000]);
+        // 60 ms of what is before it stay.
+        assert_eq!(first_sound(&voice, 24_000), Some(8_000 - 1_440));
+        assert_eq!(first_sound(&voice[7_900..], 24_000), Some(0));
+        assert_eq!(first_sound(&[i16::MIN], 24_000), Some(0));
+    }
 }

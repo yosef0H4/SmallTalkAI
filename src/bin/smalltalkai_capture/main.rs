@@ -22,7 +22,7 @@ use smalltalkai::config::{AppConfig, CleanupConfig, ModelSelectionMode};
 use smalltalkai::infer::chunks::speech_has_ended;
 use smalltalkai::infer::chunks::transcribe_pcm_chunks;
 use smalltalkai::localization::tr;
-use smalltalkai::subtitles::{self, Subtitles};
+use smalltalkai::subtitles::{self, Listening, Subtitles, Words};
 use std::collections::HashSet;
 use std::fs;
 use std::path::PathBuf;
@@ -132,7 +132,7 @@ enum BackgroundResult {
         result: Result<(String, Option<(f64, Duration)>), String>,
     },
     Download(downloads::News),
-    Subtitles(subtitles::News),
+    Subtitles(Words, subtitles::News),
 }
 
 #[derive(Default)]
@@ -190,7 +190,7 @@ struct ControlContext<'a> {
     delivering: &'a mut HashSet<u64>,
     last_delivery: &'a mut LastDeliveryCache,
     shutting_down: &'a mut bool,
-    subtitles: &'a mut Option<Subtitles>,
+    subtitles: &'a mut Listening,
 }
 
 struct BackgroundContext<'a> {
@@ -209,7 +209,7 @@ struct BackgroundContext<'a> {
     cleaning: &'a mut HashSet<u64>,
     delivering: &'a mut HashSet<u64>,
     cancel_generation: &'a AtomicU64,
-    subtitles: &'a mut Option<Subtitles>,
+    subtitles: &'a mut Listening,
 }
 
 /// A client that asked for events before there were any. Holding its reply lets it
@@ -370,7 +370,7 @@ fn main() -> Result<()> {
     let mut delivering = HashSet::<u64>::new();
     let mut last_delivery = LastDeliveryCache::default();
     let mut shutting_down = false;
-    let mut subtitles: Option<Subtitles> = None;
+    let mut subtitles = Listening::default();
     let mut preferred_detected_notice_sent = false;
     let mut device_recovery: Option<DeviceRecovery> = None;
     let mut watchdog_countdown: Option<u64> = None;
@@ -449,9 +449,7 @@ fn main() -> Result<()> {
                     }
                     AudioEvent::DeviceTopologyChanged => {
                         tracing::debug!("audio endpoint topology changed");
-                        if let Some(subtitles) = &subtitles {
-                            subtitles.sound_changed();
-                        }
+                        subtitles.running().for_each(Subtitles::sound_changed);
                         if device_recovery.is_none() {
                             device_recovery = Some(DeviceRecovery::new(Instant::now()));
                         }

@@ -103,6 +103,11 @@ class SetupActivity : RuneActivity() {
 
     private fun receive(intent: Intent) {
         if (intent.action == KEYBOARD) Native.bring("keyboard", "", "", 2)
+        if (intent.action == MODELS) Native.bring("models", "", "", 2)
+        if (intent.action == OCR_MODELS) Native.bring("ocr-models", "", "", 2)
+        if (intent.action == VOICES) Native.bring("voices", "", "", 2)
+        if (intent.action == TALK) Native.bring("talk", "", "", 2)
+        if (intent.action == SENTENCES) Native.bring("sentences", "", "", 2)
         if (intent.action == READER) Native.bring("show", "", "", 2)
         if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
         val streams = when (intent.action) {
@@ -191,6 +196,13 @@ class SetupActivity : RuneActivity() {
             private set
         /** Opens the keyboard's page. */
         const val KEYBOARD = "ai.smalltalk.android.KEYBOARD"
+        /** Opens the speech models. */
+        const val MODELS = "ai.smalltalk.android.MODELS"
+        const val OCR_MODELS = "ai.smalltalk.android.OCR_MODELS"
+        const val VOICES = "ai.smalltalk.android.VOICES"
+        /** Opens the page of Type to talk. */
+        const val TALK = "ai.smalltalk.android.TALK"
+        const val SENTENCES = "ai.smalltalk.android.SENTENCES"
         const val READER = "ai.smalltalk.android.READER"
         private const val LARGEST = 1 shl 20
         // Rune keeps the numbers from 1000 up for itself.

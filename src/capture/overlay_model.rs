@@ -21,12 +21,16 @@ pub const BAR_COUNT: usize = 10;
 pub enum OverlayPrimary {
     Hidden,
     Recording,
+    /// The computer's voice is heard, in reading aloud or from the typing box.
+    Speaking,
     Transcribing,
     Typing,
     Cleaning,
     PreparingClipboard,
     Pasting,
     WaitingForPaste,
+    ClipboardBusy,
+    AppNotReady,
     WaitingForKeys,
 }
 
@@ -39,6 +43,8 @@ impl OverlayPrimary {
             DeliveryPhase::PreparingClipboard => Self::PreparingClipboard,
             DeliveryPhase::Pasting => Self::Pasting,
             DeliveryPhase::WaitingForPaste => Self::WaitingForPaste,
+            DeliveryPhase::ClipboardBusy => Self::ClipboardBusy,
+            DeliveryPhase::AppNotReady => Self::AppNotReady,
         }
     }
 }
@@ -239,11 +245,12 @@ impl OverlayContent {
     }
 }
 
-/// One tooltip's content. A recording always carries its voice bars; the
+/// One tooltip's content. A recording and speech always carry their voice bars; the
 /// notice, transcript and shortcuts sit below them and never replace them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OverlayView {
-    pub recording: bool,
+    /// Whether the bars are shown, and whose voice they follow.
+    pub bars: Option<Voice>,
     /// AI and screen privacy indicators beside the bars.
     pub indicators: String,
     /// Localized phase text when not recording.
@@ -255,6 +262,13 @@ pub struct OverlayView {
     pub look: Look,
 }
 
+/// Whose voice the bars follow.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Voice {
+    Microphone,
+    Computer,
+}
+
 impl OverlayView {
     pub fn new(
         primary: OverlayPrimary,
@@ -262,10 +276,14 @@ impl OverlayView {
         indicators: RecordingIndicators,
         locale: Locale,
     ) -> Self {
-        let recording = primary == OverlayPrimary::Recording;
+        let bars = match primary {
+            OverlayPrimary::Recording => Some(Voice::Microphone),
+            OverlayPrimary::Speaking => Some(Voice::Computer),
+            _ => None,
+        };
         Self {
-            recording,
-            indicators: if recording {
+            bars,
+            indicators: if bars == Some(Voice::Microphone) {
                 indicator_text(indicators, locale)
             } else {
                 String::new()
@@ -295,7 +313,7 @@ impl OverlayView {
     }
 
     pub fn is_empty(&self) -> bool {
-        !self.recording
+        self.bars.is_none()
             && self.status.is_empty()
             && self.notice.is_none()
             && self.transcript.is_empty()
@@ -305,8 +323,12 @@ impl OverlayView {
     /// The same content as plain text, with block glyphs for the bars.
     pub fn text(&self, levels: &VisualizerLevels) -> String {
         let mut header = self.status.clone();
-        if self.recording {
-            header = format!("🎙{} {}", self.indicators, ascii_visualizer(levels));
+        if let Some(voice) = self.bars {
+            let icon = match voice {
+                Voice::Microphone => "🎙",
+                Voice::Computer => "🔊",
+            };
+            header = format!("{icon}{} {}", self.indicators, ascii_visualizer(levels));
             if self.locale == Locale::Ar {
                 header = format!("\u{2066}{header}\u{2069}");
             }
@@ -339,13 +361,17 @@ fn indicator_text(indicators: RecordingIndicators, locale: Locale) -> String {
 
 fn status_key(primary: OverlayPrimary) -> Option<&'static str> {
     Some(match primary {
-        OverlayPrimary::Hidden | OverlayPrimary::Recording => return None,
+        OverlayPrimary::Hidden | OverlayPrimary::Recording | OverlayPrimary::Speaking => {
+            return None
+        }
         OverlayPrimary::Transcribing => "overlay.transcribing",
         OverlayPrimary::Typing => "overlay.typing",
         OverlayPrimary::Cleaning => "overlay.cleaning",
         OverlayPrimary::PreparingClipboard => "overlay.preparingClipboard",
         OverlayPrimary::Pasting => "overlay.pasting",
         OverlayPrimary::WaitingForPaste => "overlay.waitingForPaste",
+        OverlayPrimary::ClipboardBusy => "overlay.clipboardBusy",
+        OverlayPrimary::AppNotReady => "overlay.appNotReady",
         OverlayPrimary::WaitingForKeys => "overlay.waitingForKeys",
     })
 }
@@ -563,6 +589,16 @@ mod tests {
                 "overlay.waitingForPaste",
             ),
             (
+                DeliveryPhase::ClipboardBusy,
+                OverlayPrimary::ClipboardBusy,
+                "overlay.clipboardBusy",
+            ),
+            (
+                DeliveryPhase::AppNotReady,
+                OverlayPrimary::AppNotReady,
+                "overlay.appNotReady",
+            ),
+            (
                 DeliveryPhase::WaitingForKeys,
                 OverlayPrimary::WaitingForKeys,
                 "overlay.waitingForKeys",
@@ -661,7 +697,11 @@ mod tests {
                 };
                 content.apply(OverlayCommand::StartRecording(Default::default()), now);
                 let view = content.view(false);
-                assert!(view.recording && view.notice.is_none() && view.status.is_empty());
+                assert!(
+                    view.bars == Some(Voice::Microphone)
+                        && view.notice.is_none()
+                        && view.status.is_empty()
+                );
                 for command in [
                     OverlayCommand::Notify {
                         level,
@@ -675,7 +715,7 @@ mod tests {
                 ] {
                     content.apply(command, now);
                     let view = content.view(false);
-                    assert!(view.recording);
+                    assert!(view.bars.is_some());
                     assert_eq!(
                         view.notice,
                         Some((level, "Microphone changed".to_owned())),
@@ -714,7 +754,7 @@ mod tests {
             &empty_visualizer_levels(),
             RecordingIndicators::default(),
         );
-        assert!(text.contains("Writing"));
+        assert!(text.contains("Transcribing"));
         assert!(text.contains("Loading speech model..."));
     }
 

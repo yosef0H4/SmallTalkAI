@@ -9,4 +9,7 @@
     </style>
     <color name="face">#383746</color>
     <color name="blue">#3B7AB8</color>
+    <color name="ink">#F7F3EA</color>
+    <color name="hi">#6D6B80</color>
+    <color name="dk">#101018</color>
 </resources>

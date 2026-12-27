@@ -24,6 +24,18 @@ fn test_recording(session_id: u64) -> Recording {
 }
 
 #[test]
+fn a_model_for_every_language_is_announced_in_whole_words() {
+    assert_eq!(
+        speech_lifecycle_notice("ready", "en-US"),
+        "English is ready"
+    );
+    for language in ["", "auto"] {
+        assert_eq!(speech_lifecycle_notice("loading", language), "Loading…");
+        assert_eq!(speech_lifecycle_notice("ready", language), "Ready");
+    }
+}
+
+#[test]
 fn stop_grace_keeps_final_samples_and_duplicate_stop_does_not_extend_deadline() {
     let now = Instant::now();
     let mut recording = test_recording(1);
@@ -345,7 +357,7 @@ fn cleanup_failures_explain_the_actionable_reason() {
     );
     assert!(
         cleanup_failure_notice("cleanup provider returned HTTP 401", 30_000)
-            .contains("did not accept your key")
+            .contains("did not accept your API key")
     );
     assert!(
         cleanup_failure_notice("cleanup output reached the configured token limit", 30_000)
@@ -364,7 +376,7 @@ fn localized_notices_keep_identity_and_terminal_metadata() {
         event.values.get("terminal").map(String::as_str),
         Some("true")
     );
-    assert_eq!(event.text, "I heard nothing");
+    assert_eq!(event.text, "No speech detected");
     let response = message_response(true, "capture.modelTestQueued");
     assert_eq!(
         response.values.get("message_id").map(String::as_str),
@@ -377,7 +389,8 @@ fn screenshot_progress_is_nonterminal_but_recording_failures_are_terminal() {
     let screenshot = notice_event_for_session(NoticeLevel::Info, "Screen context requested", 42);
     assert!(!screenshot.values.contains_key("terminal"));
 
-    let no_speech = terminal_notice_event_for_session(NoticeLevel::Warning, "I heard nothing", 42);
+    let no_speech =
+        terminal_notice_event_for_session(NoticeLevel::Warning, "No speech detected", 42);
     assert_eq!(
         no_speech.values.get("terminal").map(String::as_str),
         Some("true")

@@ -1,3 +1,7 @@
+//! The dictation bar on Linux: a Wayland layer, or an X11 window where there are no layers.
+#[path = "overlay_x11.rs"]
+mod x11;
+
 use super::overlay_model::{OverlayCommand, OverlayContent, OverlayView};
 use super::overlay_panel::{Panel, Repaint, Shown};
 pub(super) use super::overlay_render::render_preview;
@@ -64,7 +68,7 @@ impl OverlayHandle {
             .name("smalltalkai-linux-overlay".to_owned())
             .spawn(move || {
                 if let Err(error) = overlay_thread(rx, thread_waveform) {
-                    tracing::warn!(%error, "linux layer-shell overlay disabled");
+                    tracing::warn!(%error, "linux overlay disabled");
                 }
             })
             .context("spawning linux overlay thread")?;
@@ -140,12 +144,11 @@ fn watch_system_theme(tx: Weak<channel::Sender<OverlayCommand>>) {
 }
 
 fn overlay_thread(rx: channel::Channel<OverlayCommand>, waveform: Arc<AtomicU32>) -> Result<()> {
-    if std::env::var_os("WAYLAND_DISPLAY").is_none() {
-        anyhow::bail!("WAYLAND_DISPLAY is not set");
-    }
-
     // Register the bundled font before any Pango layout is created.
     super::overlay_font::ensure_registered();
+    if !crate::common::x11_layer::wayland_has_layers() {
+        return x11::run(rx, &waveform);
+    }
 
     let conn = Connection::connect_to_env().context("connecting to Wayland compositor")?;
     let (globals, event_queue) = registry_queue_init(&conn).context("initializing registry")?;
@@ -211,6 +214,22 @@ fn overlay_thread(rx: channel::Channel<OverlayCommand>, waveform: Arc<AtomicU32>
     Ok(())
 }
 
+/// How long nothing changes without an event.
+fn next_change(content: &OverlayContent, view: &OverlayView) -> Option<Duration> {
+    if view.is_empty() {
+        return None;
+    }
+    let notice = content.notice_deadline().map(|deadline| {
+        deadline
+            .saturating_duration_since(Instant::now())
+            .max(Duration::from_millis(1))
+    });
+    [view.bars.is_some().then_some(FRAME), notice]
+        .into_iter()
+        .flatten()
+        .min()
+}
+
 struct LayerOverlay {
     registry_state: RegistryState,
     output_state: OutputState,
@@ -256,23 +275,15 @@ impl LayerOverlay {
     }
 
     fn next_tick(&self) -> Option<Duration> {
-        if self.view.is_empty() {
-            return None;
-        }
-        let now = Instant::now();
-        let until = |deadline: Instant| {
-            deadline
-                .saturating_duration_since(now)
-                .max(Duration::from_millis(1))
-        };
-        [
-            self.view.recording.then_some(FRAME),
-            self.content.notice_deadline().map(until),
-            self.recreate_after.map(until),
-        ]
-        .into_iter()
-        .flatten()
-        .min()
+        let retry = self
+            .recreate_after
+            .map(|at| at.saturating_duration_since(Instant::now()));
+        let retry = retry.filter(|_| !self.view.is_empty());
+        let retry = retry.map(|wait| wait.max(Duration::from_millis(1)));
+        [next_change(&self.content, &self.view), retry]
+            .into_iter()
+            .flatten()
+            .min()
     }
 
     fn arm_timer(&mut self) {

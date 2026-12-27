@@ -17,13 +17,27 @@ impl App {
         generation: u64,
         mode: Option<ProcessingMode>,
     ) -> Result<String> {
+        let (config, session, sentence) = self.plan_text(source, &text, generation, mode)?;
+        self.show_hud();
+        let app = self.clone();
+        std::thread::spawn(move || app.run_session(config, session, sentence));
+        Ok(format!("Reading started · {}", text_preview(&text)))
+    }
+    /// Picks the voice, splits the text and makes it the current reading. `run_session` speaks it.
+    pub(crate) fn plan_text(
+        &self,
+        source: String,
+        text: &str,
+        generation: u64,
+        mode: Option<ProcessingMode>,
+    ) -> Result<(AppConfig, Session, usize)> {
         self.show_read_phase(generation, "detecting_language");
         let mut saved = self.inner.store.load()?;
         if let Some(mode) = mode {
             saved.speech.processing_mode = mode;
         }
         let config =
-            saved.routed_text(&text, self.inner.route_language.lock().unwrap().as_deref())?;
+            saved.routed_text(text, self.inner.route_language.lock().unwrap().as_deref())?;
         if saved.speech.selection.mode == reader_core::routing::SelectionMode::AutoDetect {
             *self.inner.route_language.lock().unwrap() = Some(config.speech.language.clone());
         }
@@ -40,7 +54,7 @@ impl App {
                 activity.set(generation, "synthesizing");
             }
         }
-        let units = plan_speech(&text, config.speech.processing_mode)?;
+        let units = plan_speech(text, config.speech.processing_mode)?;
         let lifecycle = self
             .inner
             .pause_lifecycle_gate
@@ -84,6 +98,7 @@ impl App {
         let job_id = Uuid::new_v4().to_string();
         let sentence = units.first().map(|u| u.sentence_index).unwrap_or(0);
         let session = Session {
+            kept: None,
             job_id: job_id.clone(),
             generation,
             source: source.clone(),
@@ -92,14 +107,12 @@ impl App {
         };
         *self.inner.session.lock().unwrap() = Some(session.clone());
         drop(lifecycle);
-        self.show_hud();
-        let app = self.clone();
-        std::thread::spawn(move || app.run_session(config, session, sentence));
-        Ok(format!("Reading started · {}", text_preview(&text)))
+        Ok((config, session, sentence))
     }
     pub(crate) fn run_session(&self, config: AppConfig, session: Session, from_sentence: usize) {
         let start = Instant::now();
         let mut failure = None;
+        let mut lead = config.playback.lead_ms;
         let first_unit = session
             .units
             .iter()
@@ -144,11 +157,14 @@ impl App {
                 .desktop_priority_waiters
                 .fetch_add(1, Ordering::AcqRel);
             let _desktop_priority = DesktopTtsPriority(&self.inner.tts.desktop_priority_waiters);
-            if let Err(error) = self
-                .inner
-                .tts
-                .synthesize(self, &unit_config, &session, unit)
-            {
+            if lead > 0 {
+                if let Err(error) = self.push_silence(&config, &session, unit, lead) {
+                    failure = Some(error.to_string());
+                    break;
+                }
+                lead = 0;
+            }
+            if let Err(error) = self.speak_unit(&unit_config, &session, unit) {
                 if self.inner.generation.accepts(session.generation) {
                     failure = Some(error.to_string())
                 };
@@ -166,25 +182,17 @@ impl App {
                 .get(index + 1)
                 .is_some_and(|next| next.sentence_index != unit.sentence_index)
             {
-                let gap_samples = self.inner.audio.output_rate() as usize
-                    * config.playback.sentence_gap_ms as usize
-                    / 1000;
-                if gap_samples > 0 {
-                    let silence = vec![0; gap_samples];
-                    if let Err(error) = self.inner.audio.push(
-                        AudioFrame {
-                            generation: session.generation,
-                            sentence: unit.sentence_index as u32,
-                            unit: unit.unit_index as u32,
-                            samples: &silence,
-                        },
-                        &config.playback,
-                        || self.inner.generation.accepts(session.generation),
-                    ) {
-                        failure = Some(error.to_string());
-                        break;
-                    }
+                let gap = config.playback.sentence_gap_ms;
+                if let Err(error) = self.push_silence(&config, &session, unit, gap) {
+                    failure = Some(error.to_string());
+                    break;
                 }
+            }
+        }
+        let whole = failure.is_none() && self.inner.generation.accepts(session.generation);
+        if let Some(phrase) = session.kept.as_ref().filter(|_| whole) {
+            if let Err(error) = phrase.finish() {
+                tracing::debug!(%error, "the sentence was not kept");
             }
         }
         self.inner.audio.finish(session.generation);
@@ -224,7 +232,114 @@ impl App {
         }
         tracing::info!(elapsed_ms=start.elapsed().as_millis(),source=%session.source,generation=session.generation,"reading producer finished");
     }
+    /// Speaks one part of a text, from its kept sound if there is one.
+    fn speak_unit(&self, config: &AppConfig, session: &Session, unit: &SpeechUnit) -> Result<()> {
+        let part = session.kept.as_ref().map(|phrase| {
+            let text =
+                reader_core::launch::prepare_speech_text(config, &unit.text, unit.starts_in_code);
+            phrase.part(config, &text)
+        });
+        let Some(part) = part else {
+            return self
+                .inner
+                .tts
+                .synthesize(self, config, session, unit, |_, _| {});
+        };
+        if let Some((samples, rate)) = reader_core::phrases::load(&part) {
+            return self.play_samples(config, session, unit, &samples, rate);
+        }
+        // When an online voice fails, another one may speak, but that one is not kept.
+        let mut only = config.clone();
+        only.speech.fallback_to_local = false;
+        let mut made = (Vec::new(), 0);
+        let tts = &self.inner.tts;
+        let spoken = tts.synthesize(self, &only, session, unit, |samples, rate| {
+            made.0.extend_from_slice(samples);
+            made.1 = rate;
+        });
+        if spoken.is_err()
+            && made.1 == 0
+            && config.speech.fallback_to_local
+            && matches!(
+                config.speech.provider,
+                SpeechProvider::OpenAiCompatible { .. }
+            )
+        {
+            return tts.synthesize(self, config, session, unit, |_, _| {});
+        }
+        spoken?;
+        if made.1 > 0 && self.inner.generation.accepts(session.generation) {
+            if let Err(error) = reader_core::phrases::store(&part, &made.0, made.1) {
+                tracing::debug!(%error, "the sentence was not kept");
+            }
+        }
+        Ok(())
+    }
+    /// Plays a piece of speech as part of the current reading.
+    pub(crate) fn play_samples(
+        &self,
+        config: &AppConfig,
+        session: &Session,
+        unit: &SpeechUnit,
+        samples: &[i16],
+        rate: u32,
+    ) -> Result<()> {
+        let current = || self.inner.generation.accepts(session.generation);
+        let audio = &self.inner.audio;
+        if !audio.open(&config.playback, session.generation, &current)? {
+            return Ok(());
+        }
+        let samples = resample(samples, rate, audio.output_rate());
+        let (sentence, unit) = chunk_stream::tags(unit);
+        audio.push(
+            AudioFrame {
+                generation: session.generation,
+                sentence,
+                unit,
+                samples: &samples,
+            },
+            &config.playback,
+            current,
+        )?;
+        if !samples.is_empty() && current() {
+            let mut activity = self.inner.activity.lock().unwrap();
+            if activity.generation == session.generation {
+                if activity.phase == "paused" {
+                    activity.before_pause = "reading";
+                } else {
+                    activity.set(session.generation, "reading");
+                }
+            }
+        }
+        Ok(())
+    }
+    fn push_silence(
+        &self,
+        config: &AppConfig,
+        session: &Session,
+        unit: &SpeechUnit,
+        milliseconds: u16,
+    ) -> Result<()> {
+        let samples = self.inner.audio.output_rate() as usize * usize::from(milliseconds) / 1000;
+        if samples == 0 {
+            return Ok(());
+        }
+        let (sentence, unit) = chunk_stream::tags(unit);
+        self.inner.audio.push_all(
+            AudioFrame {
+                generation: session.generation,
+                sentence,
+                unit,
+                samples: &vec![0; samples],
+            },
+            &config.playback,
+            || self.inner.generation.accepts(session.generation),
+        )
+    }
     pub(crate) fn schedule_unload(&self, seconds: u16, generation: u64) {
+        self.unload_after(Duration::from_secs(u64::from(seconds)), generation);
+    }
+    fn unload_after(&self, wait: Duration, generation: u64) {
         let lifecycle = self
             .inner
             .pause_lifecycle_gate
@@ -242,7 +357,7 @@ impl App {
             return;
         };
         let lease = self.inner.idle_lease_epoch.fetch_add(1, Ordering::AcqRel) + 1;
-        let deadline = Instant::now() + Duration::from_secs(u64::from(seconds));
+        let deadline = Instant::now() + wait;
         *self
             .inner
             .idle_deadline
@@ -250,6 +365,13 @@ impl App {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(deadline);
         let worker = Arc::clone(&self.inner);
         self.inner.idle_timer.schedule(deadline, move || {
+            if worker.idle_lease_epoch.load(Ordering::Acquire) != lease {
+                return;
+            }
+            if let Some(wait) = worker.tts.kept_for_window() {
+                App { inner: worker }.unload_after(wait, generation);
+                return;
+            }
             let lifecycle = worker
                 .pause_lifecycle_gate
                 .lock()
@@ -421,14 +543,7 @@ impl App {
                 current: &current,
             },
             |_, pcm, rate| {
-                if !pcm.is_empty()
-                    && audio.open(
-                        playback.output_device.as_deref(),
-                        playback.max_buffer_seconds,
-                        generation,
-                        &current,
-                    )?
-                {
+                if !pcm.is_empty() && audio.open(&playback, generation, &current)? {
                     let samples = resample(pcm, rate, audio.output_rate());
                     audio.push(
                         AudioFrame {

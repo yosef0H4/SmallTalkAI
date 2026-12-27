@@ -719,7 +719,7 @@ impl Tooltip {
         if !self.visible || now >= self.next_frame {
             self.present(now);
             self.last_frame = now;
-            let pace = if self.view.recording || now < self.pointer_moved + 10 * FRAME {
+            let pace = if self.view.bars.is_some() || now < self.pointer_moved + 10 * FRAME {
                 FRAME
             } else {
                 RESTING

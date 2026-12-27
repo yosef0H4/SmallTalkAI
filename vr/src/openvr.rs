@@ -91,6 +91,7 @@ impl RawEvent {
     }
 }
 
+#[cfg(windows)]
 #[repr(C)]
 struct Texture {
     handle: *mut c_void,

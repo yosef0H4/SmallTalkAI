@@ -4,7 +4,7 @@ use reader_core::routing;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-fn stt_runtime_path(runtime: &routing::Runtime) -> Option<PathBuf> {
+pub(crate) fn stt_runtime_path(runtime: &routing::Runtime) -> Option<PathBuf> {
     runtime.asset.as_deref().map(crate::assets::directory)
 }
 
@@ -19,7 +19,7 @@ pub fn catalog_stt_runtime_path(path: &Path) -> bool {
 
 /// Catalog entry for a dictation runtime directory. A copy downloaded before
 /// the app bundled that runtime still counts.
-fn stt_runtime_at<'a>(
+pub(crate) fn stt_runtime_at<'a>(
     registry: &'a routing::Registry,
     path: &Path,
 ) -> Option<&'a routing::Runtime> {
@@ -106,41 +106,97 @@ pub fn scan_webgpu_adapters() -> Vec<Value> {
             entry.id == "sherpa-webgpu" && routing::runtime_installed(entry, &crate::assets::root())
         })
         .and_then(webgpu_adapter_inventory)
+        .map(|found| {
+            let real: Vec<_> = crate::infer::parakeet_native::vulkan_adapters()
+                .iter()
+                .map(|card| (u64::from(card.vendor_id), u64::from(card.device_id)))
+                .collect();
+            each_card_once(found, &real)
+        })
         .unwrap_or_default()
 }
 
-pub(crate) fn apply_first_run_runtimes() -> anyhow::Result<()> {
-    use crate::config::InferenceDevice;
-    use routing::{Device, Feature};
-
-    let dedicated = crate::infer::parakeet_native::vulkan_adapters()
-        .iter()
-        .any(|adapter| adapter.kind == 1);
-    let registry = routing::registry();
-    let root = crate::assets::root();
-    let available = |id| {
-        registry
-            .runtimes
+/// Windows lists a card again for a virtual screen that is drawn on it. It stays in the list as
+/// often as it is in the computer, which `real` tells by vendor and device.
+fn each_card_once(found: Vec<Value>, real: &[(u64, u64)]) -> Vec<Value> {
+    let mut kept: Vec<Value> = Vec::new();
+    for card in found {
+        let same = |other: &Value| {
+            ["vendor_id", "device_id", "name"]
+                .iter()
+                .all(|key| other[*key] == card[*key])
+        };
+        let id = (card["vendor_id"].as_u64(), card["device_id"].as_u64());
+        let there = real
             .iter()
-            .find(|runtime| runtime.id == id && routing::runtime_installed(runtime, &root))
+            .filter(|(vendor, device)| id == (Some(*vendor), Some(*device)))
+            .count();
+        if kept.iter().filter(|other| same(other)).count() < there.max(1) {
+            kept.push(card);
+        }
+    }
+    kept
+}
+
+/// What the engines on this computer can use.
+struct Fit {
+    /// The folder of the Vulkan engine for dictation, when there is a graphics card for it.
+    vulkan: Option<Option<PathBuf>>,
+    /// Reading aloud works on the graphics card.
+    webgpu: bool,
+}
+/// Picks the graphics card for speech, once per computer and before the first model is used: voices
+/// and dictation are faster there and leave the CPU free. Text in pictures stays on the
+/// processor, which is as quick for one picture and needs no video memory.
+pub(crate) fn fit_computer() -> anyhow::Result<()> {
+    if AppConfig::load()?.general.fitted {
+        return Ok(());
+    }
+    // A phone's processor is the better choice for all of it.
+    let fit = if cfg!(target_os = "android") {
+        Fit {
+            vulkan: None,
+            webgpu: false,
+        }
+    } else {
+        let registry = routing::registry();
+        let root = crate::assets::root();
+        let available = |id| {
+            registry
+                .runtimes
+                .iter()
+                .find(|runtime| runtime.id == id && routing::runtime_installed(runtime, &root))
+        };
+        let dedicated = crate::infer::parakeet_native::vulkan_adapters()
+            .iter()
+            .any(|adapter| adapter.kind == 1);
+        let vulkan = available("parakeet-vulkan").and_then(stt_runtime_path);
+        let any = vulkan.is_some() || available("crispasr-vulkan").is_some();
+        Fit {
+            vulkan: (dedicated && any).then_some(vulkan),
+            webgpu: available("sherpa-webgpu").is_some_and(webgpu_ready),
+        }
     };
     AppConfig::update(|app| {
         if std::mem::replace(&mut app.general.fitted, true) {
             return Ok(());
         }
-        // A phone's processor is the better choice, and an X11 desktop has no shortcut portal.
-        if cfg!(target_os = "android") {
-            return Ok(());
-        }
+        // An X11 desktop has no shortcut portal.
         if std::env::var("XDG_SESSION_TYPE").is_ok_and(|kind| kind == "x11") {
             app.general.linux_hotkey_backend = crate::config::LinuxHotkeyBackend::X11;
         }
-        if dedicated {
-            let vulkan = available("parakeet-vulkan").and_then(stt_runtime_path);
-            if vulkan.is_some() || available("crispasr-vulkan").is_some() {
-                app.speech.inference_device = InferenceDevice::Gpu;
-            }
-            if let Some(path) = vulkan {
+        if !cfg!(target_os = "android") {
+            fit.apply(app);
+        }
+        Ok(())
+    })
+}
+impl Fit {
+    fn apply(self, app: &mut AppConfig) {
+        use routing::{Device, Feature};
+        if let Some(folder) = self.vulkan {
+            app.speech.inference_device = crate::config::InferenceDevice::Gpu;
+            if let Some(path) = folder {
                 app.speech.runtime_dir = path.to_string_lossy().into_owned();
             }
         }
@@ -153,13 +209,11 @@ pub(crate) fn apply_first_run_runtimes() -> anyhow::Result<()> {
             if binding.runtime.as_deref().is_some_and(|id| id != cpu_id) {
                 continue;
             }
-            let webgpu =
-                feature == Feature::Tts && available("sherpa-webgpu").is_some_and(webgpu_ready);
+            let webgpu = feature == Feature::Tts && self.webgpu;
             binding.runtime = Some(if webgpu { "sherpa-webgpu" } else { cpu_id }.into());
             binding.device = if webgpu { Device::Gpu } else { Device::Cpu };
         }
-        Ok(())
-    })
+    }
 }
 pub fn stt_runtime(config: &AppConfig, language: &str) -> Option<PathBuf> {
     let language_runtime = config
@@ -239,13 +293,12 @@ pub fn choose_runtime(id: &str) -> anyhow::Result<bool> {
     }
     AppConfig::update(|config| {
         let config = &mut config.reading;
-        let selection = match runtime.feature {
-            routing::Feature::Tts => &mut config.speech.selection,
-            routing::Feature::Ocr => &mut config.ocr.selection,
-            routing::Feature::Stt => unreachable!(),
-        };
-        let bindings =
-            std::iter::once(&mut selection.single).chain(selection.languages.values_mut());
+        let bindings = config
+            .selections_mut()
+            .filter(|(feature, _)| *feature == runtime.feature)
+            .flat_map(|(_, selection)| {
+                std::iter::once(&mut selection.single).chain(selection.languages.values_mut())
+            });
         for binding in bindings {
             if let Some(model) = registry
                 .models
@@ -331,8 +384,11 @@ fn best_stt_runtime<'a>(
 }
 
 /// The folder of the engine that subtitles run on, and the graphics card for it.
-pub fn subtitles_runtime(config: &AppConfig, model: &str) -> Option<(PathBuf, Option<String>)> {
-    let subtitles = &config.subtitles;
+pub fn subtitles_runtime(
+    config: &AppConfig,
+    subtitles: &crate::config::SubtitlesConfig,
+) -> Option<(PathBuf, Option<String>)> {
+    let model = crate::subtitles::model(subtitles);
     let registry = routing::registry();
     let engine = crate::models::model_engine(&config.speech, &config.model_dir_path().join(model));
     let wanted = subtitles.runtime.as_deref();
@@ -552,6 +608,8 @@ pub fn inventory(config: &AppConfig) -> Value {
                 "asset": if model.own { &model.id } else { &model.asset },
                 "own": model.own,
                 "voices": model.voices,
+                "speakers": routing_speakers(&model.id),
+                "private_only": model.private_only,
                 "recommended": recommendation.is_some(),
                 "recommendation": recommendation,
                 "size_mb": if model.own {
@@ -598,6 +656,11 @@ pub fn inventory(config: &AppConfig) -> Value {
             }),
     );
     json!({"runtimes":runtimes,"models":models,"vulkan_adapters":crate::infer::parakeet_native::vulkan_adapters(),"cpu_name":cpu_name()})
+}
+
+/// Accent and more about the speakers that our list has by name.
+fn routing_speakers(model: &str) -> Value {
+    json!(reader_core::speakers::of(model).unwrap_or_default())
 }
 
 /// Processor model as people know it, such as "Intel Core i7-12700H".
@@ -779,7 +842,7 @@ pub fn auto_select(
     if speech_event {
         result.stt = auto_select_stt(stt, completed, languages, inventory);
     }
-    for feature in [routing::Feature::Tts, routing::Feature::Ocr] {
+    for (feature, selection) in reader.selections_mut() {
         let relevant = inventory.registry.runtimes.iter().any(|runtime| {
             runtime.feature == feature && runtime.asset.as_deref() == Some(completed)
         }) || inventory
@@ -790,11 +853,6 @@ pub fn auto_select(
         if !relevant {
             continue;
         }
-        let selection = if feature == routing::Feature::Tts {
-            &mut reader.speech.selection
-        } else {
-            &mut reader.ocr.selection
-        };
         result.reader |= auto_select_reader(selection, feature, completed, languages, inventory);
     }
     result
@@ -802,6 +860,12 @@ pub fn auto_select(
 
 /// Uses a finished download wherever nothing usable was chosen yet.
 pub fn persist_auto_select(completed: &str) -> anyhow::Result<AutoChanges> {
+    // A model can arrive before the first start is answered, or without it.
+    fit_computer()?;
+    if completed == crate::assets::NVIDIA_RUNTIME {
+        let own = crate::cuda::BuiltIn::here();
+        return AppConfig::update(|config| Ok(crate::cuda::use_everywhere(config, Some(&own))));
+    }
     let languages = crate::capture::input_language::keyboard_languages()
         .languages
         .into_iter()
@@ -1236,7 +1300,7 @@ mod recommendation_tests {
         ] {
             assert_eq!(short_cpu_name(brand).as_deref(), Some(expected));
         }
-        assert_eq!(short_cpu_name("    "), None);
+        assert_eq!(short_cpu_name("\0\0  "), None);
     }
 
     #[test]
@@ -1292,6 +1356,47 @@ mod recommendation_tests {
             assert!(auto_select_stt(&mut stt, model, &["en".into()], &inventory));
             assert_eq!(stt.speech.language_runtimes["en"].as_deref(), Some(runtime));
             assert_eq!(stt.speech.language_devices["en"], device);
+        }
+    }
+
+    /// The first model someone installs runs on the graphics card, for typing and for reading.
+    #[test]
+    fn a_new_model_uses_the_graphics_card_except_for_pictures() {
+        use crate::config::InferenceDevice;
+        let model = crate::models::DEFAULT_RECOMMENDED_MODEL;
+        let mut inventory = inventory_fixture();
+        install_runtimes(
+            &mut inventory,
+            &["crispasr-cpu", "crispasr-vulkan", "sherpa-webgpu"],
+        );
+        for candidate in &mut inventory.stt_models {
+            candidate.installed = candidate.file == model;
+        }
+        for card in [true, false] {
+            let mut app = AppConfig::default();
+            let fit = Fit {
+                vulkan: card.then_some(None),
+                webgpu: card,
+            };
+            fit.apply(&mut app);
+            let mut reader = std::mem::take(&mut app.reading);
+            for done in [model, "supertonic3", "paddle-ar-en"] {
+                auto_select(&mut app, &mut reader, done, &["en".into()], &inventory);
+            }
+            let (typing, reading, device) = if card {
+                ("crispasr-vulkan", "sherpa-webgpu", InferenceDevice::Gpu)
+            } else {
+                ("crispasr-cpu", "sherpa-cpu", InferenceDevice::Cpu)
+            };
+            assert_eq!(app.speech.language_runtimes["en"].as_deref(), Some(typing));
+            assert_eq!(app.speech.language_devices["en"], device);
+            let voice = reader.speech.selection.binding(Some("en"));
+            assert_eq!(voice.runtime.as_deref(), Some(reading));
+            assert_eq!(voice.model.as_deref(), Some("supertonic3"));
+            assert_eq!(voice.device == routing::Device::Gpu, card);
+            let picture = reader.ocr.selection.binding(Some("en"));
+            assert_eq!(picture.runtime.as_deref(), Some("paddle-cpu"));
+            assert_eq!(picture.device, routing::Device::Cpu);
         }
     }
 
@@ -1453,6 +1558,21 @@ mod recommendation_tests {
     }
 
     #[test]
+    fn a_card_is_listed_as_often_as_it_is_in_the_computer() {
+        let card = |index: u32, device: u32| json!({"index":index,"vendor_id":4318,"device_id":device,"name":"RTX"});
+        let found = || vec![card(0, 1), card(2, 1), card(3, 2)];
+        let indexes = |real: &[(u64, u64)]| {
+            each_card_once(found(), real)
+                .iter()
+                .filter_map(|card| card["index"].as_u64())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(indexes(&[(4318, 1), (4318, 2)]), [0, 3]);
+        assert_eq!(indexes(&[(4318, 1), (4318, 1), (4318, 2)]), [0, 2, 3]);
+        // Without a Vulkan driver nothing is known about the real ones.
+        assert_eq!(indexes(&[]), [0, 3]);
+    }
+    #[test]
     fn runtime_policy_recommends_vulkan_dictation_regardless_of_cuda_detection() {
         for nvidia_cuda12 in [false, true] {
             assert_eq!(
@@ -1502,6 +1622,8 @@ mod recommendation_tests {
     fn models_have_the_same_recommendations_on_every_device() {
         use crate::models::recommendation;
         for (id, reason) in [
+            ("phonon", Some("clear")),
+            ("mesm-tts", Some("fast")),
             ("supertonic3", Some("small")),
             ("kokoro", Some("best")),
             ("paddle-pp-ocrv6-tiny-rec", Some("small")),

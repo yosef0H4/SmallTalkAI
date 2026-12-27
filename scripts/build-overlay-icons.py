@@ -30,6 +30,8 @@ ICONS = {
     "🎧": 0xF025,  # headphones
     "📖": 0xF518,  # book-open
     "💬": 0xF4AD,  # comment-dots
+    "📢": 0xF0A1,  # bullhorn
+    "🗨": 0xF27A,  # message
     "🔒": 0xF023,  # lock
 }
 

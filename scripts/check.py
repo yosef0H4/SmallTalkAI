@@ -25,7 +25,8 @@ PROGRAMS = ["cargo", "build", "-p", "smalltalkai", "-p", "smalltalkai-settings",
 # Each has its own profile folder and port, so they can run together.
 REAL = [[*PY, "scripts/test-settings-selection-api.py"], [*PY, "scripts/test-cleanup-settings-e2e.py"], [*PY, "tools/ipc-poc/test_poc.py"],
         [*PY, "android/build-apk.py", "--check"]]
-REAL += [[*PY, "scripts/test-windows-package-source.py"], [*PY, "scripts/test-settings-windows.py"]] if sys.platform == "win32" else [
+REAL += [[*PY, "scripts/test-windows-package-source.py"], [*PY, "scripts/test-settings-windows.py"],
+         [*PY, "scripts/test-paste-clipboard.py"]] if sys.platform == "win32" else [
     [*PY, "scripts/test-linux-static.py"], [*PY, "scripts/test-linux-package-source.py"]]
 
 

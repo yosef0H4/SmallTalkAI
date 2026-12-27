@@ -1,6 +1,7 @@
 //! Shortcut keys on Hyprland (and Omarchy, which runs on it). Its portal only names the app's
 //! shortcuts: a key reaches one after someone binds it. This binds the keys from Settings at run
 //! time, never touches the user's files, and never takes a key that is already in use.
+use super::chord::{free_chord, Chord};
 use anyhow::{ensure, Context, Result};
 use serde::Deserialize;
 use std::{
@@ -12,72 +13,6 @@ use std::{
 
 /// Marks our own bindings, so ones left by a crash are found and replaced.
 const MARK: &str = "SmallTalkAI: ";
-const SHIFT: u32 = 1;
-const CTRL: u32 = 4;
-const ALT: u32 = 8;
-const SUPER: u32 = 64;
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Chord {
-    modifiers: u32,
-    key: String,
-}
-impl Chord {
-    pub fn parse(text: &str) -> Option<Self> {
-        let (mut modifiers, mut key) = (0, None);
-        for part in text.split('+').map(str::trim) {
-            match part.to_ascii_lowercase().as_str() {
-                "shift" => modifiers |= SHIFT,
-                "ctrl" | "control" => modifiers |= CTRL,
-                "alt" => modifiers |= ALT,
-                "meta" | "super" | "win" => modifiers |= SUPER,
-                "" | "none" | "capslock" => return None,
-                name if key.is_some() || !name.chars().all(|ch| ch.is_ascii_alphanumeric()) => {
-                    return None
-                }
-                name => key = Some(xkb_name(name)),
-            }
-        }
-        Some(Self {
-            modifiers,
-            key: key?,
-        })
-    }
-    fn names(&self) -> Vec<&str> {
-        [
-            (SUPER, "SUPER"),
-            (CTRL, "CTRL"),
-            (ALT, "ALT"),
-            (SHIFT, "SHIFT"),
-        ]
-        .into_iter()
-        .filter(|(bit, _)| self.modifiers & bit != 0)
-        .map(|(_, name)| name)
-        .collect()
-    }
-    /// As people read it, for example `Super+Alt+X`.
-    pub fn label(&self) -> String {
-        let mut parts: Vec<_> = self.names().into_iter().map(capitalized).collect();
-        parts.push(capitalized(&self.key));
-        parts.join("+")
-    }
-}
-fn capitalized(name: &str) -> String {
-    let name = name.to_ascii_lowercase();
-    let first = name.chars().next().map(|ch| ch.to_ascii_uppercase());
-    first.into_iter().chain(name.chars().skip(1)).collect()
-}
-/// The names Settings accepts, as the names that XKB and Hyprland use.
-fn xkb_name(name: &str) -> String {
-    match name {
-        "enter" => "Return",
-        "esc" => "Escape",
-        "pageup" | "pgup" => "Prior",
-        "pagedown" | "pgdown" | "pgdn" => "Next",
-        other => return other.to_ascii_uppercase(),
-    }
-    .to_owned()
-}
 
 #[derive(Clone, Debug, Deserialize)]
 struct Bind {
@@ -103,17 +38,6 @@ impl Bind {
             && (self.key.eq_ignore_ascii_case(&chord.key)
                 || (self.keycode != 0 && code == Some(self.keycode)))
     }
-}
-
-/// The wanted keys, or the same ones with Alt, Ctrl or Shift added when they are taken.
-fn free_chord(wanted: &Chord, taken: impl Fn(&Chord) -> bool) -> Option<Chord> {
-    [0, ALT, CTRL, SHIFT, CTRL | ALT]
-        .into_iter()
-        .map(|extra| Chord {
-            modifiers: wanted.modifiers | extra,
-            key: wanted.key.clone(),
-        })
-        .find(|chord| !taken(chord))
 }
 
 /// Hyprland is configured with Lua since 0.55 and with its own language before that.
@@ -289,6 +213,7 @@ fn take_reload(pending: &mut Vec<u8>) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use super::super::chord::{SHIFT, SUPER};
     use super::*;
 
     fn bind(modmask: u32, key: &str, keycode: u32) -> Bind {
@@ -326,21 +251,6 @@ mod tests {
         let mut submap = bind(SUPER, "1", 0);
         submap.submap = "resize".into();
         assert!(!submap.uses(&one));
-    }
-
-    #[test]
-    fn unusable_keys_are_refused() {
-        for keys in [
-            "None",
-            "",
-            "CapsLock+S",
-            "Meta+",
-            "Meta",
-            "Meta+a+b",
-            "Meta+\"",
-        ] {
-            assert_eq!(Chord::parse(keys), None, "{keys}");
-        }
     }
 
     #[test]

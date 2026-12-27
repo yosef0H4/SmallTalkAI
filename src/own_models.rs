@@ -417,7 +417,7 @@ fn add_folder(feature: Feature, path: &Path) -> Result<String> {
 }
 fn files(feature: Feature, path: &Path, chosen: Option<&str>) -> Result<Vec<String>, Problem> {
     if feature == Feature::Tts {
-        Voice::find(path, chosen).map(|voice| voice.files())
+        Voice::find(path, chosen).map(|voice| voice.files(path))
     } else {
         own::images(path).map(|profile| profile.files().map(str::to_owned).to_vec())
     }
@@ -489,10 +489,7 @@ pub fn remove(id: &str) -> Result<()> {
     let _lock = crate::config::lock_config()?;
     let config = AppConfig::load()?;
     let mut next = config.clone();
-    for selection in [
-        &mut next.reading.speech.selection,
-        &mut next.reading.ocr.selection,
-    ] {
+    for (_, selection) in next.reading.selections_mut() {
         for binding in
             std::iter::once(&mut selection.single).chain(selection.languages.values_mut())
         {

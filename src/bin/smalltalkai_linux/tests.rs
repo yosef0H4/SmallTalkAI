@@ -3,7 +3,7 @@
 fn commands_are_available_and_none_hides_another() {
     use clap::CommandFactory;
     super::Args::command().debug_assert();
-    for command in ["read-along", "settings", "launch"] {
+    for command in ["read-along", "say", "settings", "launch"] {
         assert!(super::Args::try_parse_from(["smalltalkai-linux", command]).is_ok());
     }
 }
@@ -28,12 +28,14 @@ fn tray_groups_combined_actions_and_has_one_abort() {
         &labels[1..],
         &[
             "|",
+            "Type to talk",
             "Read from screen",
             "Read page by page",
             "Copy text from screen",
             "Stop everything",
             "|",
             "Turn subtitles on or off",
+            "Turn live talking on or off",
             "|",
             "Settings",
             "Free up memory",
@@ -41,7 +43,10 @@ fn tray_groups_combined_actions_and_has_one_abort() {
             "Exit SmallTalkAI"
         ]
     );
-    assert!(matches!(labels[0], "Start talking" | "Stop talking"));
+    assert!(matches!(
+        labels[0],
+        "Start voice typing" | "Stop voice typing"
+    ));
 }
 #[cfg(target_os = "linux")]
 #[test]
@@ -102,7 +107,7 @@ fn clipboard_startup_failure_includes_child_status_and_stderr() {
         "-c",
         "IFS= read -r line; printf 'private Wayland socket unavailable\\n' >&2; exit 23",
     ]);
-    let error = match ClipboardTransaction::start_process("fixture text", command) {
+    let error = match ClipboardTransaction::start_process("fixture text", command, &|| {}) {
         Ok(_) => panic!("failed clipboard child unexpectedly became ready"),
         Err(error) => format!("{error:#}"),
     };
@@ -131,15 +136,15 @@ fn x11_delayed_paste_end_to_end() {
 root=tk.Tk();root.title('SmallTalkAI isolated paste target')
 edit=tk.Text(root);edit.pack()
 def paste(event):
-def consume():
-    edit.insert('insert',root.clipboard_get())
-    pathlib.Path(sys.argv[3]).write_text(edit.get('1.0','end-1c'))
-root.after(int(sys.argv[1]),consume)
-return 'break'
+    def consume():
+        edit.insert('insert',root.clipboard_get())
+        pathlib.Path(sys.argv[3]).write_text(edit.get('1.0','end-1c'))
+    root.after(int(sys.argv[1]),consume)
+    return 'break'
 edit.bind('<Control-v>',paste)
 def ready():
-edit.focus_force()
-pathlib.Path(sys.argv[2]).write_text('ready')
+    edit.focus_force()
+    pathlib.Path(sys.argv[2]).write_text('ready')
 root.after(150,ready);root.mainloop()
 "#,
     )
@@ -267,41 +272,28 @@ fn tray_hotkey_and_command_share_toggle_state() {
 }
 
 #[test]
-fn terminal_transcription_events_end_wait_immediately() {
-    let no_speech = ServiceEvent {
-        values: Default::default(),
-        seq: 1,
-        kind: "notice".to_owned(),
-        session_id: Some(42),
-        level: NoticeLevel::Warning,
-        text: "No speech detected".to_owned(),
+fn only_the_mark_ends_the_wait_not_the_words() {
+    let event = |kind: &str, session: u64, text: &str, last: bool| {
+        let mut event = ServiceEvent::simple(kind);
+        event.session_id = Some(session);
+        event.text = text.into();
+        if last {
+            event.values.insert("terminal".into(), "true".into());
+        }
+        event
     };
+    let words = event("notice", 42, "No speech detected", false);
+    let other = event("notice", 41, "", true);
+    let transcript = event("transcript", 42, "hello", false);
+    let waiting = [words, other];
+    assert_eq!(transcript_outcome(&waiting, 42), TranscriptOutcome::Pending);
+    let [words, other] = waiting;
     assert_eq!(
-        transcript_outcome(&[no_speech], 42),
-        TranscriptOutcome::Terminal
-    );
-    let transcript = ServiceEvent {
-        values: Default::default(),
-        seq: 2,
-        kind: "transcript".to_owned(),
-        session_id: Some(42),
-        level: NoticeLevel::Info,
-        text: "hello".to_owned(),
-    };
-    assert_eq!(
-        transcript_outcome(&[transcript], 42),
+        transcript_outcome(&[words, other, transcript], 42),
         TranscriptOutcome::Transcript("hello".to_owned())
     );
-    let superseded = ServiceEvent {
-        values: Default::default(),
-        seq: 3,
-        kind: "notice".to_owned(),
-        session_id: Some(42),
-        level: NoticeLevel::Info,
-        text: "Superseded by newer recording".to_owned(),
-    };
     assert_eq!(
-        transcript_outcome(&[superseded], 42),
+        transcript_outcome(&[event("notice", 42, "", true)], 42),
         TranscriptOutcome::Terminal
     );
 }

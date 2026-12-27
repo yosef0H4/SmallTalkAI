@@ -37,13 +37,13 @@ pub(crate) fn keyboard_page(s: &App) -> El {
         section(
             s,
             "win.top_bar",
-            "",
+            "bar",
             button_bar(s, "android.top_bar", "top-bar", TOP_BUTTONS),
         ),
         section(
             s,
             "win.typing",
-            "",
+            "keys",
             [
                 toggle(s, "android.suggestions", "win.suggestions", true),
                 toggle(s, "android.autocorrect", "win.autocorrect", true),
@@ -57,11 +57,11 @@ pub(crate) fn keyboard_page(s: &App) -> El {
                 toggle(s, "android.haptics", "win.haptics", true),
             ],
         ),
-        section(s, "win.typing_look", "", typing_keys(s)),
+        section(s, "win.typing_look", "palette", typing_keys(s)),
         section(
             s,
             "win.voice_only",
-            "",
+            "mic",
             [
                 note(t("win.voice_only_help")),
                 toggle(s, "android.auto_start", "win.auto_start", true),
@@ -110,7 +110,7 @@ pub(crate) fn more_keyboard(s: &App) -> [El; 4] {
         section(
             s,
             "win.more_typing",
-            "",
+            "keys",
             [
                 toggle(s, "android.next_words", "win.next_words", suggests),
                 toggle(
@@ -126,7 +126,7 @@ pub(crate) fn more_keyboard(s: &App) -> [El; 4] {
         section(
             s,
             "win.more_keys",
-            "",
+            "keys",
             [
                 named(
                     "win.hold_delay",
@@ -157,7 +157,7 @@ pub(crate) fn more_keyboard(s: &App) -> [El; 4] {
         section(
             s,
             "win.typing_learn",
-            "",
+            "book",
             [
                 toggle(s, "android.learn_words", "win.learn_words", true),
                 faint(t("win.learn_hint")),
@@ -175,7 +175,7 @@ pub(crate) fn more_keyboard(s: &App) -> [El; 4] {
         section(
             s,
             "win.keyboard_languages",
-            "",
+            "keys",
             [models::keyboard_languages(s)],
         ),
     ]

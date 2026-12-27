@@ -34,7 +34,17 @@ pub(crate) fn hotkey_supervisor(requested: LinuxHotkeyBackend) {
             std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_else(|_| "unknown".to_owned())
         );
         let result = match resolved {
-            LinuxHotkeyBackend::Portal => futures_lite::future::block_on(portal_shortcuts_loop()),
+            LinuxHotkeyBackend::Portal => {
+                match futures_lite::future::block_on(portal_shortcuts_loop()) {
+                    Err(error) if portal_has_no_shortcuts(&error) && !wayland => {
+                        x11_shortcuts_loop()
+                    }
+                    Err(error) if portal_has_no_shortcuts(&error) && gnome_keys::running() => {
+                        gnome_shortcuts_loop()
+                    }
+                    result => result,
+                }
+            }
             LinuxHotkeyBackend::X11 if wayland => {
                 let message = "Native X11 shortcuts cannot observe native Wayland applications";
                 let _ = write_hotkey_backend_state(
@@ -69,6 +79,13 @@ pub(crate) fn hotkey_supervisor(requested: LinuxHotkeyBackend) {
         std::thread::sleep(retry);
         retry = (retry * 2).min(Duration::from_secs(30));
     }
+}
+
+#[cfg(target_os = "linux")]
+fn portal_has_no_shortcuts(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<ashpd::Error>()
+        .is_some_and(interface_missing)
 }
 
 #[cfg(target_os = "linux")]
@@ -170,6 +187,16 @@ pub(crate) fn dispatch_shortcut_deactivation(id: String) {
     });
 }
 
+/// A desktop that runs commands for keys tells nothing about letting go of them.
+#[cfg(target_os = "linux")]
+pub(crate) fn run_shortcut(id: &str) -> Result<()> {
+    match id {
+        "record" => toggle_recording(RecordingSource::Hotkey, 90.0, false),
+        "retry" => retry_delivery(),
+        id => handle_portal_activation(id),
+    }
+}
+
 #[cfg(target_os = "linux")]
 pub(crate) fn handle_portal_activation(id: &str) -> Result<()> {
     match id {
@@ -187,13 +214,18 @@ pub(crate) fn handle_portal_activation(id: &str) -> Result<()> {
         "delivery" => toggle_linux_delivery_mode(),
         "cleanup" => toggle_linux_cleanup(),
         "subtitles" => subtitles(Switch::Toggle),
+        "live-talk" => live_talk(Switch::Toggle),
         "subtitles-lock" => lock_subtitles(Switch::Toggle),
         "shortcuts" => show_shortcuts(),
         "read-selection" => smalltalkai::reader::action("read_selection", "").map(|_| ()),
         "read-region" => smalltalkai::reader::action("read_region", "").map(|_| ()),
+        "say" => say_box(),
         "read-along" => smalltalkai::reader::action("read_along", "").map(|_| ()),
         "copy-region" => smalltalkai::reader::action("copy_region", "").map(|_| ()),
         "listen-clipboard" => smalltalkai::reader::action("listen_clipboard", "").map(|_| ()),
+        phrase if phrase.starts_with("phrase_") => {
+            smalltalkai::reader::action(phrase, "").map(|_| ())
+        }
         _ => Ok(()),
     }
 }
@@ -376,7 +408,10 @@ pub(crate) fn toggle_linux_delivery_mode() -> Result<()> {
 
 #[cfg(target_os = "linux")]
 pub(crate) fn write_shortcut_state(shortcuts: Vec<(String, String)>) -> Result<()> {
-    let value = shortcuts.into_iter().collect::<BTreeMap<_, _>>();
+    let value = shortcuts
+        .into_iter()
+        .map(|(id, keys)| (id, gnome_keys::readable(&keys)))
+        .collect::<BTreeMap<_, _>>();
     fs::write(
         shortcut_state_file(),
         serde_json::to_string_pretty(&value)? + "\n",

@@ -4,9 +4,12 @@ mod chunk_stream;
 mod clipboard;
 mod daemon;
 mod lease_timer;
+mod live_talk;
 mod media_routing;
 mod model_events;
 mod ocr_worker;
+#[cfg(target_os = "linux")]
+mod pinned;
 mod playback;
 #[cfg(target_os = "linux")]
 mod portal_identity;
@@ -22,6 +25,7 @@ mod region;
 mod region_capture;
 mod repeat;
 mod request_lifetime;
+mod say;
 mod selection;
 #[cfg(target_os = "linux")]
 mod selection_watch;
@@ -64,7 +68,7 @@ use std::fs::File;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Output, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -169,6 +173,34 @@ enum LocalRequest {
     OcrFile {
         path: String,
     },
+    /// What was typed into the box, to be said after what is waiting.
+    Say {
+        text: String,
+        /// Keeps its sound, so it is heard at once the next time.
+        #[serde(default)]
+        keep: bool,
+    },
+    /// Loads the voice and keeps it while the program `window` runs.
+    SayPrepare {
+        window: u32,
+    },
+    /// Makes the sound of these sentences without playing them.
+    SayMake {
+        texts: Vec<String>,
+    },
+    /// Loads the voice of live talking and keeps it while the program `window` runs.
+    LiveTalkStart {
+        window: u32,
+    },
+    /// A piece of what the user is saying right now.
+    LiveTalk {
+        text: String,
+    },
+    LiveTalkStop,
+    /// Only what the box shows. `watched` is whether the box is in front.
+    SayStatus {
+        watched: bool,
+    },
     Action {
         action: String,
     },
@@ -230,6 +262,8 @@ struct Session {
     source: String,
     units: Vec<SpeechUnit>,
     preparation: Arc<chunk_stream::Progress>,
+    /// Where the sound of this text is kept, when it is said often.
+    kept: Option<reader_core::phrases::Phrase>,
 }
 
 #[derive(Clone)]
@@ -271,6 +305,10 @@ struct AppInner {
     draft_timer: lease_timer::LeaseTimer,
     session: Mutex<Option<Session>>,
     audio: Arc<AudioOutput>,
+    talker: std::sync::OnceLock<Arc<say::Talker>>,
+    live_talker: std::sync::OnceLock<Arc<live_talk::LiveTalker>>,
+    /// When the typing box last said it is in front.
+    say_watched: Mutex<Option<Instant>>,
     tts: Arc<WorkerSupervisor>,
     media_bridge: Mutex<Option<MediaBridge>>,
     warmups: Mutex<HashMap<String, (String, Instant)>>,
@@ -408,6 +446,9 @@ impl App {
                 draft_timer: lease_timer::LeaseTimer::default(),
                 session: Mutex::new(None),
                 audio: Arc::new(AudioOutput::new()),
+                talker: Default::default(),
+                live_talker: Default::default(),
+                say_watched: Mutex::new(None),
                 tts: Arc::new(WorkerSupervisor::new(events.clone())),
                 media_bridge: Mutex::new(None),
                 warmups: Mutex::new(HashMap::new()),
@@ -768,9 +809,11 @@ impl App {
                 Ok("Clipboard change noticed".into())
             }
             "prepare" => self.action_prepare(),
+            "say-stop" => self.say_stop(),
             "pause" => self.action_pause(),
             "resume" => self.action_resume(),
-            "stop" => self.action_stop(),
+            // "Stop everything" also means the typing box.
+            "stop" => self.say_stop().and_then(|_| self.action_stop()),
             "unload" => self.action_unload(),
             "refresh_idle_lease" => self.action_refresh_idle_lease(),
             "server_start" => self.action_server_start(),
@@ -1076,6 +1119,7 @@ impl App {
     }
     fn action_unload(&self) -> Result<String> {
         self.action_stop()?;
+        self.say_unload()?;
         self.clear_idle_lease();
         self.inner.tts.shutdown()?;
         self.unload_server_workers()?;
@@ -1385,6 +1429,7 @@ impl App {
         if let Some(preview) = notice_preview {
             status["notice_preview"] = serde_json::Value::String(preview);
         }
+        status["level"] = self.inner.audio.rms().into();
         status
     }
 
@@ -1668,7 +1713,31 @@ impl App {
                 portal_input::cancel(&id);
                 Ok(LocalReply::ok("input canceled"))
             }
-            LocalRequest::Status => Ok(LocalReply::state(self.status())),
+            LocalRequest::Say { text, keep } => Ok(LocalReply::ok(self.say(&text, keep)?)),
+            LocalRequest::SayPrepare { window } => Ok(LocalReply::ok(self.say_prepare(window)?)),
+            LocalRequest::SayMake { texts } => Ok(LocalReply::ok(self.say_make(texts)?)),
+            LocalRequest::LiveTalkStart { window } => {
+                Ok(LocalReply::ok(self.live_talk_start(window)?))
+            }
+            LocalRequest::LiveTalk { text } => Ok(LocalReply::ok(self.live_talk(&text)?)),
+            LocalRequest::LiveTalkStop => Ok(LocalReply::ok(self.live_talk_stop()?)),
+            LocalRequest::SayStatus { watched } => {
+                *self.inner.say_watched.lock().unwrap() = watched.then(Instant::now);
+                Ok(LocalReply::state(self.say_status()))
+            }
+            LocalRequest::Status => {
+                let mut status = self.status();
+                status["say"] = self.say_status();
+                // The box shows all of this itself while it is in front.
+                status["say_watched"] = self
+                    .inner
+                    .say_watched
+                    .lock()
+                    .unwrap()
+                    .is_some_and(|at| at.elapsed() < Duration::from_secs(1))
+                    .into();
+                Ok(LocalReply::state(status))
+            }
             LocalRequest::Shutdown => {
                 self.inner
                     .clipboard_listening
@@ -1696,6 +1765,8 @@ impl App {
                 drop(intent);
                 self.inner.audio.stop(generation);
                 self.kill_capture()?;
+                self.say_unload()?;
+                self.live_talk_stop()?;
                 self.inner.tts.shutdown()?;
                 self.stop_server_workers()?;
                 self.unload_ocr_worker()?;

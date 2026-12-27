@@ -23,6 +23,7 @@ pub mod remote_stt;
 pub mod settings;
 pub mod shortcuts;
 pub mod subtitles;
+pub mod transcript;
 #[cfg(any(windows, target_os = "linux"))]
 pub mod vr;
 pub mod words;
@@ -33,3 +34,5 @@ pub mod modules;
 
 pub mod capture_cli;
 pub mod cli;
+#[cfg(not(target_os = "android"))]
+pub mod media;

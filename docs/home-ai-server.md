@@ -77,6 +77,9 @@ curl --fail http://100.85.156.101:8765/v1/audio/transcriptions \
   -F model=configured-stt -F language=en -F file=@recording.wav
 ```
 
+Add `-F response_format=srt` for captions, or `vtt`, `text`, or `verbose_json` for the time of every
+word. A video can be sent as well.
+
 ## Use SmallTalkAI on the laptop
 
 Put this in the laptop's settings file, next to what is there already. `smalltalkai-ctl config path`

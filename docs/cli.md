@@ -60,31 +60,34 @@ and releases them on completion, error, or Ctrl+C. The desktop and HTTP API can
 continue using their own workers. These commands do not modify settings.
 
 ```text
-smalltalkai-linux media transcribe recording.mp4 [--language english|arabic] [--json]
-smalltalkai-ctl media transcribe recording.mp4 [--language english|arabic] [--json]
+smalltalkai-ctl media transcribe recording.mp4 [--save text,json,srt,vtt] [--output-dir FOLDER]
+                                               [--no-files] [--language english|arabic] [--json]
 smalltalkai-linux media speak "Text to read" [--output speech.wav]
 smalltalkai-linux media speak --file text.txt [--output speech.wav | --background]
 cat text.txt | smalltalkai-linux media speak [--output speech.wav]
 smalltalkai-linux media ocr scan.png [--json]
 ```
 
-Transcription accepts audio or video understood by `ffmpeg`. The CLI converts
-the audio stream to a temporary 16 kHz mono PCM WAV, then transcribes sequential
-chunks with the saved provider. A local worker is reused for all chunks of the
-command. Chunks target 25 seconds, choosing
-the quietest 100 ms window in a nearby search range as their boundary; no
-samples are overlapped or discarded. Each chunk is capped at 35 seconds. If a
-recording has no quiet pause near a boundary, a word can still be split across
-chunks. The CLI joins chunk transcripts with spaces and does not guess at
-duplicate words, since there is no overlapping audio to compare. `ffmpeg` must
-be installed and available on `PATH`. Conversion is limited to 30 minutes and
-512 MiB of decoded WAV data; only one bounded chunk is copied into memory at a
-time. The temporary directory is removed after the command finishes.
-`--language` overrides saved language routing for this file and accepts only
-the app's English and Arabic speech languages.
+`media transcribe` takes a recording or a video: MP4, MOV, MKV, WebM, MP3, M4A, AAC, WAV, FLAC,
+OGG, Opus, AIFF, CAF and more. On Windows also WMA, WMV, AVI, MPG and TS. FFmpeg is only needed for
+what is left, such as AC3 sound in a film, and those Windows formats on Linux.
 
-Transcription and OCR write plain text to stdout by default. With `--json`,
-stdout contains `{"text":"..."}`. Errors are reported on stderr with a failing
+It prints the text and saves two files next to the recording: `recording.txt` with the text, and
+`recording.json` with the text and the time of every sentence and word, in the shape of OpenAI's
+`verbose_json`. `--save` chooses other files: `srt` and `vtt` are captions for a video player.
+`--output-dir` chooses the folder and `--no-files` saves nothing. A file that is there already is
+kept, and the new one gets a number.
+
+Not every model knows when a word was said. Moonshine and Qwen3-ASR, among others, give only
+the text: then the JSON file has no times, and captions cannot be saved. Cohere Transcribe 2, Parakeet,
+Whisper, Canary, Phonon-2, GigaAM and Nemotron give times. An online service is asked for them, and asked
+again without when it refuses.
+
+A long recording is cut at quiet places into pieces of up to 35 seconds. `--language` is for this
+file only.
+
+Transcription and OCR print plain text by default. With `--json`, OCR prints `{"text":"..."}` and
+transcription also `segments`, `words` and the `files` it saved. Errors are on stderr with a failing
 exit status. Speak accepts positional text, `--file`, or stdin. With no
 explicit source, piped stdin is read automatically; an interactive terminal
 with no text source exits with an error instead of waiting. `--stdin` forces
@@ -251,6 +254,6 @@ for the source-backed URL and discovery contract.
 `smalltalkai-ctl serve` starts the installed headless reader API controller in the
 foreground. It does not require the capture service or a desktop session.
 
-`smalltalkai-ctl media transcribe` returns only the transcript (or the requested
-JSON object) on stdout. It shares the configured capture/remote STT path and
+`smalltalkai-ctl media transcribe` prints only the transcript (or the requested
+JSON object) on stdout; the names of saved files are on stderr. It shares the configured capture/remote STT path and
 does not type or deliver the result into the active application.

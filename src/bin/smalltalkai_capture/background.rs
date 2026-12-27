@@ -39,8 +39,10 @@ pub(crate) fn handle_background(result: BackgroundResult, context: &mut Backgrou
             } else {
                 result
             } {
-                Ok(text) => {
-                    event.values.insert("text".into(), text);
+                Ok(said) => {
+                    let all = serde_json::to_string(&said).unwrap_or_default();
+                    event.values.insert("transcript".into(), all);
+                    event.values.insert("text".into(), said.text);
                 }
                 Err(error) => {
                     event.values.insert("error".into(), error);

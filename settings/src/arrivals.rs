@@ -4,6 +4,7 @@ use crate::pages::area_key;
 use crate::state::{App, Post};
 use crate::words::t;
 use rune::Tx;
+use smalltalkai::transcript::Transcript;
 use std::sync::{Mutex, PoisonError};
 
 pub enum Arrival {
@@ -20,7 +21,7 @@ pub enum Arrival {
     /// `aloud` is `None` when the setting for opened files decides.
     Text {
         name: String,
-        text: String,
+        said: Transcript,
         aloud: Option<bool>,
     },
     Problem(String),
@@ -66,9 +67,9 @@ fn receive(s: &mut App, tx: &mut Tx) {
                 s.visit("win.text_and_files");
                 s.busy.insert("open");
             }
-            Arrival::Text { name, text, aloud } => {
+            Arrival::Text { name, said, aloud } => {
                 s.visit("win.text_and_files");
-                s.opened(name, Ok(text), aloud);
+                s.opened(name, Ok(said), aloud);
             }
             Arrival::Problem(problem) => s.opened(String::new(), Err(problem), None),
             Arrival::Changed => {
@@ -88,15 +89,16 @@ impl App {
     pub(crate) fn opened(
         &mut self,
         name: String,
-        text: Result<String, String>,
+        said: Result<Transcript, String>,
         aloud: Option<bool>,
     ) {
         self.busy.remove("open");
-        match text {
-            Ok(text) if text.trim().is_empty() => self.fail(t("reader.no_text")),
-            Ok(text) => {
+        self.opening = None;
+        match said {
+            Ok(said) if said.text.trim().is_empty() => self.fail(t("reader.no_text")),
+            Ok(said) => {
                 self.text_name = name;
-                self.write(text);
+                self.show_transcript(said);
                 if aloud.unwrap_or_else(|| self.flag("general.read_on_open")) {
                     crate::pages::speak(self);
                 }

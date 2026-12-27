@@ -5,6 +5,8 @@ use crate::kit::*;
 use crate::media;
 use crate::models;
 use crate::platform::{phone, shown};
+#[cfg(not(target_os = "android"))]
+use crate::state::Opening;
 use crate::state::{Act, App, Dialog};
 use crate::still::{col, el, row};
 use crate::subtitles;
@@ -13,6 +15,8 @@ use crate::words::matches;
 use crate::words::{self, t, with};
 use rune::{El, Shape, Tx};
 use serde_json::{json, Value};
+use smalltalkai::transcript::Format;
+use std::sync::atomic::Ordering;
 
 mod areas;
 mod dialogs;
@@ -27,7 +31,7 @@ mod voice;
 
 pub use areas::{reset_keys, search, Found};
 pub use dialogs::dialog;
-pub use general::speak;
+pub use general::{sample_transcript, speak};
 
 pub(crate) use areas::area_key;
 use areas::AREAS;

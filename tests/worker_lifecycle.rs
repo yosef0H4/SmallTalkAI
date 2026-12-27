@@ -153,9 +153,18 @@ fn successful_transcription_already_primes_the_worker() {
             || panic!("unexpected loaded")
         )
         .unwrap());
-    worker
-        .transcribe_wav(2, &PathBuf::from("fixture.wav"))
-        .unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("a.wav");
+    let spec = hound::WavSpec {
+        channels: 1,
+        sample_rate: 16_000,
+        bits_per_sample: 16,
+        sample_format: hound::SampleFormat::Int,
+    };
+    let sound = hound::WavWriter::create(&file, spec).unwrap();
+    sound.finalize().unwrap();
+    let said = worker.transcribe_wav(2, &file).unwrap();
+    assert_eq!(said.text, "mock مرحبا 世界 🙂");
     assert!(!worker
         .warm_up_with_progress(
             || panic!("unexpected loading"),

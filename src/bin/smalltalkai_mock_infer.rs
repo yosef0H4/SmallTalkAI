@@ -87,15 +87,20 @@ fn main() -> Result<()> {
             MessageType::TranscribePcm
             | MessageType::TranscribePcmOneShot
             | MessageType::TranscribeWav => {
+                let said = if mode == "echo-language.gguf" {
+                    language.as_str()
+                } else {
+                    "mock مرحبا 世界 🙂"
+                };
+                let file = frame.kind == MessageType::TranscribeWav;
                 write_frame(
                     &mut output,
                     &Frame::text(
                         MessageType::Transcript,
                         frame.session_id,
-                        if mode == "echo-language.gguf" {
-                            language.as_str()
-                        } else {
-                            "mock مرحبا 世界 🙂"
+                        match file {
+                            true => serde_json::json!({ "text": said }).to_string(),
+                            false => said.to_owned(),
                         },
                     ),
                 )?;

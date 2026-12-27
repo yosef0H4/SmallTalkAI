@@ -150,8 +150,16 @@ pub fn transcription_language(
         model_engine(speech, model) == "crispasr"
             && crate::own_models::speech(model).is_none_or(|own| own.multilingual != Some(false))
     };
-    if supported {
+    if supported && language != "auto" {
         language
+    } else if filename.starts_with("canary-1b") {
+        // It cannot detect the language and answers nothing without one.
+        let usual = speech.fallback_language.clone().filter(|usual| {
+            let tag = format!("({usual})");
+            crispasr_model(filename)
+                .is_some_and(|model| model.languages.iter().any(|name| name.ends_with(&tag)))
+        });
+        usual.unwrap_or_else(|| "en".into())
     } else {
         "auto".into()
     }
@@ -750,6 +758,13 @@ mod tests {
         assert_eq!(transcription_language(&speech, "single", cohere), "auto");
         let parakeet = Path::new(ENGLISH_PARAKEET_MODEL);
         assert_eq!(transcription_language(&speech, "en", parakeet), "auto");
+
+        let canary = Path::new("canary-1b-v2-q4_k.gguf");
+        assert_eq!(transcription_language(&speech, "single", canary), "uk");
+        speech.transcription_language = "auto".into();
+        assert_eq!(transcription_language(&speech, "single", canary), "en");
+        speech.fallback_language = Some("de".into());
+        assert_eq!(transcription_language(&speech, "ar", canary), "de");
     }
 
     #[test]

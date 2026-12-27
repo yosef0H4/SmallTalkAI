@@ -724,7 +724,7 @@ pub(crate) fn handle_control(command: ShellCommand, context: ControlContext<'_>)
                     let _ = tx.send(BackgroundResult::CliTranscription {
                         generation,
                         job_id: session_id,
-                        result,
+                        result: result.map(Into::into),
                     });
                     return;
                 }
@@ -993,7 +993,7 @@ pub(crate) fn handle_control(command: ShellCommand, context: ControlContext<'_>)
                             &audio,
                             Some(&language),
                         )
-                        .map(|text| (text, None))
+                        .map(|said| (said.text, None))
                         .map_err(|error| error.to_string())
                     };
                     let _ = tx.send(BackgroundResult::ModelTested { generation, result });
@@ -1051,7 +1051,7 @@ pub(crate) fn handle_control(command: ShellCommand, context: ControlContext<'_>)
                             .and_then(|_| worker.transcribe_wav(0, &audio))
                             .and_then(|_| {
                                 let started = Instant::now();
-                                let text = worker.transcribe_wav(0, &audio)?;
+                                let text = worker.transcribe_wav(0, &audio)?.text;
                                 Ok((text, Some((wav_seconds(&audio), started.elapsed()))))
                             })
                             .map_err(|error| error.to_string())

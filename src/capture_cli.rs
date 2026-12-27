@@ -4,6 +4,7 @@ use crate::common::shell_protocol::{
     ClientMessage, ServerMessage, ShellCommand, ShellResponse, SHELL_PROTOCOL_VERSION,
 };
 use crate::config::AppConfig;
+use crate::transcript::Transcript;
 use anyhow::{bail, Context, Result};
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpStream;
@@ -26,7 +27,7 @@ impl Transcriber {
         Ok(())
     }
 
-    pub fn transcribe(&mut self, wav: &Path, language: Option<&str>) -> Result<String> {
+    pub fn transcribe(&mut self, wav: &Path, language: Option<&str>) -> Result<Transcript> {
         if service_is_running()? {
             // Release any private model before asking the desktop service to load one.
             if let Some(mut worker) = self.worker.take() {
@@ -41,7 +42,7 @@ impl Transcriber {
         &mut self,
         wav: &Path,
         language: Option<&str>,
-    ) -> Result<String> {
+    ) -> Result<Transcript> {
         let config = AppConfig::load()?;
         let normalized = normalized_language(language)?;
         let keyboard = if normalized.is_none()
@@ -191,7 +192,7 @@ fn capture_process_exited(pid: u32) -> bool {
 }
 
 /// Transcribe a prepared WAV through the running capture service and its warm worker.
-pub fn transcribe(wav: &Path, language: Option<&str>) -> Result<String> {
+pub fn transcribe(wav: &Path, language: Option<&str>) -> Result<Transcript> {
     let state = ServiceState::load(&AppConfig::service_state_path())
         .context("capture service is not running; start SmallTalkAI and retry")?;
     anyhow::ensure!(
@@ -272,11 +273,10 @@ pub fn transcribe(wav: &Path, language: Option<&str>) -> Result<String> {
                 if let Some(error) = event.values.get("error") {
                     bail!("{error}");
                 }
-                return event
-                    .values
-                    .get("text")
-                    .cloned()
-                    .context("transcription response has no text");
+                let said = event.values.get("transcript");
+                return Ok(serde_json::from_str(
+                    said.context("transcription response has no text")?,
+                )?);
             }
         }
         anyhow::ensure!(Instant::now() < deadline, "transcription timed out");
@@ -321,7 +321,10 @@ fn read_message(reader: &mut BufReader<TcpStream>) -> Result<ServerMessage> {
         reader.read_line(&mut line)? > 0,
         "capture service disconnected"
     );
-    anyhow::ensure!(line.len() <= 1024 * 1024, "capture response exceeds 1 MiB");
+    anyhow::ensure!(
+        line.len() <= 32 * 1024 * 1024,
+        "capture response exceeds 32 MiB"
+    );
     Ok(serde_json::from_str(&line)?)
 }
 

@@ -29,8 +29,8 @@ object Native {
     /** Returns null on success, otherwise the error. Only called in a speech process. [threads] 0 lets the engine choose. */
     external fun load(libraryDir: String, model: String, language: String, useGpu: Boolean, parakeet: Boolean, threads: Int): String?
 
-    /** Transcribes a file of 16 kHz mono samples. Returns the transcript, or "\u0001" followed by an error. */
-    external fun transcribe(pcm: String, language: String, oneShot: Boolean, start: Long): String
+    /** Transcribes a file of 16 kHz mono samples. Returns the text, or with [timed] JSON with the time of every word, or "\u0001" followed by an error. */
+    external fun transcribe(pcm: String, language: String, oneShot: Boolean, start: Long, timed: Boolean): String
 
     /** Samples in the next slice of a running recording, or 0. [start] is what earlier slices took. */
     external fun nextChunk(pcm: ShortArray, start: Long): Int

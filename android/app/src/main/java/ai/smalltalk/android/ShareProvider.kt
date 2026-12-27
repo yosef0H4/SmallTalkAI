@@ -38,7 +38,14 @@ class ShareProvider : ContentProvider() {
         const val AUTHORITY = "ai.smalltalk.android.share"
         private fun folder(context: Context) = File(context.cacheDir, "share")
 
-        fun type(name: String) = if (name.endsWith(".m4a")) "audio/mp4" else "text/plain"
+        // Android adds an ending that does not fit the type.
+        fun type(name: String) = when (name.substringAfterLast('.')) {
+            "m4a" -> "audio/mp4"
+            "srt" -> "application/x-subrip"
+            "vtt" -> "text/vtt"
+            "json" -> "application/json"
+            else -> "text/plain"
+        }
 
         /** One file at a time, in the cache: preparing the next one removes the last. */
         fun prepare(context: Context, name: String, write: (File) -> Unit): Uri {

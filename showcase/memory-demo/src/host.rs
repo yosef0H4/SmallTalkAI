@@ -122,7 +122,7 @@ pub fn run(setup: Setup) -> Result<()> {
 fn with_worker(worker: &mut WorkerSupervisor, step: Step, sound: &Path) -> Result<String> {
     match step {
         Step::Load => worker.warm_up(|| {}).map(|()| String::new()),
-        Step::Run => worker.transcribe_wav(1, sound),
+        Step::Run => worker.transcribe_wav(1, sound).map(|said| said.text),
         Step::Unload => worker.shutdown_now().map(|()| String::new()),
     }
 }
@@ -147,10 +147,9 @@ fn in_process(
             *engine = Some(loaded);
         }
         Step::Run => {
-            return engine
-                .as_ref()
-                .context("Load the model first")?
-                .transcribe_wav(sound)
+            let engine = engine.as_ref().context("Load the model first")?;
+            let sound = smalltalkai::infer::crispasr::read_wav(sound)?;
+            return Ok(engine.transcribe(&sound, false)?.text);
         }
         Step::Unload => *engine = None,
     }

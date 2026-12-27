@@ -19,7 +19,6 @@ const KOTLIN: &[&str] = &[
     "input-devices",
     "reader-action",
     "reader-ocr",
-    "reader-transcribe",
     "reader-save-text",
     "reader-save-audio",
     "preview-voice",
@@ -139,8 +138,9 @@ pub fn ask(operation: &str, body: &Value) -> Result<Value> {
                 &samples,
                 language,
                 text("key"),
+                body["timed"] == true,
             )?;
-            Ok(json!({"text":said}))
+            Ok(serde_json::to_value(said)?)
         }
         _ => anyhow::bail!("Unknown request {operation}"),
     }

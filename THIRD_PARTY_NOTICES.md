@@ -28,7 +28,7 @@ Copyright (c) 2015, Valve Corporation, under the BSD 3-Clause license. Text is d
 - AutoHotkey v2 runtime (GPL-2.0), an unmodified separate program that runs the tray and shortcut scripts, when included in a packaged build.
 - eSpeak NG (GPL-3.0-or-later), built into the Sherpa-ONNX library that the separate read-aloud program loads.
 - [Rune](https://github.com/anomalyco/rune) (MIT), the window toolkit of Settings.
-- [Symphonia](https://github.com/pdeljanov/Symphonia) (MPL-2.0), which opens audio files.
+- [Symphonia](https://github.com/pdeljanov/Symphonia) (MPL-2.0), which reads the sound of recordings and videos, and [opus-rs](https://crates.io/crates/opus-rs) (BSD 3-Clause), which reads Opus. Other kinds are read by Windows or Android themselves. FFmpeg is not included: it is used when the user has it.
 - Parakeet runtime files under `runtime/external/parakeet-runtime/`, when included in a packaged build.
 - Parakeet/GGUF speech model files under `runtime/external/parakeet-runtime/.../models/`, when included in a packaged build.
 - Rust crate dependencies compiled into the SmallTalkAI binaries, as recorded in `Cargo.lock`.

@@ -554,6 +554,8 @@ pub struct GeneralConfig {
     pub ui_language: UiLanguage,
     /// Starts reading as soon as a file is opened in Settings.
     pub read_on_open: bool,
+    /// How Settings shows the text of a recording or video.
+    pub transcript_format: crate::transcript::Format,
     /// The welcome questions were answered or skipped.
     pub setup_done: bool,
     /// The first run has picked what fits this computer. Later choices are the user's.
@@ -1061,6 +1063,7 @@ impl Default for GeneralConfig {
             ui_theme: UiTheme::default(),
             ui_language: UiLanguage::Auto,
             read_on_open: false,
+            transcript_format: Default::default(),
             setup_done: false,
             fitted: false,
         }

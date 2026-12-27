@@ -24,3 +24,6 @@ pub mod wayland_clipboard;
 
 #[cfg(target_os = "linux")]
 pub mod x11_layer;
+
+/// Set for a media command that runs without the app, to the folder of its temporary files.
+pub const CLI_WORKSPACE: &str = "SMALLTALKAI_CLI_WORKSPACE";

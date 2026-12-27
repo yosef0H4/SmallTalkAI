@@ -5,6 +5,7 @@
 //! this module.
 
 use crate::config::RemoteSttConfig;
+use crate::transcript::{Segment, Transcript, Word};
 use anyhow::{Context, Result};
 use serde::Deserialize;
 use std::io::Read;
@@ -13,7 +14,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const MAX_AUDIO_BYTES: u64 = 512 * 1024 * 1024;
-const MAX_RESPONSE_BYTES: u64 = 1024 * 1024;
+const MAX_RESPONSE_BYTES: u64 = 16 * 1024 * 1024;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 const HARD_TIMEOUT: Duration = Duration::from_secs(300);
 const RETRY_DELAYS: [Duration; 2] = [Duration::from_millis(250), Duration::from_secs(1)];
@@ -23,6 +24,30 @@ static BOUNDARY_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 #[derive(Debug, Deserialize)]
 struct TranscriptionResponse {
     text: String,
+    #[serde(default)]
+    words: serde_json::Value,
+    #[serde(default)]
+    segments: serde_json::Value,
+}
+
+impl TranscriptionResponse {
+    fn transcript(self) -> Transcript {
+        let text = self.text.trim().to_owned();
+        // The text counts, also when a service has its own idea of times.
+        let mut segments: Vec<Segment> = serde_json::from_value(self.segments).unwrap_or_default();
+        let words: Vec<Word> = serde_json::from_value(self.words).unwrap_or_default();
+        // Words say more than the pieces a service cut them into.
+        if !words.is_empty() {
+            segments = vec![Segment {
+                start: words[0].start,
+                end: words[words.len() - 1].end,
+                text: text.clone(),
+                words,
+            }];
+        }
+        segments.retain(|segment| segment.end > segment.start);
+        Transcript { text, segments }
+    }
 }
 
 /// Transcribe a WAV file using OpenAI's `/v1/audio/transcriptions` multipart API.
@@ -30,14 +55,31 @@ pub fn transcribe_wav(
     config: &RemoteSttConfig,
     wav: &Path,
     language: Option<&str>,
-) -> Result<String> {
+) -> Result<Transcript> {
     let metadata = std::fs::metadata(wav).with_context(|| format!("reading {}", wav.display()))?;
     anyhow::ensure!(
         metadata.is_file() && metadata.len() > 0 && metadata.len() <= MAX_AUDIO_BYTES,
         "audio must be a regular nonempty WAV file no larger than 512 MiB"
     );
     let bytes = std::fs::read(wav).with_context(|| format!("reading {}", wav.display()))?;
-    transcribe_bytes(config, &bytes, language)
+    let token = api_key(config)?;
+    transcribe_timed(config, &bytes, language, token.as_deref())
+}
+
+/// With the times of the words. A service that does not know them is asked again without.
+fn transcribe_timed(
+    config: &RemoteSttConfig,
+    audio: &[u8],
+    language: Option<&str>,
+    token: Option<&str>,
+) -> Result<Transcript> {
+    let endpoint = checked(config, audio)?;
+    match transcribe_bytes_with_token(config, &endpoint, audio, language, token, true) {
+        Err(error) if error.is::<Refused>() => {
+            transcribe_bytes_with_token(config, &endpoint, audio, language, token, false)
+        }
+        answer => answer,
+    }
 }
 
 /// Transcribe signed 16-bit mono 16 kHz recording samples without staging a file.
@@ -47,7 +89,11 @@ pub fn transcribe_pcm(
     language: Option<&str>,
 ) -> Result<String> {
     let wav = pcm_to_wav(samples)?;
-    transcribe_bytes(config, &wav, language)
+    let endpoint = checked(config, &wav)?;
+    let token = api_key(config)?;
+    let said =
+        transcribe_bytes_with_token(config, &endpoint, &wav, language, token.as_deref(), false)?;
+    Ok(said.text)
 }
 
 /// The same, for a worker that was handed the key and cannot reach the key store.
@@ -56,15 +102,14 @@ pub fn transcribe_pcm_with_key(
     samples: &[i16],
     language: Option<&str>,
     key: &str,
-) -> Result<String> {
-    let endpoint = endpoint(&config.base_url)?;
-    transcribe_bytes_with_token(
-        config,
-        &endpoint,
-        &pcm_to_wav(samples)?,
-        language,
-        Some(key),
-    )
+    timed: bool,
+) -> Result<Transcript> {
+    let wav = pcm_to_wav(samples)?;
+    if timed {
+        return transcribe_timed(config, &wav, language, Some(key));
+    }
+    let endpoint = checked(config, &wav)?;
+    transcribe_bytes_with_token(config, &endpoint, &wav, language, Some(key), false)
 }
 
 fn pcm_to_wav(samples: &[i16]) -> Result<Vec<u8>> {
@@ -84,11 +129,8 @@ fn pcm_to_wav(samples: &[i16]) -> Result<Vec<u8>> {
     Ok(wav)
 }
 
-fn transcribe_bytes(
-    config: &RemoteSttConfig,
-    audio: &[u8],
-    language: Option<&str>,
-) -> Result<String> {
+/// Where to send it, after a look at the settings.
+fn checked(config: &RemoteSttConfig, audio: &[u8]) -> Result<url::Url> {
     anyhow::ensure!(!audio.is_empty(), "audio is empty");
     anyhow::ensure!(
         !config.model.trim().is_empty() && config.model.len() <= 256,
@@ -98,9 +140,7 @@ fn transcribe_bytes(
         (1_000..=300_000).contains(&config.timeout_ms),
         "remote STT timeout_ms must be in [1000, 300000]"
     );
-    let endpoint = endpoint(&config.base_url)?;
-    let token = api_key(config)?;
-    transcribe_bytes_with_token(config, &endpoint, audio, language, token.as_deref())
+    endpoint(&config.base_url)
 }
 
 /// The key saved for this connection.
@@ -120,7 +160,8 @@ fn transcribe_bytes_with_token(
     audio: &[u8],
     language: Option<&str>,
     token: Option<&str>,
-) -> Result<String> {
+    timed: bool,
+) -> Result<Transcript> {
     let hard_deadline = Instant::now() + HARD_TIMEOUT;
     let request_timeout = Duration::from_millis(config.timeout_ms);
     let mut last_error = None;
@@ -141,10 +182,11 @@ fn transcribe_bytes_with_token(
             audio,
             language,
             token,
+            timed,
             request_timeout.min(remaining),
-            CONNECT_TIMEOUT.min(remaining),
         ) {
-            Ok(text) => return Ok(text),
+            Ok(said) => return Ok(said),
+            Err(error) if error.refused && timed => return Err(Refused.into()),
             Err(error) => {
                 let retryable = error.retryable;
                 last_error = Some(error.message);
@@ -166,18 +208,30 @@ fn transcribe_bytes_with_token(
     )
 }
 
+#[derive(Debug)]
+struct Refused;
+impl std::error::Error for Refused {}
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the service refused the request")
+    }
+}
+
+#[derive(Default)]
 struct AttemptError {
     message: String,
     retryable: bool,
+    /// The service understood the request and does not do that.
+    refused: bool,
 }
 
 /// Return a successful remote result or, when enabled, run the local fallback.
 /// If both paths fail, preserve both errors for the caller.
-pub fn with_local_fallback(
-    remote: Result<String>,
+pub fn with_local_fallback<T>(
+    remote: Result<T>,
     fallback_to_local: bool,
-    fallback: impl FnOnce() -> Result<String>,
-) -> Result<String> {
+    fallback: impl FnOnce() -> Result<T>,
+) -> Result<T> {
     match remote {
         Ok(text) => Ok(text),
         Err(remote_error) if fallback_to_local => {
@@ -198,9 +252,9 @@ fn transcribe_once(
     audio: &[u8],
     language: Option<&str>,
     token: Option<&str>,
+    timed: bool,
     timeout: Duration,
-    connect_timeout: Duration,
-) -> std::result::Result<String, AttemptError> {
+) -> std::result::Result<Transcript, AttemptError> {
     use base64::Engine;
     let timestamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -210,12 +264,13 @@ fn transcribe_once(
     let boundary = format!("smalltalkai-{}-{timestamp}-{sequence}", std::process::id());
     let client = crate::download::blocking_client()
         .redirect(reqwest::redirect::Policy::none())
-        .connect_timeout(connect_timeout)
+        .connect_timeout(CONNECT_TIMEOUT.min(timeout))
         .timeout(timeout)
         .build()
         .map_err(|error| AttemptError {
             message: format!("building HTTP client: {error}"),
             retryable: false,
+            ..Default::default()
         })?;
     let request = client.post(endpoint.clone());
     let mut request = if endpoint.host_str() == Some("openrouter.ai") {
@@ -227,11 +282,13 @@ fn transcribe_once(
         }
         request.json(&body)
     } else {
-        let body =
-            multipart_body(&boundary, config, audio, language).map_err(|error| AttemptError {
+        let body = multipart_body(&boundary, config, audio, language, timed).map_err(|error| {
+            AttemptError {
                 message: error.to_string(),
                 retryable: false,
-            })?;
+                ..Default::default()
+            }
+        })?;
         request
             .header(
                 reqwest::header::CONTENT_TYPE,
@@ -245,12 +302,14 @@ fn transcribe_once(
     let response = request.send().map_err(|error| AttemptError {
         message: format!("sending request: {error}"),
         retryable: error.is_connect() || error.is_timeout(),
+        ..Default::default()
     })?;
     let status = response.status();
     if !status.is_success() {
         return Err(AttemptError {
             message: format!("provider returned HTTP {status} (response body omitted)"),
             retryable: matches!(status.as_u16(), 408 | 429 | 500 | 502 | 503 | 504),
+            refused: matches!(status.as_u16(), 400 | 404 | 415 | 422),
         });
     }
     let mut body = Vec::new();
@@ -260,26 +319,30 @@ fn transcribe_once(
         .map_err(|error| AttemptError {
             message: format!("reading transcription response: {error}"),
             retryable: error.kind() == std::io::ErrorKind::TimedOut,
+            ..Default::default()
         })?;
     if body.len() as u64 > MAX_RESPONSE_BYTES {
         return Err(AttemptError {
-            message: "Transcription response exceeds 1 MiB".into(),
+            message: "Transcription response exceeds 16 MiB".into(),
             retryable: false,
+            ..Default::default()
         });
     }
     let response: TranscriptionResponse =
         serde_json::from_slice(&body).map_err(|error| AttemptError {
             message: format!("response was not valid transcription JSON: {error}"),
             retryable: false,
+            ..Default::default()
         })?;
-    let text = response.text.trim().to_owned();
-    if text.is_empty() {
+    let said = response.transcript();
+    if said.text.is_empty() {
         return Err(AttemptError {
             message: "provider returned empty text".to_owned(),
             retryable: false,
+            ..Default::default()
         });
     }
-    Ok(text)
+    Ok(said)
 }
 
 fn endpoint(base_url: &str) -> Result<url::Url> {
@@ -297,9 +360,14 @@ fn multipart_body(
     config: &RemoteSttConfig,
     audio: &[u8],
     language: Option<&str>,
+    timed: bool,
 ) -> Result<Vec<u8>> {
     let mut body = Vec::with_capacity(audio.len() + 512);
     field(&mut body, boundary, "model", config.model.as_bytes());
+    if timed {
+        field(&mut body, boundary, "response_format", b"verbose_json");
+        field(&mut body, boundary, "timestamp_granularities[]", b"word");
+    }
     reader_core::provider_prompts::validate(&config.prompt)?;
     if let Some(prompt) =
         reader_core::provider_prompts::transcription(&config.model, &config.prompt)
@@ -398,8 +466,10 @@ mod tests {
             b"RIFFtest",
             Some("en"),
             Some("remote-test-token"),
+            false,
         )
-        .unwrap();
+        .unwrap()
+        .text;
         assert_eq!(text, "Hello 世界");
         handle.join().unwrap();
     }
@@ -420,38 +490,45 @@ mod tests {
         let endpoint = endpoint(&address).unwrap();
         let config = config(address);
         let transcribe =
-            || transcribe_bytes_with_token(&config, &endpoint, b"RIFFtest", None, None);
+            || transcribe_bytes_with_token(&config, &endpoint, b"RIFFtest", None, None, false);
         assert!(format!("{:#}", transcribe().unwrap_err()).contains("not valid transcription JSON"));
-        assert_eq!(transcribe().unwrap(), "recovered");
+        assert_eq!(transcribe().unwrap().text, "recovered");
         worker.join().unwrap();
     }
 
+    /// The times are asked for, and a service that refuses them still gives the text.
     #[test]
-    fn saved_secondary_server_is_skipped_on_primary_failure() {
-        let primary = tiny_http::Server::http("127.0.0.1:0").unwrap();
-        let secondary = tiny_http::Server::http("127.0.0.1:0").unwrap();
-        let mut legacy =
-            serde_json::to_value(config(format!("http://{}/v1", primary.server_addr()))).unwrap();
-        legacy["use_feature_key"] = serde_json::json!(false);
-        legacy["fallback"] =
-            serde_json::to_value(config(format!("http://{}/v1", secondary.server_addr()))).unwrap();
-        let config: RemoteSttConfig = serde_json::from_value(legacy).unwrap();
-        let response = std::thread::spawn(move || {
-            primary
-                .recv_timeout(Duration::from_secs(3))
-                .unwrap()
-                .unwrap()
-                .respond(tiny_http::Response::empty(400))
-                .unwrap();
+    fn a_file_gets_the_times_a_service_knows() {
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let address = format!("http://{}/v1", server.server_addr());
+        let worker = std::thread::spawn(move || {
+            let answer = |status: u16, payload: &str| {
+                let mut request = server.recv().unwrap();
+                let mut body = Vec::new();
+                request.as_reader().read_to_end(&mut body).unwrap();
+                let answer = tiny_http::Response::from_string(payload).with_status_code(status);
+                request.respond(answer).unwrap();
+                String::from_utf8_lossy(&body).contains("\r\n\r\nverbose_json\r\n")
+            };
+            let words = r#"{"text":"Hi you.","words":[{"word":"Hi","start":0.5,"end":0.7},
+                {"word":"you","start":0.8,"end":1.0}],"segments":null}"#;
+            assert!(answer(200, words));
+            let segments =
+                r#"{"text":"Hi.","segments":[{"id":0,"start":1,"end":2.5,"text":" Hi."}]}"#;
+            assert!(answer(200, segments));
+            assert!(answer(200, r#"{"text":"Hi.","words":["Hi"]}"#));
+            assert!(answer(400, "no such format"));
+            assert!(!answer(200, r#"{"text":"plain"}"#));
         });
-        let result = with_local_fallback(
-            transcribe_pcm(&config, &[0; 160], Some("en")),
-            config.fallback_to_local,
-            || Ok("local fixture".to_owned()),
-        );
-        response.join().unwrap();
-        assert_eq!(result.unwrap(), "local fixture");
-        assert!(secondary.try_recv().unwrap().is_none());
+        let config = config(address);
+        let ask = || transcribe_timed(&config, b"RIFFtest", None, None).unwrap();
+        let words = ask();
+        assert_eq!(words.segments[0].words[1].start, 0.8);
+        assert_eq!((words.segments[0].start, words.segments[0].end), (0.5, 1.0));
+        assert_eq!(ask().segments[0].end, 2.5);
+        assert_eq!(ask(), "Hi.".to_owned().into());
+        assert_eq!(ask(), "plain".to_owned().into());
+        worker.join().unwrap();
     }
 
     #[test]
@@ -510,9 +587,16 @@ mod tests {
                 .unwrap();
         });
         let endpoint = endpoint(&address).unwrap();
-        let text =
-            transcribe_bytes_with_token(&config(address), &endpoint, b"RIFFtest", None, None)
-                .unwrap();
+        let text = transcribe_bytes_with_token(
+            &config(address),
+            &endpoint,
+            b"RIFFtest",
+            None,
+            None,
+            false,
+        )
+        .unwrap()
+        .text;
         assert_eq!(text, "retried");
         handle.join().unwrap();
     }
@@ -533,9 +617,15 @@ mod tests {
             }
         });
         let endpoint = endpoint(&address).unwrap();
-        let error =
-            transcribe_bytes_with_token(&config(address), &endpoint, b"RIFFtest", None, None)
-                .unwrap_err();
+        let error = transcribe_bytes_with_token(
+            &config(address),
+            &endpoint,
+            b"RIFFtest",
+            None,
+            None,
+            false,
+        )
+        .unwrap_err();
         assert!(error.to_string().contains("HTTP 503"));
         handle.join().unwrap();
     }
@@ -551,13 +641,15 @@ mod tests {
         assert!(called);
         assert_eq!(result, "local transcript");
 
-        let result = with_local_fallback(Err(anyhow::anyhow!("remote timeout")), false, || {
-            panic!("disabled fallback must not run")
-        });
+        let result = with_local_fallback(
+            Err(anyhow::anyhow!("remote timeout")),
+            false,
+            || -> Result<String> { panic!("disabled fallback must not run") },
+        );
         assert_eq!(result.unwrap_err().to_string(), "remote timeout");
 
         let error = with_local_fallback(Err(anyhow::anyhow!("remote unavailable")), true, || {
-            Err(anyhow::anyhow!("local model missing"))
+            Err::<String, _>(anyhow::anyhow!("local model missing"))
         })
         .unwrap_err()
         .to_string();

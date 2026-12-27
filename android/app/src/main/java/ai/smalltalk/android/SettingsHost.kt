@@ -63,7 +63,7 @@ class SettingsHost(private val context: Context) {
         "preview-voice" -> onMain { Speaker.read(context, body.getString("text"), body.getJSONObject("binding")) }
         "preview-voice-level" -> JSONObject().put("waveform", Native.waveform(Speaker.level, BARS))
         "reader-save-text" -> {
-            val saved = ShareProvider.download(context, name(body, "txt")) { it.write(body.getString("text").toByteArray()) }.second
+            val saved = ShareProvider.download(context, name(body, body.text("format").ifEmpty { "text" }.replace("text", "txt"))) { it.write(body.getString("text").toByteArray()) }.second
             JSONObject().put("path", "${Strings(context).t("android.reader.downloads")}/$saved")
         }
         "reader-save-audio" -> audio(body)

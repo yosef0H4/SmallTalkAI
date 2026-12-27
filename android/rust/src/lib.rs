@@ -16,6 +16,7 @@ use smalltalkai::infer::chunks::{
 };
 use smalltalkai::infer::crispasr::CrispAsr;
 use smalltalkai::infer::parakeet_native::ParakeetNative;
+use smalltalkai::transcript::Transcript;
 use std::path::Path;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -279,6 +280,32 @@ pub extern "system" fn Java_ai_smalltalk_android_Native_excerpt(
     new_string(&mut env, &recording_excerpt(&text))
 }
 
+/// A whole recording with the times of its words, as JSON.
+fn transcribe_timed(engine: &Engine, samples: &[i16], one_shot: bool) -> anyhow::Result<String> {
+    let mut whole = Transcript::default();
+    let mut start = 0;
+    while start < samples.len() {
+        let rest = &samples[start..];
+        let count = if one_shot {
+            rest.len()
+        } else {
+            next_pcm_chunk_len(rest, start as u64)
+        };
+        let pcm: Vec<f32> = rest[..count]
+            .iter()
+            .map(|&s| f32::from(s) / 32768.0)
+            .collect();
+        let part = match engine {
+            Engine::CrispAsr(engine) => engine.transcribe(&pcm, true)?,
+            Engine::Parakeet(engine) => engine.transcribe_timed(&pcm)?,
+        };
+        let seconds = |at: usize| at as f64 / 16_000.0;
+        whole.append(part, seconds(start), seconds(start + count));
+        start += count;
+    }
+    Ok(serde_json::to_string(&whole)?)
+}
+
 fn transcribe_from(
     samples: &[i16],
     start: u64,
@@ -292,7 +319,8 @@ fn transcribe_from(
     Ok(transcript)
 }
 
-/// Transcribes a file of 16 kHz mono PCM, the part of a recording after `start` samples. Returns the text, or "\u{1}error" on failure.
+/// Transcribes a file of 16 kHz mono PCM, the part of a recording after `start` samples. Returns
+/// the text, or with `timed` a [`Transcript`] as JSON, or "\u{1}error" on failure.
 #[no_mangle]
 pub extern "system" fn Java_ai_smalltalk_android_Native_transcribe(
     mut env: JNIEnv,
@@ -301,6 +329,7 @@ pub extern "system" fn Java_ai_smalltalk_android_Native_transcribe(
     language: JString,
     one_shot: jboolean,
     start: jlong,
+    timed: jboolean,
 ) -> jstring {
     let start = start.max(0) as u64;
     let language = string(&mut env, &language);
@@ -319,6 +348,17 @@ pub extern "system" fn Java_ai_smalltalk_android_Native_transcribe(
     let Some(engine) = engine.as_mut() else {
         return new_string(&mut env, "\u{1}model is not loaded");
     };
+    if timed != 0 {
+        let ready = match engine {
+            Engine::CrispAsr(engine) => engine.set_language(&language),
+            Engine::Parakeet(_) => Ok(()),
+        };
+        let said = ready.and_then(|()| transcribe_timed(engine, &samples, one_shot != 0));
+        return new_string(
+            &mut env,
+            &said.unwrap_or_else(|error| format!("\u{1}{error:#}")),
+        );
+    }
     let result = match engine {
         Engine::CrispAsr(engine) => engine.set_language(&language).and_then(|()| {
             if one_shot != 0 {

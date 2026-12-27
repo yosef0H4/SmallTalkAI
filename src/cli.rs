@@ -4,21 +4,17 @@ mod one_shot;
 pub use one_shot::run_media;
 
 use crate::config::SpeechLanguage;
-use crate::infer::chunks::{next_chunk_end, pcm_energy, MAX_CHUNK_SECONDS, SAMPLE_RATE};
+use crate::infer::chunks::{next_chunk_end, pcm_energy, SAMPLE_RATE};
+use crate::transcript::{Format, Transcript};
 use anyhow::{bail, Context, Result};
 use clap::Subcommand;
 use reader_core::processing::ProcessingMode;
 use serde::Serialize;
-use std::fs::{self, File, OpenOptions};
-use std::io::{self, IsTerminal, Read, Seek, SeekFrom, Write};
+use std::fs::File;
+use std::io::{self, IsTerminal, Read};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::thread;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const MAX_TEXT_BYTES: usize = 1024 * 1024;
-const MAX_WAV_BYTES: u64 = 512 * 1024 * 1024;
-const FFMPEG_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 
 /// The narrow host boundary for media operations. Implementations should use
 /// the existing capture and reader services rather than loading engines here.
@@ -26,7 +22,7 @@ pub trait Backend {
     fn saved_transcription_mode(&self) -> Result<ProcessingMode> {
         Ok(ProcessingMode::Chunked)
     }
-    fn transcribe_wav(&mut self, wav: &Path, language: Option<&str>) -> Result<String>;
+    fn transcribe_wav(&mut self, wav: &Path, language: Option<&str>) -> Result<Transcript>;
     /// `output == None` requests playback through the installed reader service.
     fn speak_text(
         &mut self,
@@ -39,16 +35,25 @@ pub trait Backend {
 
 #[derive(Debug, Subcommand)]
 pub enum MediaCommand {
-    /// Transcribe an audio or video file.
+    /// Transcribe an audio or video file, and save the text and the time of every word next to it.
     Transcribe {
         input: PathBuf,
+        /// The files to save. Captions (srt, vtt) and times need a model that gives them.
+        #[arg(long, value_enum, value_delimiter = ',', default_value = "text,json")]
+        save: Vec<Format>,
+        /// Save the files in this folder instead of next to the recording.
+        #[arg(long, value_name = "FOLDER")]
+        output_dir: Option<PathBuf>,
+        /// Print the transcript without saving files.
+        #[arg(long, conflicts_with_all = ["save", "output_dir"])]
+        no_files: bool,
         /// Override the saved speech language for this file.
         #[arg(long, value_enum)]
         language: Option<SpeechLanguage>,
         /// Override the saved mode (chunked or one-shot).
         #[arg(long)]
         processing_mode: Option<ProcessingMode>,
-        /// Emit a JSON object containing the transcript.
+        /// Print a JSON object with the text, the times and the saved files.
         #[arg(long)]
         json: bool,
     },
@@ -85,13 +90,50 @@ pub fn dispatch_media<B: Backend>(command: MediaCommand, backend: &mut B) -> Res
     match command {
         MediaCommand::Transcribe {
             input,
+            save,
+            output_dir,
+            no_files,
             language,
             processing_mode,
             json,
         } => {
+            let folder = output_dir
+                .as_deref()
+                .or(input.parent())
+                .unwrap_or(Path::new("."));
+            anyhow::ensure!(
+                no_files || folder.as_os_str().is_empty() || folder.is_dir(),
+                "folder does not exist: {}",
+                folder.display()
+            );
             let language = language.map(SpeechLanguage::as_str);
-            let text = transcribe_file(backend, &input, language, processing_mode)?;
-            print_text(&text, json)
+            let said =
+                transcribe_file(backend, &input, language, processing_mode, |_, _, _| Ok(()))?;
+            let wanted = if no_files { Vec::new() } else { save };
+            let files = wanted
+                .iter()
+                .filter_map(|&format| Some((format.extension(), said.write(format)?)))
+                .collect::<Vec<_>>();
+            let name = input.file_stem().unwrap_or_default().to_string_lossy();
+            let saved = crate::settings::save_new(folder, &name, &files)?;
+            if json {
+                let mut answer = said.json();
+                answer["files"] = serde_json::json!(saved);
+                println!("{answer}");
+            } else {
+                println!("{}", said.text);
+                for path in &saved {
+                    eprintln!("Saved {}", path.display());
+                }
+            }
+            if !said.timed() && !no_files {
+                eprintln!("This speech model gives no times, so the files have none.");
+            }
+            anyhow::ensure!(
+                files.len() == wanted.len(),
+                "captions need a speech model that gives times"
+            );
+            Ok(())
         }
         MediaCommand::Speak {
             text,
@@ -134,42 +176,43 @@ fn speech_input(text: Option<String>, file: Option<PathBuf>, stdin: bool) -> Res
     Ok(text)
 }
 
-/// Transcribe an audio or video file without writing a CLI representation.
+/// Transcribes an audio or video file. `on_part` gets each new text, everything so far, and how
+/// much of the recording is done, from 0 to 1. An error from it ends the work.
 pub fn transcribe_file<B: Backend>(
     backend: &mut B,
     input: &Path,
     language: Option<&str>,
     mode: Option<ProcessingMode>,
-) -> Result<String> {
-    transcribe_file_with_updates(backend, input, language, mode, |_| Ok(()))
-}
-
-pub fn transcribe_file_with_updates<B: Backend>(
-    backend: &mut B,
-    input: &Path,
-    language: Option<&str>,
-    mode: Option<ProcessingMode>,
-    mut on_text: impl FnMut(&str) -> Result<()>,
-) -> Result<String> {
+    mut on_part: impl FnMut(&str, &Transcript, f64) -> Result<()>,
+) -> Result<Transcript> {
     anyhow::ensure!(
         input.is_file(),
         "input file does not exist: {}",
         input.display()
     );
-    let wav = TempWav::create()?;
-    decode_to_wav(input, &wav.path)?;
+    let root =
+        std::env::var_os(one_shot::WORKSPACE_ENV).map_or_else(std::env::temp_dir, Into::into);
+    let folder = tempfile::Builder::new()
+        .prefix("smalltalkai-media-")
+        .tempdir_in(root)?;
+    let wav = folder.path().join("audio.wav");
+    // Android opens files with its own decoders, in Opener.kt.
+    #[cfg(target_os = "android")]
+    bail!("open the file in the app");
+    #[cfg(not(target_os = "android"))]
+    crate::media::to_wav(input, &wav)?;
     let mode = match mode {
         Some(mode) => mode,
         None => backend.saved_transcription_mode()?,
     };
     match mode {
         ProcessingMode::OneShot => {
-            let text = backend.transcribe_wav(&wav.path, language)?;
-            on_text(&text)?;
-            Ok(text)
+            let said = backend.transcribe_wav(&wav, language)?;
+            on_part(&said.text, &said, 1.0)?;
+            Ok(said)
         }
         ProcessingMode::Chunked => {
-            transcribe_chunks(backend, &wav.path, language, &wav.dir, on_text)
+            transcribe_chunks(backend, &wav, language, folder.path(), on_part)
         }
     }
 }
@@ -198,65 +241,6 @@ fn print_text(text: &str, json: bool) -> Result<()> {
     Ok(())
 }
 
-fn decode_to_wav(input: &Path, output: &Path) -> Result<()> {
-    let mut child = Command::new("ffmpeg")
-        .args([
-            "-nostdin",
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-y",
-            "-protocol_whitelist",
-            "file,pipe",
-            "-i",
-        ])
-        .arg(input)
-        .args([
-            "-vn",
-            "-ac",
-            "1",
-            "-ar",
-            "16000",
-            "-c:a",
-            "pcm_s16le",
-            "-f",
-            "wav",
-        ])
-        .arg(output)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .context("starting ffmpeg (install ffmpeg to transcribe media files)")?;
-    let start = Instant::now();
-    loop {
-        if child.try_wait()?.is_some() {
-            break;
-        }
-        if start.elapsed() > FFMPEG_TIMEOUT {
-            let _ = child.kill();
-            let _ = child.wait();
-            bail!("ffmpeg exceeded the 30 minute conversion limit");
-        }
-        if fs::metadata(output).is_ok_and(|m| m.len() > MAX_WAV_BYTES) {
-            let _ = child.kill();
-            let _ = child.wait();
-            bail!("decoded audio exceeds the 512 MiB limit");
-        }
-        thread::sleep(Duration::from_millis(50));
-    }
-    let status = child.wait()?;
-    anyhow::ensure!(status.success(), "ffmpeg could not decode media");
-    let wav_len = fs::metadata(output)
-        .context("ffmpeg produced no WAV output")?
-        .len();
-    anyhow::ensure!(
-        wav_len > 44 && wav_len <= MAX_WAV_BYTES,
-        "decoded WAV is empty or exceeds 512 MiB"
-    );
-    Ok(())
-}
-
 /// Feed bounded, non-overlapping PCM ranges to the existing worker. Candidate
 /// boundaries are the quietest 100 ms windows near each 25 second target.
 /// Every source sample belongs to exactly one range; there is no overlap to
@@ -266,162 +250,36 @@ fn transcribe_chunks<B: Backend>(
     source: &Path,
     language: Option<&str>,
     temp_dir: &Path,
-    mut on_text: impl FnMut(&str) -> Result<()>,
-) -> Result<String> {
-    let mut wav = File::open(source).context("opening decoded WAV")?;
-    let (data_offset, data_len) = pcm_data_chunk(&mut wav)?;
-    let samples = data_len / 2;
-    anyhow::ensure!(samples > 0, "decoded WAV contains no PCM samples");
-    let mut start = 0_u64;
-    let mut index = 0_u32;
-    let mut transcripts = Vec::new();
-    let hard_limit = SAMPLE_RATE as u64 * MAX_CHUNK_SECONDS;
-    let mut window = Vec::new();
+    mut on_part: impl FnMut(&str, &Transcript, f64) -> Result<()>,
+) -> Result<Transcript> {
+    let mut wav = hound::WavReader::open(source).context("opening decoded WAV")?;
+    let spec = wav.spec();
+    let samples = u64::from(wav.duration());
+    let mut take = |start: u64, count: u64| -> Result<Vec<i16>> {
+        wav.seek(start as u32)?;
+        let some = wav.samples::<i16>().take(count as usize);
+        Ok(some.collect::<Result<_, _>>()?)
+    };
+    let seconds = |sample: u64| sample as f64 / f64::from(SAMPLE_RATE);
+    let mut whole = Transcript::default();
+    let path = temp_dir.join("part.wav");
+    let mut start = 0;
     while start < samples {
         let end = next_chunk_end(start, samples, |offset, count| {
-            window.resize((count * 2) as usize, 0);
-            wav.seek(SeekFrom::Start(data_offset + offset * 2))?;
-            wav.read_exact(&mut window)?;
-            Ok(pcm_energy(
-                window
-                    .as_chunks::<2>()
-                    .0
-                    .iter()
-                    .copied()
-                    .map(i16::from_le_bytes),
-            ))
+            Ok(pcm_energy(take(offset, count)?.into_iter()))
         })?;
-        anyhow::ensure!(
-            end > start && end - start <= hard_limit,
-            "invalid audio chunk boundary"
-        );
-        let chunk_path = temp_dir.join(format!("chunk-{index}.wav"));
-        write_pcm_wav_range(&mut wav, data_offset, start, end - start, &chunk_path)?;
-        let text = backend.transcribe_wav(&chunk_path, language)?;
-        if !text.trim().is_empty() {
-            on_text(text.trim())?;
-            transcripts.push(text.trim().to_owned());
+        let mut part = hound::WavWriter::create(&path, spec)?;
+        for sample in take(start, end - start)? {
+            part.write_sample(sample)?;
         }
-        fs::remove_file(&chunk_path).context("removing temporary audio chunk")?;
+        part.finalize()?;
+        let said = backend.transcribe_wav(&path, language)?;
+        let text = said.text.trim().to_owned();
+        whole.append(said, seconds(start), seconds(end));
+        on_part(&text, &whole, end as f64 / samples as f64)?;
         start = end;
-        index += 1;
     }
-    Ok(transcripts.join(" "))
-}
-
-fn pcm_data_chunk(file: &mut File) -> Result<(u64, u64)> {
-    let len = file.metadata()?.len();
-    let mut header = [0_u8; 12];
-    file.seek(SeekFrom::Start(0))?;
-    file.read_exact(&mut header).context("reading WAV header")?;
-    anyhow::ensure!(
-        &header[..4] == b"RIFF" && &header[8..12] == b"WAVE",
-        "ffmpeg output is not a RIFF/WAVE file"
-    );
-    let mut offset = 12_u64;
-    let mut pcm16_mono = false;
-    loop {
-        anyhow::ensure!(offset + 8 <= len, "WAV is missing its PCM data chunk");
-        file.seek(SeekFrom::Start(offset))?;
-        let mut chunk_header = [0_u8; 8];
-        file.read_exact(&mut chunk_header)?;
-        let chunk_len = u32::from_le_bytes(chunk_header[4..8].try_into().unwrap()) as u64;
-        let content = offset + 8;
-        let next = content
-            .checked_add(chunk_len)
-            .context("WAV chunk length overflow")?
-            + (chunk_len & 1);
-        anyhow::ensure!(next <= len, "WAV chunk extends past end of file");
-        match &chunk_header[..4] {
-            b"fmt " => {
-                anyhow::ensure!(chunk_len >= 16, "invalid WAV format chunk");
-                let mut fmt = [0_u8; 16];
-                file.seek(SeekFrom::Start(content))?;
-                file.read_exact(&mut fmt)?;
-                pcm16_mono = u16::from_le_bytes([fmt[0], fmt[1]]) == 1
-                    && u16::from_le_bytes([fmt[2], fmt[3]]) == 1
-                    && u32::from_le_bytes(fmt[4..8].try_into().unwrap()) == SAMPLE_RATE
-                    && u16::from_le_bytes([fmt[14], fmt[15]]) == 16;
-            }
-            b"data" => {
-                anyhow::ensure!(pcm16_mono, "WAV must contain 16 kHz mono PCM16 audio");
-                anyhow::ensure!(
-                    chunk_len.is_multiple_of(2),
-                    "WAV PCM data has an incomplete sample"
-                );
-                return Ok((content, chunk_len));
-            }
-            _ => {}
-        }
-        offset = next;
-    }
-}
-
-fn write_pcm_wav_range(
-    file: &mut File,
-    data_offset: u64,
-    start: u64,
-    count: u64,
-    output: &Path,
-) -> Result<()> {
-    let data_bytes = u32::try_from(count * 2).context("audio chunk is too large for WAV")?;
-    let mut target = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(output)?;
-    target.write_all(&crate::common::wav::header(SAMPLE_RATE, data_bytes))?;
-    file.seek(SeekFrom::Start(data_offset + start * 2))?;
-    let mut left = data_bytes as usize;
-    let mut buffer = [0_u8; 64 * 1024];
-    while left > 0 {
-        let take = left.min(buffer.len());
-        file.read_exact(&mut buffer[..take])?;
-        target.write_all(&buffer[..take])?;
-        left -= take;
-    }
-    target.flush()?;
-    Ok(())
-}
-
-struct TempWav {
-    dir: PathBuf,
-    path: PathBuf,
-}
-impl TempWav {
-    fn create() -> Result<Self> {
-        let root = std::env::var_os(one_shot::WORKSPACE_ENV)
-            .map(PathBuf::from)
-            .unwrap_or_else(std::env::temp_dir);
-        for attempt in 0..32_u32 {
-            let stamp = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos();
-            let dir = root.join(format!(
-                "smalltalkai-media-{}-{stamp}-{attempt}",
-                std::process::id()
-            ));
-            match fs::create_dir(&dir) {
-                Ok(()) => {
-                    let path = dir.join("audio.wav");
-                    OpenOptions::new()
-                        .write(true)
-                        .create_new(true)
-                        .open(&path)
-                        .context("creating temporary WAV")?;
-                    return Ok(Self { dir, path });
-                }
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
-                Err(e) => return Err(e).context("creating temporary media directory"),
-            }
-        }
-        bail!("could not allocate a unique temporary media directory")
-    }
-}
-impl Drop for TempWav {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.dir);
-    }
+    Ok(whole)
 }
 
 #[cfg(test)]
@@ -435,20 +293,16 @@ mod tests {
     }
 
     impl Backend for RecordingBackend {
-        fn transcribe_wav(&mut self, wav: &Path, _language: Option<&str>) -> Result<String> {
-            let mut file = File::open(wav)?;
-            let (offset, len) = pcm_data_chunk(&mut file)?;
-            file.seek(SeekFrom::Start(offset))?;
-            let mut bytes = vec![0; len as usize];
-            file.read_exact(&mut bytes)?;
-            let samples = bytes
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|pair| i16::from_le_bytes([pair[0], pair[1]]))
-                .collect();
+        fn transcribe_wav(&mut self, wav: &Path, _language: Option<&str>) -> Result<Transcript> {
+            let mut wav = hound::WavReader::open(wav)?;
+            let samples = wav.samples::<i16>().collect::<Result<_, _>>()?;
             self.chunks.push(samples);
-            Ok("chunk".into())
+            Ok(Transcript::new(vec![crate::transcript::Segment {
+                start: 1.0,
+                end: 2.0,
+                text: "chunk".into(),
+                words: Vec::new(),
+            }]))
         }
 
         fn speak_text(
@@ -466,30 +320,23 @@ mod tests {
     }
 
     fn write_test_wav(path: &Path, samples: &[i16]) {
-        let data_bytes = (samples.len() * 2) as u32;
-        let mut file = File::create(path).unwrap();
-        file.write_all(b"RIFF").unwrap();
-        file.write_all(&(36_u32 + data_bytes).to_le_bytes())
-            .unwrap();
-        file.write_all(b"WAVEfmt ").unwrap();
-        file.write_all(&16_u32.to_le_bytes()).unwrap();
-        file.write_all(&1_u16.to_le_bytes()).unwrap();
-        file.write_all(&1_u16.to_le_bytes()).unwrap();
-        file.write_all(&SAMPLE_RATE.to_le_bytes()).unwrap();
-        file.write_all(&(SAMPLE_RATE * 2).to_le_bytes()).unwrap();
-        file.write_all(&2_u16.to_le_bytes()).unwrap();
-        file.write_all(&16_u16.to_le_bytes()).unwrap();
-        file.write_all(b"data").unwrap();
-        file.write_all(&data_bytes.to_le_bytes()).unwrap();
-        for sample in samples {
-            file.write_all(&sample.to_le_bytes()).unwrap();
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: SAMPLE_RATE,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let mut wav = hound::WavWriter::create(path, spec).unwrap();
+        for &sample in samples {
+            wav.write_sample(sample).unwrap();
         }
+        wav.finalize().unwrap();
     }
 
     #[test]
     fn long_audio_is_partitioned_at_nearby_silence_without_losing_samples() {
-        let temp = TempWav::create().unwrap();
-        let source = temp.dir.join("source.wav");
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("source.wav");
         let silence_start = SAMPLE_RATE as usize * 25 - SAMPLE_RATE as usize / 10;
         let silence_end = silence_start + SAMPLE_RATE as usize / 5;
         let samples: Vec<i16> = (0..SAMPLE_RATE as usize * 61)
@@ -505,48 +352,36 @@ mod tests {
 
         let mut backend = RecordingBackend::default();
         let transcript =
-            transcribe_chunks(&mut backend, &source, None, &temp.dir, |_| Ok(())).unwrap();
+            transcribe_chunks(&mut backend, &source, None, temp.path(), |_, _, _| Ok(())).unwrap();
 
         assert_eq!(backend.chunks.len(), 3);
-        assert!(backend
-            .chunks
-            .iter()
-            .all(|chunk| chunk.len() <= SAMPLE_RATE as usize * MAX_CHUNK_SECONDS as usize));
+        assert!(backend.chunks.iter().all(|chunk| chunk.len()
+            <= SAMPLE_RATE as usize * crate::infer::chunks::MAX_CHUNK_SECONDS as usize));
         let first_end = backend.chunks[0].len();
         assert!((silence_start..=silence_end).contains(&first_end));
         let reconstructed: Vec<i16> = backend.chunks.into_iter().flatten().collect();
         assert_eq!(reconstructed, samples);
-        assert_eq!(transcript, "chunk chunk chunk");
+        assert_eq!(transcript.text, "chunk chunk chunk");
+        // The times are those of the whole recording.
+        assert_eq!(
+            transcript.segments[1].start,
+            first_end as f64 / 16_000.0 + 1.0
+        );
     }
 
     #[test]
     fn short_audio_is_sent_as_one_unchanged_chunk() {
-        let temp = TempWav::create().unwrap();
-        let source = temp.dir.join("source.wav");
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("source.wav");
         let samples: Vec<i16> = (0..SAMPLE_RATE as usize * 3)
             .map(|sample| sample as i16)
             .collect();
         write_test_wav(&source, &samples);
         let mut backend = RecordingBackend::default();
 
-        transcribe_chunks(&mut backend, &source, None, &temp.dir, |_| Ok(())).unwrap();
+        transcribe_chunks(&mut backend, &source, None, temp.path(), |_, _, _| Ok(())).unwrap();
 
         assert_eq!(backend.chunks, vec![samples]);
-    }
-
-    #[test]
-    fn invalid_and_truncated_wavs_are_rejected() {
-        let temp = TempWav::create().unwrap();
-        let invalid = temp.dir.join("invalid.wav");
-        fs::write(&invalid, b"not a wave").unwrap();
-        assert!(pcm_data_chunk(&mut File::open(invalid).unwrap()).is_err());
-
-        let truncated = temp.dir.join("truncated.wav");
-        write_test_wav(&truncated, &[1, 2, 3, 4]);
-        let mut bytes = fs::read(&truncated).unwrap();
-        bytes[40..44].copy_from_slice(&100_u32.to_le_bytes());
-        fs::write(&truncated, bytes).unwrap();
-        assert!(pcm_data_chunk(&mut File::open(truncated).unwrap()).is_err());
     }
 
     #[test]

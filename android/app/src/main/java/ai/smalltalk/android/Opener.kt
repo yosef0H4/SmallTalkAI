@@ -22,15 +22,19 @@ import kotlin.math.sqrt
 
 /** Turns a picked or shared file into text: text as it is, pictures and audio with the local models or servers. */
 class Opener(private val context: Context, private val prefs: Prefs, private val strings: Strings) {
-    class Opened(val name: String, val text: String, val extracted: String?)
+    /** [timed] is the same as JSON with the time of every word, for one recording or video. */
+    class Opened(val name: String, val text: String, val extracted: String?, val timed: String?)
 
     private val resolver = context.contentResolver
 
     /** Blocking; call it from [background]. */
     fun open(files: List<Uri>): Opened {
-        val parts = files.map(::text)
+        var timed: String? = null
+        val parts = files.map { file ->
+            if (kind(file) == "audio") transcribe(file).let { timed = it; JSONObject(it).getString("text") } else text(file)
+        }
         val extracted = files.map(::kind).let { kinds -> if ("image" in kinds) "image" else kinds.firstOrNull { it != null } }
-        return Opened(name(files.first()).substringBeforeLast('.'), parts.filter { it.isNotBlank() }.joinToString("\n\n"), extracted)
+        return Opened(name(files.first()).substringBeforeLast('.'), parts.filter { it.isNotBlank() }.joinToString("\n\n"), extracted, timed.takeIf { files.size == 1 })
     }
 
     fun name(file: Uri): String = runCatching {
@@ -49,7 +53,6 @@ class Opener(private val context: Context, private val prefs: Prefs, private val
 
     private fun text(file: Uri) = when (kind(file)) {
         "image" -> recognize(file)
-        "audio" -> transcribe(file)
         else -> plain(file)
     }
 
@@ -89,7 +92,7 @@ class Opener(private val context: Context, private val prefs: Prefs, private val
         try {
             val samples = BufferedOutputStream(sound.outputStream(), 1 shl 16).use { decode(file, it) }
             check(samples > Recorder.RATE / 3) { strings.t("notice.recordingShort") }
-            return DictationTest(context).transcribe(sound).first
+            return DictationTest(context).transcribe(sound, timed = true).first
         } finally {
             sound.delete()
         }

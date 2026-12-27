@@ -81,7 +81,7 @@ class InferClient(
 
     /** The recording itself, or a [sound] file of the same samples that its owner deletes. */
     private class Job(val session: Int, val language: String, val pcm: ShortArray, val route: Local, var remote: Online?,
-        val sound: File? = null, val samples: Long = pcm.size.toLong(), val start: Long = 0)
+        val sound: File? = null, val samples: Long = pcm.size.toLong(), val start: Long = 0, val timed: Boolean = false)
 
     private val main = Handler(Looper.getMainLooper())
     private var service: Messenger? = null
@@ -164,7 +164,7 @@ class InferClient(
         Log.add(context, "Using the CPU instead")
         listener.onGpuFallback()
         val cpu = route.copy(gpu = false)
-        if (job != null && pending == null) pending = Job(job.session, job.language, job.pcm, cpu, null, job.sound, job.samples, job.start)
+        if (job != null && pending == null) pending = Job(job.session, job.language, job.pcm, cpu, null, job.sound, job.samples, job.start, job.timed)
         prepareRoute(cpu)
         pump()
     }
@@ -203,18 +203,19 @@ class InferClient(
     fun transcribe(session: Int, pcm: ShortArray, language: String, allowRemote: Boolean = true, start: Long = 0) =
         transcribe(session, language, allowRemote, pcm, null, pcm.size.toLong(), start)
 
-    /** 16 kHz mono samples of any length. */
-    fun transcribeFile(session: Int, sound: File, samples: Long, language: String) =
-        transcribe(session, language, only == null, ShortArray(0), sound, samples)
+    /** 16 kHz mono samples of any length. With [timed] the text is JSON with the time of every word. */
+    fun transcribeFile(session: Int, sound: File, samples: Long, language: String, timed: Boolean) =
+        transcribe(session, language, only == null, ShortArray(0), sound, samples, timed = timed)
 
-    private fun transcribe(session: Int, language: String, allowRemote: Boolean, pcm: ShortArray, sound: File?, samples: Long, start: Long = 0) {
+    private fun transcribe(session: Int, language: String, allowRemote: Boolean, pcm: ShortArray, sound: File?, samples: Long, start: Long = 0,
+        timed: Boolean = false) {
         val remote = if (allowRemote) online(language) else null
         val route = route(language)
         if (remote == null && !route.installed) {
             listener.onTranscriptFailed(session, "no_model")
             return
         }
-        pending = Job(session, language, pcm, route, remote, sound, samples, start)
+        pending = Job(session, language, pcm, route, remote, sound, samples, start, timed)
         if (remote == null) prepareRoute(route)
         else {
             listener.onRemoteStatus(false)
@@ -296,6 +297,7 @@ class InferClient(
             putString("language", if (remote == null) job.route.language else job.language)
             putBoolean("oneShot", prefs.oneShot)
             putLong("start", job.start)
+            putBoolean("timed", job.timed)
             if (remote != null) {
                 putString("connection", remote.connection.toString())
                 putString("key", remote.key)
@@ -351,7 +353,9 @@ class InferClient(
                     prefs.observedSpeed = if (old > 0) old * 0.7f + speed * 0.3f else speed
                 }
                 if (job.remote == null && job.route.gpu) prefs.gpuWorked(job.route.file.name)
-                listener.onTranscript(job.session, message.data.getString("text").orEmpty())
+                val timed = message.data.getString("file")?.let(::File)
+                listener.onTranscript(job.session, timed?.let { file -> file.readText().also { file.delete() } }
+                    ?: message.data.getString("text").orEmpty())
                 pump()
                 scheduleIdle()
             }

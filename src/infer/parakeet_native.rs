@@ -1,3 +1,4 @@
+use crate::transcript::{Segment, Transcript, Word};
 use anyhow::{anyhow, Context, Result};
 use libloading::Library;
 use std::ffi::{c_char, c_float, c_int, c_void, CStr, CString};
@@ -34,17 +35,54 @@ impl ParakeetNative {
         })
     }
 
-    pub fn transcribe_wav(&self, path: &Path) -> Result<String> {
-        anyhow::ensure!(path.exists(), "audio file is missing: {}", path.display());
-        let path = CString::new(path.to_string_lossy().as_bytes())
-            .context("audio path contains an interior NUL byte")?;
-        let ptr = unsafe { (self.api.transcribe_path)(self.ctx, path.as_ptr(), 0) };
-        let text = self.take_string(ptr, "parakeet_capi_transcribe_path")?;
-        Ok(text.trim().to_owned())
+    /// What was said, with the time of every word.
+    pub fn transcribe_timed(&self, samples: &[f32]) -> Result<Transcript> {
+        #[derive(serde::Deserialize)]
+        struct Clip {
+            text: String,
+            words: Vec<Heard>,
+        }
+        #[derive(serde::Deserialize)]
+        struct Heard {
+            w: String,
+            start: f64,
+            end: f64,
+        }
+        if samples.is_empty() {
+            return Ok(Transcript::default());
+        }
+        let pcm = pcm_with_end_context(samples.iter().copied());
+        let count = pcm.len() as c_int;
+        let ptr =
+            unsafe { (self.api.transcribe_timed)(self.ctx, pcm.as_ptr(), &count, 1, 16_000, 0) };
+        let json = self.take_raw(ptr, "parakeet_capi_transcribe_pcm_batch_json")?;
+        let mut clips: Vec<Clip> = serde_json::from_str(&json).context("reading the word times")?;
+        let clip = clips.pop().context("the engine returned no transcript")?;
+        let length = samples.len() as f64 / 16_000.0;
+        let words: Vec<Word> = clip
+            .words
+            .into_iter()
+            .map(|heard| Word {
+                word: without_language_marks(heard.w).trim().to_owned(),
+                start: heard.start.min(length),
+                end: heard.end.min(length),
+            })
+            .filter(|word| !word.word.is_empty())
+            .collect();
+        let text = without_language_marks(clip.text).trim().to_owned();
+        let (Some(first), Some(last)) = (words.first(), words.last()) else {
+            return Ok(text.into());
+        };
+        Ok(Transcript::new(vec![Segment {
+            start: first.start,
+            end: last.end,
+            text,
+            words,
+        }]))
     }
 
     pub fn transcribe_pcm16_16k(&self, samples: &[i16]) -> Result<String> {
-        let pcm = pcm_with_end_context(samples);
+        let pcm = pcm_with_end_context(samples.iter().map(|&s| f32::from(s) / 32768.0));
         let ptr = unsafe {
             (self.api.transcribe_pcm)(self.ctx, pcm.as_ptr(), pcm.len() as c_int, 16_000, 0)
         };
@@ -139,6 +177,10 @@ impl ParakeetNative {
     }
 
     fn take_string(&self, ptr: *mut c_char, operation: &str) -> Result<String> {
+        self.take_raw(ptr, operation).map(without_language_marks)
+    }
+
+    fn take_raw(&self, ptr: *mut c_char, operation: &str) -> Result<String> {
         if ptr.is_null() {
             let error_ptr = unsafe { (self.api.last_error)(self.ctx) };
             anyhow::ensure!(!error_ptr.is_null(), "{operation} returned no result");
@@ -152,7 +194,7 @@ impl ParakeetNative {
             .to_string_lossy()
             .into_owned();
         unsafe { (self.api.free_string)(ptr) };
-        Ok(without_language_marks(text))
+        Ok(text)
     }
 }
 
@@ -182,11 +224,11 @@ fn without_language_marks(mut text: String) -> String {
 // Offline decoding still needs right context at a recording boundary. In
 // particular, realtime EOU RNNT can truncate its final token without it. This
 // is synthetic silence, not another 200 ms of microphone capture or a sleep.
-fn pcm_with_end_context(samples: &[i16]) -> Vec<f32> {
+fn pcm_with_end_context(samples: impl ExactSizeIterator<Item = f32>) -> Vec<f32> {
     const END_CONTEXT_SAMPLES: usize = 16_000 / 5;
     let mut pcm = Vec::with_capacity(samples.len() + END_CONTEXT_SAMPLES);
-    pcm.extend(samples.iter().map(|sample| *sample as f32 / 32768.0));
-    if !samples.is_empty() {
+    pcm.extend(samples);
+    if !pcm.is_empty() {
         pcm.resize(pcm.len() + END_CONTEXT_SAMPLES, 0.0);
     }
     pcm
@@ -205,13 +247,13 @@ mod end_context_tests {
     #[test]
     fn end_context_keeps_the_complete_original_audio_and_empty_input_empty() {
         let input = [i16::MIN, 0, i16::MAX, 1234];
-        let pcm = pcm_with_end_context(&input);
+        let pcm = pcm_with_end_context(input.iter().map(|&s| f32::from(s) / 32768.0));
         assert_eq!(pcm.len(), input.len() + 3200);
         for (actual, expected) in pcm.iter().zip(input) {
             assert_eq!(*actual, expected as f32 / 32768.0);
         }
         assert!(pcm[input.len()..].iter().all(|value| *value == 0.0));
-        assert!(pcm_with_end_context(&[]).is_empty());
+        assert!(pcm_with_end_context([].into_iter()).is_empty());
     }
 }
 
@@ -229,7 +271,8 @@ struct Api {
     _lib: Library,
     load: unsafe extern "C" fn(*const c_char) -> Ctx,
     free: unsafe extern "C" fn(Ctx),
-    transcribe_path: unsafe extern "C" fn(Ctx, *const c_char, c_int) -> *mut c_char,
+    transcribe_timed:
+        unsafe extern "C" fn(Ctx, *const c_float, *const c_int, c_int, c_int, c_int) -> *mut c_char,
     transcribe_pcm: unsafe extern "C" fn(Ctx, *const c_float, c_int, c_int, c_int) -> *mut c_char,
     stream_begin: unsafe extern "C" fn(Ctx, *const c_char) -> Stream,
     stream_feed: unsafe extern "C" fn(Stream, *const c_float, c_int, *mut c_int) -> *mut c_char,
@@ -267,7 +310,7 @@ impl Api {
             Ok(Self {
                 load: sym(&lib, b"parakeet_capi_load\0")?,
                 free: sym(&lib, b"parakeet_capi_free\0")?,
-                transcribe_path: sym(&lib, b"parakeet_capi_transcribe_path\0")?,
+                transcribe_timed: sym(&lib, b"parakeet_capi_transcribe_pcm_batch_json\0")?,
                 transcribe_pcm: sym(&lib, b"parakeet_capi_transcribe_pcm\0")?,
                 stream_begin: sym(&lib, b"parakeet_capi_stream_begin_lang\0")?,
                 stream_feed: sym(&lib, b"parakeet_capi_stream_feed\0")?,

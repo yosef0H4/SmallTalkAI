@@ -17,6 +17,11 @@ In PowerShell, use `&` before a quoted executable path. A command that fails has
 - **Keep in place or let the user drag them.** `subtitles-lock on` or `subtitles-lock off`.
 - **No model yet.** Install one as below, then turn them on.
 
+## Live talking and typing to talk
+
+- **Live talking.** `live-talk on` or `live-talk off`: another voice says what the user says. It plays only on `reading.live_talk.output_device` and `second_output_device`, and nowhere until the user has chosen one.
+- **Say something as the user.** `settings say '{"text":"Hello"}'`, only when the user asks for exactly that: other people may hear it. `settings say-stop` stops it.
+
 ## Settings
 
 Every setting is in one JSON file. The running app reloads it when it is saved.
@@ -44,4 +49,6 @@ Use the user's saved provider, model, voice, and output device. Speak only when 
 - **Play.** Pass short text as one argument to `media speak <text> --background`, or use `media speak --file <path> --background` with a UTF-8 file. Pass paths as separate arguments. If piping text to `--stdin` from PowerShell, first set `$OutputEncoding = [System.Text.UTF8Encoding]::new($false)` in that shell so Windows PowerShell 5.1 preserves non-ASCII characters.
 - **After submission.** Continue without waiting for playback. Describe success as a handoff. If submission fails, include the error in your written reply. Launch or retry playback only if the user asks for it.
 - **Export.** Run `media speak --file <path> --output <wav-path>` and wait for the file.
-- **Transcribe or OCR.** Run `media transcribe <media-path> --json` or `media ocr <image-path> --json`. Transcription needs FFmpeg. Report missing model or runtime assignments so the user can choose them in Settings.
+- **Transcribe.** `media transcribe <path>` takes a recording or a video, prints the text and saves two files next to it: the text, and JSON with the time of every sentence and word. `--save text,json,srt,vtt` chooses the files (`srt` and `vtt` are captions), `--output-dir <folder>` the place, `--no-files` saves none, and `--json` prints it all. Some models, such as Moonshine and Qwen3-ASR, give no times: for captions, use Cohere Transcribe 2, Parakeet or Whisper. If it says that the sound could not be read, FFmpeg may help.
+- **Text in a picture.** `media ocr <image-path> --json`.
+- Report missing model or runtime assignments so the user can choose them in Settings.

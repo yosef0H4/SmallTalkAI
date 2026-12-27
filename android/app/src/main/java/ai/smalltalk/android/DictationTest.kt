@@ -43,10 +43,10 @@ class DictationTest(private val context: Context, only: String? = null) {
         return result()
     }
 
-    /** The text of 16 kHz mono samples, and the seconds it took without loading the model. */
-    fun transcribe(sound: File, language: String = prefs.language): Pair<String, Double> {
+    /** The text of 16 kHz mono samples, with [timed] as JSON with times, and the seconds it took without loading the model. */
+    fun transcribe(sound: File, language: String = prefs.language, timed: Boolean = false): Pair<String, Double> {
         val asked = System.nanoTime()
-        onMain { client.transcribeFile(1, sound, sound.length() / 2, language) }
+        onMain { client.transcribeFile(1, sound, sound.length() / 2, language, timed) }
         val text = result()
         return text to (System.nanoTime() - maxOf(asked, loaded)) / 1e9
     }

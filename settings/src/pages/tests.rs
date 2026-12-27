@@ -199,6 +199,31 @@ fn the_text_box_takes_a_press_in_its_empty_part() {
         assert_eq!(rt.state.typing.as_deref(), Some("text"));
     }
 }
+/// Looking at the captions of a recording loses nothing that was changed in its text.
+#[test]
+fn another_format_keeps_what_was_changed() {
+    let app = crate::app(|| App::new(None, None));
+    let mut rt = app.headless_runtime((900.0, 640.0), rune::Env::new(false, 1.0));
+    rt.update(|s, _| {
+        s.dialog = None;
+        s.set("general.transcript_format", json!("srt"));
+        sample_transcript(s);
+        assert!(s.text.starts_with("1\n00:00:02,000 --> "), "{}", s.text);
+        s.text.push_str("mine");
+        s.show_as(Format::Text);
+        assert_eq!(s.text, s.plain_text());
+        s.text = "Corrected.".into();
+        s.show_as(Format::Srt);
+        assert!(s.text.ends_with("mine"));
+        // Reading aloud says the corrected words, not the times.
+        assert_eq!(s.plain_text(), "Corrected.");
+        s.show_as(Format::Text);
+        assert_eq!(s.text, "Corrected.");
+        // Without times there is nothing to choose.
+        s.show_transcript(String::from("Only words.").into());
+        assert!(s.transcript.is_none() && s.text == "Only words.");
+    });
+}
 /// What is found is scrolled to, also at the end of a long page.
 #[test]
 fn a_found_setting_is_on_the_screen() {

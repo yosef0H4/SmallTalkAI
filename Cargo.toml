@@ -46,12 +46,18 @@ sha2 = "0.11"
 [target.'cfg(any(windows, target_os = "linux"))'.dependencies]
 ash = { version = "0.38", default-features = false, features = ["loaded", "std"] }
 
+# Android decodes recordings itself.
+[target.'cfg(not(target_os = "android"))'.dependencies]
+opus-rs = "0.1.42"
+symphonia = { version = "0.6", features = ["aac", "aiff", "alac", "caf", "isomp4", "mpa"] }
+
 [target.'cfg(windows)'.dependencies]
 cpal = "0.18.2"
 libloading = "0.9"
 windows = { version = "0.101", features = [
   "Win32_Foundation",
   "Win32_Media_Audio",
+  "Win32_Media_MediaFoundation",
   "Win32_System_Com",
   "Win32_System_Com_StructuredStorage",
   "Win32_System_Variant",

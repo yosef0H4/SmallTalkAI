@@ -23,7 +23,24 @@ pub(crate) fn text_page(s: &App) -> El {
     ]);
     top = match &s.recording {
         Some(now) if now.for_text => top.child(wave(&now.wave)),
-        _ if busy || s.is("record") => top.child(line(t("win.getting_text"), theme().ink)),
+        _ if busy => {
+            let part = s
+                .opening
+                .as_ref()
+                .map(|opening| opening.done.load(Ordering::Relaxed));
+            let words = match part {
+                Some(part) if part > 0 => format!("{} {part} %", t("win.getting_text")),
+                _ => t("win.getting_text"),
+            };
+            let stop = button(s, "stop-open", &t("win.cancel"), "", true, |s, _| {
+                if let Some(opening) = &s.opening {
+                    opening.stop.store(true, Ordering::Relaxed);
+                }
+            });
+            top.child(line(words, theme().ink))
+                .child(stop.hidden(s.opening.is_none()))
+        }
+        _ if s.is("record") => top.child(line(t("win.getting_text"), theme().ink)),
         _ => top.child(toggle(s, "general.read_on_open", "win.read_on_open", true).ml(8.0)),
     };
     let hint = |field: El| field.placeholder(t("win.text_hint"), theme().off);
@@ -46,6 +63,10 @@ pub(crate) fn text_page(s: &App) -> El {
                 .child(note(t("reader.hint")).grow(1.0).w(0.0)),
             first,
             second,
+            match &s.transcript {
+                Some(shown) => formats(s, shown.format),
+                None => row().hidden(true),
+            },
             bar([
                 button(
                     s,
@@ -71,7 +92,7 @@ pub(crate) fn text_page(s: &App) -> El {
                     ready && !s.is("save-audio"),
                     |s, _| {
                         s.say(t("reader.making_audio"));
-                        save(s, "save-audio", "reader-save-audio")
+                        save(s, "save-audio", "reader-save-audio", s.plain_text())
                     },
                 ),
                 button(
@@ -80,7 +101,7 @@ pub(crate) fn text_page(s: &App) -> El {
                     &t("win.save_text"),
                     "disk16",
                     ready && !s.is("save-text"),
-                    |s, _| save(s, "save-text", "reader-save-text"),
+                    |s, _| save(s, "save-text", "reader-save-text", s.text.clone()),
                 ),
                 button(s, "copy", &t("win.copy_text"), "copy16", ready, |s, tx| {
                     tx.copy(s.text.clone());
@@ -108,13 +129,33 @@ pub(crate) fn text_page(s: &App) -> El {
     )
 }
 
+/// Plain text, or captions and times of the same words.
+fn formats(s: &App, now: Format) -> El {
+    let names =
+        Format::ALL.map(|format| choice(format.id(), t(&format!("win.format_{}", format.id()))));
+    let choose = combo(
+        s,
+        "general.transcript_format",
+        &t("win.format"),
+        &json!(now),
+        names.to_vec(),
+        true,
+        |s, value, _| {
+            s.show_as(serde_json::from_value(value.clone()).unwrap_or_default());
+            s.set("general.transcript_format", value);
+        },
+    );
+    labeled(&t("win.format"), true, choose).shrink_by(0.0)
+}
+
 pub fn speak(s: &mut App) {
-    let body = json!({"action":"read_text","text":s.text});
+    let body = json!({"action":"read_text","text":s.plain_text()});
     s.act("speak", "reader-action", body, |_, _, _| {});
 }
 
-pub(crate) fn save(s: &mut App, key: &'static str, operation: &'static str) {
-    let body = json!({"name":s.text_name,"text":s.text});
+fn save(s: &mut App, key: &'static str, operation: &'static str, text: String) {
+    let format = s.transcript.as_ref().map(|shown| shown.format);
+    let body = json!({"name":s.text_name,"text":text,"format":format.unwrap_or_default()});
     s.act(key, operation, body, |s, answer, _| {
         s.say(with(
             "reader.saved",
@@ -137,7 +178,7 @@ pub(crate) fn open(s: &mut App, _: &mut Tx) {
 #[cfg(not(target_os = "android"))]
 pub(crate) fn open(_: &mut App, tx: &mut Tx) {
     let ends = |list: &[&str]| list.iter().map(|end| (*end).to_owned()).collect::<Vec<_>>();
-    let all = [media::TEXT, media::IMAGES, media::AUDIO].concat();
+    let all = [media::TEXT, media::IMAGES, media::AUDIO, media::VIDEO].concat();
     let options = rune::FileDialogOptions {
         title: t("win.open_file"),
         filters: vec![(t("win.any_file"), ends(&all))],
@@ -159,10 +200,20 @@ pub(crate) fn load(s: &mut App, path: &std::path::Path) {
         .unwrap_or_default();
     s.busy.insert("open");
     s.say("");
+    let opening = Opening::default();
+    s.opening = Some(opening.clone());
     let (backend, post, path) = (s.backend.clone(), s.post.clone(), path.to_owned());
     std::thread::spawn(move || {
-        let text = media::read(&backend, &path).map_err(|error| format!("{error:#}"));
-        post.send(move |s, _| s.opened(name, text, None));
+        let said = media::read(&backend, &path, |done| {
+            opening.done.store((done * 100.0) as u32, Ordering::Relaxed);
+            post.send(|_, _| {});
+            !opening.stop.load(Ordering::Relaxed)
+        });
+        let said = said.map_err(|error| match error.is::<media::Stopped>() {
+            true => String::new(),
+            false => format!("{error:#}"),
+        });
+        post.send(move |s, _| s.opened(name, said, None));
     });
 }
 
@@ -327,3 +378,28 @@ pub(crate) const MODES: [(&str, &str); 6] = [
     ("paste_shift_insert", "delivery.paste_shift_insert"),
     ("clipboard", "delivery.clipboard"),
 ];
+
+/// A recording that was turned into text, for the pictures of this page and its test.
+pub fn sample_transcript(s: &mut App) {
+    use smalltalkai::transcript::{Segment, Transcript, Word};
+    let said = [
+        (2.0, "Hang on a second, I'm typing."),
+        (9.5, "The train to the city leaves at 10:05."),
+        (25.0, "شكرا جزيلا، أراك غدا."),
+    ];
+    let segments = said.map(|(start, text)| {
+        let words = text.split(' ').enumerate().map(|(at, word)| Word {
+            word: word.into(),
+            start: start + at as f64 * 0.4,
+            end: start + at as f64 * 0.4 + 0.3,
+        });
+        let words: Vec<_> = words.collect();
+        Segment {
+            start,
+            end: words[words.len() - 1].end,
+            text: text.into(),
+            words,
+        }
+    });
+    s.show_transcript(Transcript::new(segments.into()));
+}

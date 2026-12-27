@@ -5,6 +5,7 @@ use smalltalkai::infer::chunks::{transcribe_pcm_chunks, warm_up, SAMPLE_RATE};
 use smalltalkai::infer::crispasr::CrispAsr;
 use smalltalkai::infer::parakeet_native::ParakeetNative;
 use smalltalkai::infer::protocol::{read_frame, write_frame, Frame, MessageType};
+use smalltalkai::transcript::Transcript;
 use std::io::{stdin, stdout, BufReader};
 use std::path::PathBuf;
 
@@ -145,18 +146,19 @@ fn main() -> Result<()> {
             }
             MessageType::TranscribeWav => {
                 let session_id = frame.session_id;
-                let response = (|| -> Result<String> {
+                let response = (|| -> Result<Transcript> {
                     let path = PathBuf::from(frame.body_as_text()?);
                     ensure_engine(&mut engine, &args)?;
-                    tracing::info!(session_id, audio = %path.display(), "WAV model test begin");
+                    tracing::info!(session_id, audio = %path.display(), "file begin");
                     let transcript = engine.as_ref().unwrap().transcribe_wav(&path)?;
                     tracing::info!(
                         session_id,
-                        transcript_chars = transcript.chars().count(),
-                        "WAV model test end"
+                        transcript_chars = transcript.text.chars().count(),
+                        "file end"
                     );
                     Ok(transcript)
                 })();
+                let response = response.and_then(|said| Ok(serde_json::to_string(&said)?));
                 write_result(&mut output, session_id, response)?;
             }
             other => write_frame(
@@ -215,10 +217,12 @@ impl Engine {
         }
     }
 
-    fn transcribe_wav(&self, path: &std::path::Path) -> Result<String> {
+    /// A file, with the times of what was said.
+    fn transcribe_wav(&self, path: &std::path::Path) -> Result<Transcript> {
+        let pcm = smalltalkai::infer::crispasr::read_wav(path)?;
         match self {
-            Self::Parakeet(engine) => engine.transcribe_wav(path),
-            Self::CrispAsr(engine) => engine.transcribe_wav(path),
+            Self::Parakeet(engine) => engine.transcribe_timed(&pcm),
+            Self::CrispAsr(engine) => engine.transcribe(&pcm, true),
         }
     }
 }

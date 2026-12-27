@@ -133,7 +133,7 @@ class SetupActivity : RuneActivity() {
         Native.bring("opening", "", "", 2)
         Opener.background.execute {
             runCatching { opener.open(files) }.onSuccess {
-                Native.bring("text", it.name, it.text, if (aloud == 2 && it.extracted == "audio") 0 else aloud)
+                Native.bring(if (it.timed == null) "text" else "transcript", it.name, it.timed ?: it.text, if (aloud == 2 && it.extracted == "audio") 0 else aloud)
             }.onFailure {
                 Log.add(this, "Opening a file failed: ${it.javaClass.simpleName}")
                 Native.bring("problem", "", it.message ?: it.toString(), 2)

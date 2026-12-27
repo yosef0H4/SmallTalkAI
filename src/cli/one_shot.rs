@@ -1,4 +1,5 @@
 use super::{dispatch_media, Backend, MediaCommand};
+use crate::transcript::Transcript;
 use anyhow::{ensure, Context, Result};
 use reader_core::processing::ProcessingMode;
 use serde_json::{json, Value};
@@ -12,7 +13,7 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
-pub(super) const WORKSPACE_ENV: &str = "SMALLTALKAI_CLI_WORKSPACE";
+pub(super) use crate::common::CLI_WORKSPACE as WORKSPACE_ENV;
 const READY: &str = "ready";
 const SPEECH_OUTPUT: &str = "speech.wav";
 
@@ -229,7 +230,7 @@ impl Backend for OneShotBackend {
     fn saved_transcription_mode(&self) -> Result<ProcessingMode> {
         Ok(crate::config::AppConfig::load()?.speech.processing_mode)
     }
-    fn transcribe_wav(&mut self, wav: &Path, language: Option<&str>) -> Result<String> {
+    fn transcribe_wav(&mut self, wav: &Path, language: Option<&str>) -> Result<Transcript> {
         self.transcriber.transcribe_owned(wav, language)
     }
 

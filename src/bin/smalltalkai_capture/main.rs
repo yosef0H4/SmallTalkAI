@@ -90,7 +90,7 @@ enum BackgroundResult {
     CliTranscription {
         generation: u64,
         job_id: u64,
-        result: Result<String, String>,
+        result: Result<smalltalkai::transcript::Transcript, String>,
     },
     Transcript {
         generation: u64,

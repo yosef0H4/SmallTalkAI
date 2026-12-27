@@ -7,6 +7,7 @@ use crate::common::shell_protocol::{
     ClientMessage, ServerMessage, ShellCommand, ShellResponse, SHELL_PROTOCOL_VERSION,
 };
 use crate::config::AppConfig;
+use crate::transcript::Format;
 use anyhow::{Context, Result};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -21,7 +22,6 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const MAX_IMAGE_FILE: u64 = 12 * 1024 * 1024;
 // About two hours of 16 kHz mono audio.
-const MAX_AUDIO_FILE: u64 = 256 * 1024 * 1024;
 
 #[derive(Clone)]
 struct CaptureConnection {
@@ -129,7 +129,6 @@ pub const OPERATIONS: &[&str] = &[
     "platform-action",
     "reader-action",
     "reader-ocr",
-    "reader-transcribe",
     "reader-save-text",
     "reader-save-audio",
     "reader-server-key",
@@ -388,20 +387,16 @@ fn handle(operation: &str, body: Value, state: &Backend) -> Result<Value> {
             let text = crate::reader::ConfiguredBackend::default().ocr_image(&image)?;
             Ok(json!({"text":text}))
         }
-        "reader-transcribe" => {
-            use crate::cli::Backend;
-            let wav = input_file(&body, MAX_AUDIO_FILE)?;
-            let text = crate::reader::ConfiguredBackend::default().transcribe_wav(&wav, None)?;
-            Ok(json!({"text":text}))
-        }
         "reader-save-text" => {
             let payload: Value = serde_json::from_value(body)?;
-            let path = save_reader_text(
+            let format = serde_json::from_value::<Format>(payload["format"].clone());
+            let text = payload["text"].as_str().context("Missing text")?;
+            let paths = save_new(
                 &dirs::download_dir().context("Could not find the Downloads folder")?,
                 payload["name"].as_str().unwrap_or_default(),
-                payload["text"].as_str().context("Missing text")?,
+                &[(format.unwrap_or_default().extension(), text.to_owned())],
             )?;
-            Ok(json!({"path":path}))
+            Ok(json!({"path":paths[0]}))
         }
         "reader-save-audio" => {
             use crate::cli::Backend;
@@ -1418,8 +1413,9 @@ fn download_names(
                 c
             }
         })
-        .take(80)
         .collect();
+    // Most disks allow 255 bytes for a name, and the end needs some.
+    let stem = &stem[..stem.floor_char_boundary(200)];
     let stem = match stem.trim_matches(['.', ' ']) {
         "" => "SmallTalkAI".to_owned(),
         stem => stem.to_owned(),
@@ -1433,23 +1429,39 @@ fn download_names(
     })
 }
 
-/// Writes a new text file without ever replacing an existing one.
-fn save_reader_text(folder: &Path, name: &str, text: &str) -> Result<PathBuf> {
-    for path in download_names(folder, name, "txt") {
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-        {
-            Ok(mut file) => {
-                std::io::Write::write_all(&mut file, text.as_bytes())?;
-                return Ok(path);
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(error) => return Err(error).context("Could not save the text file"),
+/// Writes new text files that share a name, without ever replacing an existing one.
+pub(crate) fn save_new(
+    folder: &Path,
+    name: &str,
+    files: &[(&'static str, String)],
+) -> Result<Vec<PathBuf>> {
+    let Some((first, _)) = files.first() else {
+        return Ok(Vec::new());
+    };
+    'names: for path in download_names(folder, name, first) {
+        let paths: Vec<_> = files
+            .iter()
+            .map(|(end, _)| path.with_extension(end))
+            .collect();
+        if paths.iter().any(|path| path.exists()) {
+            continue;
         }
+        for (path, (_, text)) in paths.iter().zip(files) {
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(path)
+            {
+                Ok(mut file) => std::io::Write::write_all(&mut file, text.as_bytes())?,
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue 'names,
+                Err(error) => {
+                    return Err(error).with_context(|| format!("Could not save {}", path.display()))
+                }
+            }
+        }
+        return Ok(paths);
     }
-    anyhow::bail!("Too many files with this name in Downloads")
+    anyhow::bail!("Too many files with this name in {}", folder.display())
 }
 
 fn write_json<T: serde::Serialize>(stream: &mut TcpStream, value: &T) -> Result<()> {
@@ -1536,7 +1548,9 @@ mod tests {
     fn reader_text_is_saved_under_a_safe_new_name() {
         let folder = tempfile::tempdir().unwrap();
         let save = |name: &str| {
-            let path = super::save_reader_text(folder.path(), name, "نص").unwrap();
+            let path = super::save_new(folder.path(), name, &[("txt", "نص".to_owned())])
+                .unwrap()
+                .remove(0);
             assert_eq!(path.parent().unwrap(), folder.path());
             path.file_name().unwrap().to_str().unwrap().to_owned()
         };
@@ -1544,5 +1558,11 @@ mod tests {
         assert_eq!(save("photo.txt"), "photo (2).txt");
         assert_eq!(save("../../evil:name.txt"), "_.._evil_name.txt");
         assert_eq!(save(" . .txt"), "SmallTalkAI.txt");
+        // Files of one transcript keep one name, also when only one of them is in the way.
+        let both = [("json", "{}".to_owned()), ("txt", "a".to_owned())];
+        let paths = super::save_new(folder.path(), "photo", &both).unwrap();
+        assert!(paths[0].ends_with("photo (3).json") && paths[1].ends_with("photo (3).txt"));
+        let long = "م".repeat(300);
+        assert!(super::save_new(folder.path(), &long, &both).is_ok());
     }
 }

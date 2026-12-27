@@ -23,7 +23,7 @@ pub(crate) fn area_key(id: &str) -> String {
 pub(crate) const AREAS: &[Area] = &[
     area(
         "win.text_and_files",
-        &["general.read_on_open"],
+        &["general.read_on_open", "general.transcript_format"],
         &[
             "win.open_file",
             "win.record",

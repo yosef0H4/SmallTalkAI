@@ -10,6 +10,7 @@ use std::ptr::NonNull;
 use crate::capture::audio::{downmix_interleaved, LinearResampler};
 #[cfg(not(target_os = "android"))]
 use crate::infer::chunks::SAMPLE_RATE;
+use crate::transcript::{Segment, Transcript, Word};
 
 type Handle = *mut c_void;
 type Free = unsafe extern "C" fn(Handle);
@@ -87,6 +88,11 @@ pub struct CrispAsr {
     decode: unsafe extern "C" fn(Handle, *const f32, c_int, *const c_char) -> Handle,
     segment_count: unsafe extern "C" fn(Handle) -> c_int,
     segment_text: unsafe extern "C" fn(Handle, c_int) -> *const c_char,
+    segment_times: [unsafe extern "C" fn(Handle, c_int) -> i64; 2],
+    want_words: unsafe extern "C" fn(Handle, c_int) -> c_int,
+    word_count: unsafe extern "C" fn(Handle, c_int) -> c_int,
+    word_text: unsafe extern "C" fn(Handle, c_int, c_int) -> *const c_char,
+    word_times: [unsafe extern "C" fn(Handle, c_int, c_int) -> i64; 2],
     free_result: Free,
     // Never unload: ggml-cpu uses the OpenMP runtime, whose idle pool threads
     // crash the worker (0xC0000005) if FreeLibrary unmaps their code. The
@@ -169,6 +175,17 @@ impl CrispAsr {
             let decode = *library.get(b"crispasr_session_transcribe_lang")?;
             let segment_count = *library.get(b"crispasr_session_result_n_segments")?;
             let segment_text = *library.get(b"crispasr_session_result_segment_text")?;
+            let segment_times = [
+                *library.get(b"crispasr_session_result_segment_t0")?,
+                *library.get(b"crispasr_session_result_segment_t1")?,
+            ];
+            let want_words = *library.get(b"crispasr_session_set_word_timestamps")?;
+            let word_count = *library.get(b"crispasr_session_result_n_words")?;
+            let word_text = *library.get(b"crispasr_session_result_word_text")?;
+            let word_times = [
+                *library.get(b"crispasr_session_result_word_t0")?,
+                *library.get(b"crispasr_session_result_word_t1")?,
+            ];
             let free_result = *library.get(b"crispasr_session_result_free")?;
             if let Some((backend, device)) = backend {
                 let set_backend = library
@@ -214,12 +231,6 @@ impl CrispAsr {
                 &params,
             ))
             .context("CrispASR could not open the model")?;
-            // Only the text is used, and some models work out word times separately.
-            if let Ok(word_times) = library.get::<unsafe extern "C" fn(Handle, c_int) -> c_int>(
-                b"crispasr_session_set_word_timestamps",
-            ) {
-                word_times(session.as_ptr(), 0);
-            }
             Ok(Self {
                 session,
                 language,
@@ -227,6 +238,11 @@ impl CrispAsr {
                 decode,
                 segment_count,
                 segment_text,
+                segment_times,
+                want_words,
+                word_count,
+                word_text,
+                word_times,
                 free_result,
                 _library: std::mem::ManuallyDrop::new(library),
             })
@@ -238,21 +254,27 @@ impl CrispAsr {
             .iter()
             .map(|&sample| f32::from(sample) / 32768.0)
             .collect::<Vec<_>>();
-        self.transcribe(&pcm)
+        Ok(self.transcribe(&pcm, false)?.text)
     }
 
-    #[cfg(not(target_os = "android"))]
-    pub fn transcribe_wav(&self, path: &Path) -> Result<String> {
-        self.transcribe(&read_wav(path)?)
-    }
-
-    fn transcribe(&self, pcm: &[f32]) -> Result<String> {
+    /// Dictation does without the times: some models work them out separately.
+    pub fn transcribe(&self, pcm: &[f32], timed: bool) -> Result<Transcript> {
         if pcm.is_empty() {
-            return Ok(String::new());
+            return Ok(Transcript::default());
         }
         let count = c_int::try_from(pcm.len()).context("audio exceeds CrispASR sample limit")?;
         // The result owns its UTF-8 segment strings until free_result.
+        let text = |text: *const c_char| match text.is_null() {
+            true => String::new(),
+            false => unsafe { CStr::from_ptr(text) }
+                .to_string_lossy()
+                .trim()
+                .to_owned(),
+        };
+        // The engine counts hundredths of a second.
+        let seconds = |time: i64| time as f64 / 100.0;
         unsafe {
+            (self.want_words)(self.session.as_ptr(), timed.into());
             let result = NonNull::new((self.decode)(
                 self.session.as_ptr(),
                 pcm.as_ptr(),
@@ -260,25 +282,47 @@ impl CrispAsr {
                 self.language.as_ptr(),
             ))
             .context("CrispASR transcription failed")?;
+            let handle = result.as_ptr();
             let mut segments = Vec::new();
-            for index in 0..(self.segment_count)(result.as_ptr()) {
-                let text = (self.segment_text)(result.as_ptr(), index);
-                if !text.is_null() {
-                    let text = CStr::from_ptr(text).to_string_lossy();
-                    if !text.trim().is_empty() {
-                        segments.push(text.trim().to_owned());
-                    }
+            for index in 0..(self.segment_count)(handle) {
+                let count = if timed {
+                    (self.word_count)(handle, index)
+                } else {
+                    0
+                };
+                let words = (0..count).map(|word| Word {
+                    word: text((self.word_text)(handle, index, word)),
+                    start: seconds((self.word_times[0])(handle, index, word)),
+                    end: seconds((self.word_times[1])(handle, index, word)),
+                });
+                let mut words: Vec<_> = words.filter(|word| !word.word.is_empty()).collect();
+                // Below zero is how the engine says that this model has no times for its words.
+                if words.iter().any(|word| word.start < 0.0 || word.end < 0.0) {
+                    words.clear();
                 }
+                segments.push(Segment {
+                    text: text((self.segment_text)(handle, index)),
+                    start: seconds((self.segment_times[0])(handle, index)),
+                    end: seconds((self.segment_times[1])(handle, index)),
+                    words,
+                });
             }
-            (self.free_result)(result.as_ptr());
-            Ok(segments.join(" "))
+            (self.free_result)(handle);
+            segments.retain(|segment| !segment.text.is_empty());
+            let mut transcript = Transcript::new(segments);
+            // Without times of its own, a model says that all of it was all the time.
+            let length = pcm.len() as f64 / 16_000.0;
+            if !timed || transcript.segments.iter().all(|part| part.whole(length)) {
+                transcript.segments.clear();
+            }
+            Ok(transcript)
         }
     }
 }
 
 /// A recording as 16 kHz mono sound.
 #[cfg(not(target_os = "android"))]
-fn read_wav(path: &Path) -> Result<Vec<f32>> {
+pub fn read_wav(path: &Path) -> Result<Vec<f32>> {
     let mut wav = hound::WavReader::open(path).context("opening the WAV file")?;
     let spec = wav.spec();
     anyhow::ensure!(

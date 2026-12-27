@@ -7,10 +7,11 @@ use rune::{SecretInput, TextEdit, Tx, Waker};
 use serde_json::{json, Map, Value};
 use smalltalkai::config::AppConfig;
 use smalltalkai::settings::{Backend, ServiceError};
+use smalltalkai::transcript::{Format, Transcript};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::LazyLock;
 use std::sync::{Arc, Mutex};
@@ -36,6 +37,22 @@ impl Post {
         }
         sent
     }
+}
+
+/// A transcript with times, as the first page shows it.
+pub struct Shown {
+    pub said: Transcript,
+    pub format: Format,
+    /// The text of the formats that are not shown, with the user's changes.
+    pub edited: HashMap<Format, String>,
+}
+
+/// A recording that is being turned into text.
+#[derive(Clone, Default)]
+pub struct Opening {
+    /// In percent.
+    pub done: Arc<AtomicU32>,
+    pub stop: Arc<AtomicBool>,
 }
 
 #[derive(Clone, PartialEq)]
@@ -168,6 +185,10 @@ pub struct App {
 
     pub text: String,
     pub text_name: String,
+    /// The recording whose text is on the first page, when it has times.
+    pub transcript: Option<Shown>,
+    /// How much of the file that is being read is done, and how to stop it.
+    pub opening: Option<Opening>,
     pub recording: Option<Recording>,
     pub sample: String,
     pub cleaned: String,
@@ -322,6 +343,8 @@ impl App {
             fetched: HashMap::new(),
             text: String::new(),
             text_name: String::new(),
+            transcript: None,
+            opening: None,
             recording: None,
             sample: "uh hello jason no sorry Jayson comma this is a test".into(),
             cleaned: String::new(),
@@ -400,7 +423,12 @@ impl App {
 
     /// Reads the settings file.
     pub fn load(&mut self) {
-        match AppConfig::load() {
+        // Tests run side by side, and one could read the file while another writes it.
+        let config = match cfg!(test) {
+            true => Ok(AppConfig::default()),
+            false => AppConfig::load(),
+        };
+        match config {
             Ok(config) => {
                 self.config = serde_json::to_value(&config).unwrap_or_default();
                 self.broken = None;
@@ -926,6 +954,49 @@ impl App {
     pub fn write(&mut self, text: String) {
         self.edit("text").replace_text(&text);
         self.text = text;
+        self.transcript = None;
+    }
+
+    pub fn show_transcript(&mut self, said: Transcript) {
+        let timed = said.timed();
+        self.write(said.text.clone());
+        if timed {
+            self.transcript = Some(Shown {
+                said,
+                format: Format::Text,
+                edited: HashMap::new(),
+            });
+            let format = serde_json::from_value(self.get("general.transcript_format").clone());
+            self.show_as(format.unwrap_or_default());
+        }
+    }
+
+    /// Shows the transcript in another format. What the user changed in each of them stays.
+    pub fn show_as(&mut self, format: Format) {
+        let Some(mut shown) = self.transcript.take() else {
+            return;
+        };
+        shown
+            .edited
+            .insert(shown.format, std::mem::take(&mut self.text));
+        shown.format = format;
+        let text = shown.edited.remove(&format);
+        let text = text
+            .or_else(|| shown.said.write(format))
+            .unwrap_or_default();
+        self.write(text);
+        self.transcript = Some(shown);
+    }
+
+    /// The words without times, for reading aloud.
+    pub fn plain_text(&self) -> String {
+        match &self.transcript {
+            Some(shown) if shown.format != Format::Text => {
+                let edited = shown.edited.get(&Format::Text);
+                edited.unwrap_or(&shown.said.text).clone()
+            }
+            _ => self.text.clone(),
+        }
     }
 
     pub fn poll(&mut self, tx: &mut Tx) -> bool {

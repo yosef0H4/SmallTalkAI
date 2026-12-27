@@ -181,13 +181,14 @@ fn media_serve() -> Result<()> {
             let mode = serde_json::from_value(request["processing_mode"].clone())?;
             let streaming = request["stream"].as_bool() == Some(true);
             let mut first = true;
-            let text = smalltalkai::cli::transcribe_file_with_updates(
+            let format = request["response_format"].as_str().unwrap_or("json");
+            let said = smalltalkai::cli::transcribe_file(
                 &mut backend,
                 Path::new(path),
                 language,
                 mode,
-                |text| {
-                    if streaming {
+                |text, _, _| {
+                    if streaming && !text.is_empty() {
                         let delta = if first {
                             text.to_owned()
                         } else {
@@ -201,7 +202,18 @@ fn media_serve() -> Result<()> {
                     Ok(())
                 },
             )?;
-            Ok(serde_json::json!({"text": text}))
+            use smalltalkai::transcript::Format;
+            let format = match format {
+                "srt" => Format::Srt,
+                "vtt" => Format::Vtt,
+                "text" => Format::Text,
+                "verbose_json" => Format::Json,
+                _ => return Ok(serde_json::json!({"text": said.text})),
+            };
+            let body = said
+                .write(format)
+                .context("captions need a speech model that gives times")?;
+            Ok(serde_json::json!({"text": said.text, "body": body}))
         })();
         let frame = match response {
             Ok(value) => value,

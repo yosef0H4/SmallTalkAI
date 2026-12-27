@@ -1246,7 +1246,11 @@ impl crate::cli::Backend for ConfiguredBackend {
     fn saved_transcription_mode(&self) -> Result<reader_core::processing::ProcessingMode> {
         Ok(crate::config::AppConfig::load()?.speech.processing_mode)
     }
-    fn transcribe_wav(&mut self, wav: &std::path::Path, language: Option<&str>) -> Result<String> {
+    fn transcribe_wav(
+        &mut self,
+        wav: &std::path::Path,
+        language: Option<&str>,
+    ) -> Result<crate::transcript::Transcript> {
         self.transcriber.transcribe(wav, language)
     }
     fn speak_text(

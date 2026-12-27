@@ -648,6 +648,7 @@ macro_rules! scenes {
         ("live-model", |s: &mut App| models::show(s, "hear")),
         ("live-voice", |s: &mut App| models::show(s, "voice")),
         ("own-say-voice", |s: &mut App| { models::show(s, "say"); let usual = s.get("reading.speech.selection").clone(); s.config["reading"]["say"]["selection"] = usual; }),
+        ("transcript", |s: &mut App| { s.dialog = None; s.page = 0; s.tabs[0] = 0; pages::sample_transcript(s); }),
         ("images", |s: &mut App| models::show(s, "ocr")),
         ("remove-model", |s: &mut App| { models::show(s, "tts"); s.select("models:tts", "Supertonic 3"); s.dialog = Some(Dialog::Confirm { title: words::t("win.remove_model"), body: words::with("win.remove_model_help", &[("name", "Kokoro")]), yes: words::t("win.remove"), act: Act::Exit }); }),
         ("used-voice", |s: &mut App| { models::show(s, "tts"); models::sample(s); s.select("models:tts", "Supertonic 3"); }),

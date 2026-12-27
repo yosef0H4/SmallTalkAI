@@ -2,6 +2,7 @@ use crate::capture::process::force_terminate_pid;
 use crate::capture::watchdog::{Guard, Hardware, Phase, Watchdog};
 use crate::config::{AppConfig, InferenceDevice, LogLevel, ModelSelectionMode, WatchdogConfig};
 use crate::infer::protocol::{read_frame, write_frame, Frame, MessageType};
+use crate::transcript::Transcript;
 use anyhow::{Context, Result};
 use crossbeam_channel::{bounded, RecvTimeoutError};
 use std::io::BufReader;
@@ -333,10 +334,15 @@ impl WorkerSupervisor {
             other => anyhow::bail!("unexpected inference response: {other:?}"),
         }
     }
-    pub fn transcribe_wav(&mut self, session_id: u64, path: &Path) -> Result<String> {
+    /// A file, with the times of what was said.
+    pub fn transcribe_wav(&mut self, session_id: u64, path: &Path) -> Result<Transcript> {
         self.ensure_worker()?;
-        let (frame, _guard) = self
-            .exchange(Phase::Loading, Duration::ZERO, |worker| {
+        let samples = hound::WavReader::open(path)?;
+        let audio = Duration::from_secs_f64(
+            f64::from(samples.duration()) / f64::from(samples.spec().sample_rate.max(1)),
+        );
+        let (frame, guard) = self
+            .exchange(Phase::Transcribing, audio, |worker| {
                 write_frame(
                     &mut worker.stdin,
                     &Frame::text(
@@ -345,19 +351,20 @@ impl WorkerSupervisor {
                         path.to_string_lossy(),
                     ),
                 )
-                .context("sending WAV test to inference worker")?;
-                read_frame(&mut worker.stdout).context("reading WAV-test response")
+                .context("sending a file to inference worker")?;
+                read_frame(&mut worker.stdout).context("reading a file's transcript")
             })
             .inspect_err(|_| self.discard_crashed_worker())?;
         self.policy.last_used = Some(Instant::now());
         match frame.kind {
             MessageType::Transcript => {
-                let text = frame.body_as_text()?;
+                guard.finished();
+                let said = serde_json::from_str(&frame.body_as_text()?)?;
                 self.worker.as_mut().unwrap().ready = true;
-                Ok(text)
+                Ok(said)
             }
             MessageType::Error => anyhow::bail!(frame.body_as_text()?),
-            other => anyhow::bail!("unexpected WAV-test response: {other:?}"),
+            other => anyhow::bail!("unexpected answer to a file: {other:?}"),
         }
     }
     pub fn shutdown_if_idle(&mut self, busy: bool) -> Result<bool> {
@@ -444,7 +451,11 @@ impl WorkerSupervisor {
             .arg(self.config.idle_timeout.as_secs().to_string())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::inherit());
+            .stderr(match std::env::var_os(crate::common::CLI_WORKSPACE) {
+                // Hundreds of lines about how the engine starts, in somebody's terminal.
+                Some(_) => Stdio::null(),
+                None => Stdio::inherit(),
+            });
         if let Some(threads) = self.config.threads {
             command.arg("--threads").arg(threads.to_string());
         }

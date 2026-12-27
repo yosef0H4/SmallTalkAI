@@ -126,15 +126,17 @@ open class InferService : Service() {
                 val language = data.getString("language") ?: "en"
                 Log.add(this, "Transcribing ${samples / 16} ms of audio, language $language, " +
                     if (what == MSG_REMOTE) "remote" else loadedKey.orEmpty().substringAfterLast('/').replace("|true", " on GPU").replace("|false", " on CPU"))
+                val timed = data.getBoolean("timed")
                 val text = when {
                     what == MSG_REMOTE -> runCatching {
                         Native.ask("transcribe-online", JSONObject().put("connection", JSONObject(data.getString("connection").orEmpty()))
-                            .put("key", data.getString("key")).put("pcm", file.path).put("language", language)).getJSONObject("ok").getString("text")
+                            .put("key", data.getString("key")).put("pcm", file.path).put("language", language).put("timed", timed)).getJSONObject("ok")
+                            .let { if (timed) it.toString() else it.getString("text") }
                     }.getOrElse {
                         Log.add(this, "The online service failed: ${it.message}")
                         "\u0001remote_failed"
                     }
-                    else -> Native.transcribe(file.path, language, data.getBoolean("oneShot"), data.getLong("start"))
+                    else -> Native.transcribe(file.path, language, data.getBoolean("oneShot"), data.getLong("start"), timed)
                 }
                 if (!data.getBoolean("keep")) file.delete()
                 val took = SystemClock.elapsedRealtime() - started
@@ -144,7 +146,9 @@ open class InferService : Service() {
                     send(reply, MSG_ERROR, session, Bundle().apply { putString("error", text.substring(1)) })
                 } else {
                     send(reply, MSG_RESULT, session, Bundle().apply {
-                        putString("text", text)
+                        // The times of an hour of speech are too much for a message.
+                        if (timed) putString("file", File("${file.path}.json").apply { writeText(text) }.path)
+                        else putString("text", text)
                         putLong("ms", SystemClock.elapsedRealtime() - started)
                     })
                 }

@@ -513,7 +513,7 @@ pub(crate) fn run_api_transcription(
     lifetime: &request_lifetime::RequestLifetime,
     upload: AudioUpload,
     on_delta: impl FnMut(&str) -> Result<()>,
-) -> Result<String> {
+) -> Result<serde_json::Value> {
     let audio_dir = reader_core::config::data_dir().join("requests");
     std::fs::create_dir_all(&audio_dir)?;
     #[cfg(unix)]
@@ -548,6 +548,7 @@ pub(crate) fn run_api_transcription(
     let request = serde_json::json!({
         "path": path,
         "language": upload.language,
+        "response_format": upload.format,
         "processing_mode": upload.processing.mode,
         "stream": upload.processing.stream,
     });
@@ -563,10 +564,11 @@ pub(crate) fn run_api_transcription(
         "{}",
         value["error"].as_str().unwrap_or("transcription failed")
     );
-    value["text"]
-        .as_str()
-        .map(str::to_owned)
-        .context("transcription bridge response has no transcript text")
+    anyhow::ensure!(
+        value["text"].is_string(),
+        "transcription bridge response has no transcript text"
+    );
+    Ok(value)
 }
 
 pub(crate) fn respond_api_transcription(
@@ -596,16 +598,25 @@ pub(crate) fn respond_api_transcription(
             stream.event(serde_json::json!({"type":"transcript.text.delta","delta":delta}))
         });
         match result {
-            Ok(text) => {
-                stream.event(serde_json::json!({"type":"transcript.text.done","text":text}))?
-            }
+            Ok(said) => stream
+                .event(serde_json::json!({"type":"transcript.text.done","text":said["text"]}))?,
             Err(error) => stream
                 .event(serde_json::json!({"type":"error","error":{"message":error.to_string()}}))?,
         }
         stream.finish()?;
     } else {
+        let format = upload.format;
         let response = match run_api_transcription(app, lifetime, upload, |_| Ok(())) {
-            Ok(text) => server_json(200, &serde_json::json!({"text":text})),
+            // Only plain JSON has no body of its own.
+            Ok(said) => match said["body"].as_str() {
+                None => server_json(200, &said),
+                Some(body) => {
+                    let kind = format!("Content-Type: {}", format.content_type());
+                    let kind = kind.parse::<tiny_http::Header>();
+                    tiny_http::Response::from_string(body)
+                        .with_header(kind.map_err(|()| anyhow::anyhow!("invalid header"))?)
+                }
+            },
             Err(error) => api_invalid_request(&error),
         };
         request.respond(response)?;
@@ -1498,13 +1509,56 @@ pub(crate) struct AudioUpload {
     pub(crate) audio: Vec<u8>,
     pub(crate) language: Option<String>,
     pub(crate) extension: String,
+    pub(crate) format: TranscriptFormat,
     pub(crate) processing: audio_http::Processing,
+}
+
+/// The formats of the OpenAI transcription API.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum TranscriptFormat {
+    #[default]
+    Json,
+    Text,
+    Srt,
+    Vtt,
+    VerboseJson,
+}
+impl TranscriptFormat {
+    fn parse(name: &str) -> Result<Self> {
+        serde_json::from_value(name.into())
+            .context("response_format must be json, text, srt, vtt or verbose_json")
+    }
+    fn content_type(self) -> &'static str {
+        match self {
+            Self::Json | Self::VerboseJson => "application/json",
+            Self::Vtt => "text/vtt; charset=utf-8",
+            Self::Text | Self::Srt => "text/plain; charset=utf-8",
+        }
+    }
 }
 
 pub(crate) fn audio_extension(value: &str) -> bool {
     matches!(
         value,
-        "wav" | "mp3" | "m4a" | "flac" | "ogg" | "webm" | "mp4" | "mpeg" | "mpga" | "opus" | "aac"
+        "wav"
+            | "mp3"
+            | "m4a"
+            | "flac"
+            | "ogg"
+            | "webm"
+            | "mp4"
+            | "mpeg"
+            | "mpga"
+            | "opus"
+            | "aac"
+            | "mkv"
+            | "mov"
+            | "avi"
+            | "wma"
+            | "wmv"
+            | "m4v"
+            | "aiff"
     )
 }
 
@@ -1532,6 +1586,9 @@ pub(crate) fn parse_audio_upload(content_type: &str, body: &[u8]) -> Result<Audi
             audio: base64::engine::general_purpose::STANDARD.decode(data)?,
             extension,
             language: request["language"].as_str().map(str::to_owned),
+            format: request["response_format"]
+                .as_str()
+                .map_or(Ok(TranscriptFormat::Json), TranscriptFormat::parse)?,
             processing: audio_http::Processing::new(
                 request["processing_mode"].as_str(),
                 request["stream"].as_bool().unwrap_or(false),
@@ -1582,6 +1639,7 @@ pub(crate) fn parse_transcription_multipart(
     let mut extension = "wav".to_owned();
     let mut language = None;
     let mut mode = None;
+    let mut format = TranscriptFormat::Json;
     let mut stream = false;
     while cursor < body.len() {
         anyhow::ensure!(
@@ -1648,6 +1706,9 @@ pub(crate) fn parse_transcription_multipart(
                 );
                 language = (!value.is_empty()).then(|| value.to_owned());
             }
+            "response_format" => {
+                format = TranscriptFormat::parse(std::str::from_utf8(part)?.trim())?
+            }
             "processing_mode" => mode = Some(std::str::from_utf8(part)?.trim()),
             "stream" => {
                 stream = std::str::from_utf8(part)?
@@ -1664,6 +1725,7 @@ pub(crate) fn parse_transcription_multipart(
         audio: file.context("multipart request requires a file field")?,
         language,
         extension,
+        format,
         processing: audio_http::Processing::new(mode, stream)?,
     })
 }

@@ -840,6 +840,7 @@ impl WorkerSupervisor {
             }
         }
     }
+    /// The sound of one planned part of a text.
     pub(crate) fn collect(
         self: &Arc<Self>,
         config: &AppConfig,
@@ -859,7 +860,13 @@ impl WorkerSupervisor {
             self.desktop_priority_waiters.fetch_add(1, Ordering::AcqRel);
             DesktopTtsPriority(&self.desktop_priority_waiters)
         });
-        let units = plan_speech(text, config.speech.processing_mode)?;
+        // The caller has planned the text; planning a part again would lose where its code begins.
+        let units = [SpeechUnit {
+            sentence_index: 0,
+            unit_index: 0,
+            text: text.to_owned(),
+            starts_in_code,
+        }];
         let mut result = Vec::new();
         let mut rate = 24_000u32;
         let generation = 1;
@@ -934,7 +941,7 @@ impl WorkerSupervisor {
                 text: reader_core::launch::prepare_speech_text(
                     config,
                     &unit.text,
-                    unit.starts_in_code ^ starts_in_code,
+                    unit.starts_in_code,
                 ),
                 voice: voice.into(),
                 steps: config.speech.selection.single.steps,

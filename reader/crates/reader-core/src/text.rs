@@ -8,6 +8,7 @@ pub struct SpeechUnit {
     pub sentence_index: usize,
     pub unit_index: usize,
     pub text: String,
+    /// The text begins inside a block of code.
     pub starts_in_code: bool,
 }
 
@@ -58,7 +59,7 @@ pub fn plan_speech(text: &str, mode: crate::processing::ProcessingMode) -> Resul
         crate::processing::ProcessingMode::OneShot => Ok(vec![SpeechUnit {
             sentence_index: 0,
             unit_index: 0,
-            text: normalize_source(text)?,
+            text: crate::text_prep::settle_blocks(&normalize_source(text)?),
             starts_in_code: false,
         }]),
     }
@@ -70,7 +71,7 @@ pub fn plan_units(text: &str, max_bytes: usize) -> Result<Vec<SpeechUnit>> {
     if !(64..=MAX_SENTENCE_BYTES).contains(&max_bytes) {
         bail!("speech unit limit must be 64 to 2048 bytes");
     }
-    let text = normalize_source(text)?;
+    let text = crate::text_prep::settle_blocks(&normalize_source(text)?);
     let sentences = split_sentences(&text);
     let mut result = Vec::new();
     let mut in_code = false;
@@ -78,13 +79,15 @@ pub fn plan_units(text: &str, max_bytes: usize) -> Result<Vec<SpeechUnit>> {
         let mut part = String::new();
         let mut unit_index = 0;
         for word in sentence.split_whitespace() {
+            let shorter = shorter_link(word, max_bytes);
+            let word = shorter.as_deref().unwrap_or(word);
             if word.len() > max_bytes {
                 bail!("a word is longer than the speech-unit limit");
             }
             if !part.is_empty() && part.len() + 1 + word.len() > max_bytes {
                 let text = std::mem::take(&mut part);
                 let starts_in_code = in_code;
-                in_code = crate::text_prep::code_after(&text, in_code);
+                in_code = crate::text_prep::in_block_after(&text, in_code);
                 result.push(SpeechUnit {
                     sentence_index,
                     unit_index,
@@ -100,7 +103,7 @@ pub fn plan_units(text: &str, max_bytes: usize) -> Result<Vec<SpeechUnit>> {
         }
         if !part.is_empty() {
             let starts_in_code = in_code;
-            in_code = crate::text_prep::code_after(&part, in_code);
+            in_code = crate::text_prep::in_block_after(&part, in_code);
             result.push(SpeechUnit {
                 sentence_index,
                 unit_index,
@@ -115,12 +118,36 @@ pub fn plan_units(text: &str, max_bytes: usize) -> Result<Vec<SpeechUnit>> {
     Ok(result)
 }
 
+fn is_link(word: &str) -> bool {
+    word.contains("://") || word.contains("www.")
+}
+
+/// The start and the end of a link that is too long for one unit. Nobody listens to the middle.
+fn shorter_link(word: &str, max_bytes: usize) -> Option<String> {
+    (word.len() > max_bytes && is_link(word)).then(|| {
+        let start = word.floor_char_boundary(max_bytes - 16);
+        let end = word.ceil_char_boundary(word.len() - 8);
+        format!("{}{}", &word[..start], &word[end..])
+    })
+}
+
 fn split_sentences(text: &str) -> Vec<&str> {
     let mut result = Vec::new();
     let mut start = 0;
     let chars: Vec<(usize, char)> = text.char_indices().collect();
     for (i, (index, ch)) in chars.iter().copied().enumerate() {
         if !matches!(ch, '.' | '!' | '?' | '。' | '！' | '？') {
+            continue;
+        }
+        if matches!(ch, '!' | '?')
+            && chars
+                .get(i + 1)
+                .is_some_and(|(_, next)| !next.is_whitespace())
+            && text[..index]
+                .split_whitespace()
+                .next_back()
+                .is_some_and(is_link)
+        {
             continue;
         }
         if ch == '.' {

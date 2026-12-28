@@ -405,8 +405,7 @@ open class KeyboardIme : DevBoardService(), Dictation.Host {
         override val letters get() = !byWords && !prefs.slideWords
         override val field get() = currentField
         override val terminal get() = this@KeyboardIme.field.isTerminal
-        // Our own app answers on the thread that asks.
-        override val blind get() = sensitive || terminal || currentInputEditorInfo?.packageName == packageName
+        override val blind get() = sensitive || terminal
         override val busy get() = voice.mode != Mode.IDLE
         override fun place() {
             val area = area ?: return

@@ -132,7 +132,6 @@ abstract class DevBoardService : InputMethodService(), KeyboardView.Listener, Te
     private var page = LayoutRepository.Page.SYMBOLS
     protected var field: FieldInfo = FieldInfo.from(null)
         private set
-    private var ownField = false
     private var geometry: KeyboardGeometry? = null
     private var geometryVersion = 0
     private var glideModel: KeyLayoutModel? = null
@@ -711,9 +710,7 @@ abstract class DevBoardService : InputMethodService(), KeyboardView.Listener, Te
         if (::clipHistory.isInitialized) background.execute { clipHistory.expire() }
         if (!restarting) closePanels()
         val wasTerminal = field.isTerminal
-        // The app's own windows answer on the thread that asks, so asking them never works: type there without reading.
-        ownField = info?.packageName == packageName
-        field = FieldInfo.from(info).let { if (ownField) it.copy(noSuggestions = true) else it }
+        field = FieldInfo.from(info)
         text.startInput(field)
         keyboard?.enterKind = field.enterKind
         keyboard?.enterSpoken = field.enterSpoken
@@ -876,7 +873,7 @@ abstract class DevBoardService : InputMethodService(), KeyboardView.Listener, Te
         return true
     }
 
-    private val ic: InputConnection? get() = if (ownField) currentInputConnection?.let(::Unread) else reads.wrap(currentInputConnection)
+    private val ic: InputConnection? get() = reads.wrap(currentInputConnection)
 
     private fun updateAutoCaps() {
         val k = keyboard ?: return
@@ -1822,14 +1819,4 @@ abstract class DevBoardService : InputMethodService(), KeyboardView.Listener, Te
         /** What was said to look for an emoji comes with a full stop. */
         private val NOT_IN_A_NAME = Regex("[^\\p{L}\\p{M}\\p{N}]+")
     }
-}
-
-/** A field that is only written to: every question is answered at once with nothing. */
-private class Unread(ic: InputConnection) : android.view.inputmethod.InputConnectionWrapper(ic, false) {
-    override fun getTextBeforeCursor(n: Int, flags: Int): CharSequence? = null
-    override fun getTextAfterCursor(n: Int, flags: Int): CharSequence? = null
-    override fun getSelectedText(flags: Int): CharSequence? = null
-    override fun getCursorCapsMode(reqModes: Int): Int = 0
-    override fun getExtractedText(request: android.view.inputmethod.ExtractedTextRequest?, flags: Int): android.view.inputmethod.ExtractedText? = null
-    override fun getSurroundingText(before: Int, after: Int, flags: Int): android.view.inputmethod.SurroundingText? = null
 }

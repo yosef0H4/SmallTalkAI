@@ -100,22 +100,14 @@ pub struct OverlayHandle {
 }
 
 impl OverlayHandle {
-    /// The dictation tooltip. It also shows the shortcut list while the
+    /// The app's only tooltip. It also shows the shortcut list while the
     /// "Show shortcuts" key is held.
     pub fn spawn() -> Result<Self> {
         let id = crate::config::app_instance_id();
-        Self::start(Some(ShortcutHold {
+        let hold = ShortcutHold {
             wake: Event::new(Some(&format!("Local\\SmallTalkAIShortcutWake-{id}")))?,
             window_title: wide(&format!("SmallTalkAIShortcutHold-{id}")),
-        }))
-    }
-
-    /// Reading progress and one-off notices beside the dictation tooltip.
-    pub fn spawn_reader() -> Result<Self> {
-        Self::start(None)
-    }
-
-    fn start(hold: Option<ShortcutHold>) -> Result<Self> {
+        };
         let wake = Arc::new(Event::new(None)?);
         let waveform = Arc::new(AtomicU32::new(0));
         let (commands, receiver) = mpsc::channel();
@@ -532,7 +524,7 @@ impl Spot {
 struct Tooltip {
     window: HWND,
     waveform: Arc<AtomicU32>,
-    hold: Option<ShortcutHold>,
+    hold: ShortcutHold,
     held: bool,
     content: OverlayContent,
     view: OverlayView,
@@ -553,7 +545,7 @@ struct Tooltip {
 }
 
 impl Tooltip {
-    fn create(waveform: Arc<AtomicU32>, hold: Option<ShortcutHold>) -> Result<Self> {
+    fn create(waveform: Arc<AtomicU32>, hold: ShortcutHold) -> Result<Self> {
         let window = unsafe {
             SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
             let instance = GetModuleHandleW(null());
@@ -563,7 +555,6 @@ impl Tooltip {
                 lpszClassName: CLASS_NAME,
                 ..Default::default()
             };
-            // A second overlay in this process finds the class registered.
             RegisterClassW(&class);
             CreateWindowExW(
                 WS_EX_LAYERED
@@ -592,7 +583,7 @@ impl Tooltip {
         let mut content = OverlayContent::default();
         let now = Instant::now();
         content.apply(OverlayCommand::SystemDark(system_uses_dark()), now);
-        let held = hold.as_ref().is_some_and(ShortcutHold::held);
+        let held = hold.held();
         Ok(Self {
             window,
             waveform,
@@ -617,8 +608,7 @@ impl Tooltip {
     }
 
     fn run(mut self, commands: &Receiver<OverlayCommand>, wake: &Event) {
-        let mut handles = vec![wake.0];
-        handles.extend(self.hold.as_ref().map(|hold| hold.wake.0));
+        let handles = [wake.0, self.hold.wake.0];
         loop {
             let timeout = self.next_wake(Instant::now());
             let hold_signalled = unsafe {
@@ -633,7 +623,7 @@ impl Tooltip {
                 while PeekMessageW(&mut message, null_mut(), 0, 0, PM_REMOVE) != 0 {
                     DispatchMessageW(&message);
                 }
-                self.hold.is_some() && woken == WAIT_OBJECT_0 + 1
+                woken == WAIT_OBJECT_0 + 1
             };
             let now = Instant::now();
             loop {
@@ -690,8 +680,7 @@ impl Tooltip {
             self.hidden_since = now;
             self.hidden_by_others = Some(now);
         }
-        let held =
-            (self.held || hold_signalled) && self.hold.as_ref().is_some_and(ShortcutHold::held);
+        let held = (self.held || hold_signalled) && self.hold.held();
         let expired = self.content.expire_notice(now);
         if self.view_changed || expired || held != self.held {
             self.held = held;
@@ -742,7 +731,7 @@ impl Tooltip {
                 *self.spot.insert(Spot::at(pointer))
             }
         };
-        let waveform = self.waveform.load(Ordering::Relaxed);
+        let waveform = self.content.waveform(self.waveform.load(Ordering::Relaxed));
         let repaint = self.shown.update(&self.view, spot.dpi, waveform);
         let drawn = match repaint {
             Repaint::Nothing => true,

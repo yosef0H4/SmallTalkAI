@@ -1,6 +1,6 @@
 Name:           smalltalkai
 Version:        0.3.1
-Release:        76%{?dist}
+Release:        77%{?dist}
 %global __provides_exclude_from ^/usr/lib/smalltalkai/.*\.so.*$
 # These dependencies ship inside each bundled runtime.
 %global __requires_exclude ^lib(onnxruntime|sherpa-onnx-c-api|ggml|ggml-base|ggml-cpu|ggml-vulkan|openblas|blas|gfortran|quadmath)[.]so([.][0-9]+)?[(]
@@ -61,7 +61,6 @@ cp -a %{_sourcedir}/stage/. %{buildroot}/
 %attr(0755,root,root) /usr/lib/smalltalkai/smalltalkai-readerctl
 %attr(0755,root,root) /usr/lib/smalltalkai/smalltalkai-tts
 %attr(0755,root,root) /usr/lib/smalltalkai/smalltalkai-ocr
-%attr(0755,root,root) /usr/lib/smalltalkai/smalltalkai-reader-hud
 %attr(0755,root,root) /usr/lib/smalltalkai/smalltalkai-vr
 %attr(0644,root,root) /usr/lib/smalltalkai/downloads.json
 %attr(0644,root,root) /usr/lib/smalltalkai/lid.176.ftz

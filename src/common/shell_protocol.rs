@@ -92,6 +92,8 @@ pub enum ShellCommand {
     },
     LastDelivery,
     ShowShortcuts,
+    /// The Reader has something for the tooltip.
+    ShowReading,
     /// Turns live subtitles on or off, or over when `on` is missing.
     Subtitles {
         #[serde(default)]

@@ -1407,8 +1407,13 @@ impl AppConfig {
     pub fn infer_log_path() -> PathBuf {
         Self::logs_dir().join("smalltalkai-infer.log")
     }
+    /// Where the running service publishes its address.
     pub fn service_state_path() -> PathBuf {
-        Self::state_dir().join("capture-state.json")
+        Self::state_dir().join(if cfg!(target_os = "linux") {
+            "linux-capture-state.json"
+        } else {
+            "capture-state.json"
+        })
     }
 
     pub fn load() -> Result<Self> {

@@ -23,7 +23,7 @@ mod platform;
 
 #[cfg(not(any(windows, target_os = "linux")))]
 mod platform {
-    use super::overlay_model::{OverlayPrimary, RecordingIndicators};
+    use super::overlay_model::{OverlayPrimary, Reading, RecordingIndicators};
     use anyhow::Result;
     use std::sync::{atomic::AtomicU32, Arc};
     use std::time::Duration;
@@ -37,13 +37,11 @@ mod platform {
                 waveform: Arc::new(AtomicU32::new(0)),
             })
         }
-        pub fn spawn_reader() -> Result<Self> {
-            Self::spawn()
-        }
         pub fn set_theme(&self, _: crate::config::UiTheme) {}
         pub fn start_recording(&self, _: isize, _: RecordingIndicators) {}
         pub fn set_recording_transcript(&self, _: usize, _: &str) {}
         pub fn set_primary(&self, _: OverlayPrimary) {}
+        pub fn set_reading(&self, _: Option<Reading>) {}
         pub fn set_locale(&self, _: crate::localization::Locale) {}
         pub fn set_shortcuts(&self, _: String, _: bool) {}
         pub fn notify_info(&self, _: impl Into<String>, _: Option<Duration>) {}
@@ -59,7 +57,7 @@ mod platform {
 pub use overlay_model::{
     ascii_visualizer, empty_visualizer_levels, pack_waveform, render_overlay_text,
     set_visualizer_level, waveform_for_level, waveform_text, NoticeLevel, OverlayPrimary,
-    OverlayView, RecordingIndicators, Voice,
+    OverlayView, Reading, RecordingIndicators, Voice,
 };
 pub use platform::OverlayHandle;
 #[cfg(windows)]
@@ -124,6 +122,11 @@ impl OverlayHandle {
 
     pub fn set_primary(&self, primary: OverlayPrimary) {
         self.send(overlay_model::OverlayCommand::SetPrimary(primary));
+    }
+
+    /// What is read aloud, or `None` when nothing is.
+    pub fn set_reading(&self, reading: Option<overlay_model::Reading>) {
+        self.send(overlay_model::OverlayCommand::Reading(reading));
     }
 
     pub fn notify_info(&self, text: impl Into<String>, duration: Option<std::time::Duration>) {

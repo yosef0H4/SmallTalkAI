@@ -40,7 +40,7 @@ user32.FindWindowW.restype = W.HWND
 
 
 def reader_tooltip(executable):
-    """Find a visible tooltip from the isolated reader executable."""
+    """Find a visible tooltip of the isolated service."""
     kernel = C.WinDLL("kernel32", use_last_error=True)
     kernel.OpenProcess.argtypes = (W.DWORD, W.BOOL, W.DWORD)
     kernel.OpenProcess.restype = W.HANDLE
@@ -247,6 +247,7 @@ def main():
             env = dict(os.environ, SMALLTALKAI_READER_DATA=str(profile), SMALLTALKAI_READER_CONFIG=str(config),
                        SMALLTALKAI_EMBEDDED_READER="1", SMALLTALKAI_READER_NO_DESKTOP="1",
                        SMALLTALKAI_OCR_API_KEY="desktop-ocr-fixture", SMALLTALKAI_SPEECH_API_KEY="desktop-tts-fixture", RUST_LOG="info")
+            env["SMALLTALKAI_HOME"] = str(Path(folder) / "home")
             options = dict(env=env, creationflags=subprocess.CREATE_NO_WINDOW)
             defaults = subprocess.run(
                 [binaries / "smalltalkai-ctl.exe", "config", "defaults"],
@@ -322,7 +323,7 @@ def main():
                     app.update()
 
             def next_page():
-                # The Windows reader HUD sends this action through the profile pipe.
+                # Another program sends this action through the profile pipe.
                 fingerprint = hashlib.sha256(str(profile.resolve()).lower().encode()).hexdigest()
                 address = r"\\.\pipe\smalltalkai-reader-" + fingerprint
                 frame = b"\0" + json.dumps({"op": "action", "action": "read-along-next"}).encode()
@@ -337,6 +338,11 @@ def main():
                     [binaries / "smalltalkai-reader.exe", "daemon", *([] if args.feedback else ["--no-desktop"])],
                     stdout=log, stderr=log, **options,
                 )
+                # The service draws the only tooltip.
+                service = subprocess.Popen(
+                    [binaries / "smalltalkai-capture.exe", "--token", "read-along-fixture", "--config", config],
+                    stdout=log, stderr=log, **options,
+                ) if args.feedback else None
                 try:
                     pump(0.5)
                     focus_target()
@@ -360,7 +366,7 @@ def main():
                             released = time.monotonic()
                             user32.mouse_event(4, 0, 0, 0, 0)
                             phase = "ocr_activity" if args.feedback == "copy-region" else "activity"
-                            assert pump(3, lambda: not picker_ready() and reader_tooltip(binaries / "smalltalkai-reader-hud.exe")
+                            assert pump(3, lambda: not picker_ready() and reader_tooltip(binaries / "smalltalkai-capture.exe")
                                         and status()[phase]["phase"] == "recognizing"), status()
                             print(f"PASS {args.feedback} showed OCR progress {1000*(time.monotonic()-released):.0f} ms after release, before OCR returned", flush=True)
                             if args.feedback == "copy-region":
@@ -371,7 +377,7 @@ def main():
                                 assert status()["notice_text"] != "Text copied"
                                 return
                         ocr_response.set()
-                        assert pump(5, lambda: spoken and reader_tooltip(binaries / "smalltalkai-reader-hud.exe")
+                        assert pump(5, lambda: spoken and reader_tooltip(binaries / "smalltalkai-capture.exe")
                                     and status()["activity"]["phase"] in ("loading_voice", "synthesizing")), status()
                         assert status()["audio_callback_frames"] == frames
                         speech_response.set()
@@ -545,6 +551,12 @@ def main():
                     cli("shutdown", check=False)
                     ocr_response.set()
                     speech_response.set()
+                    if service:
+                        subprocess.run([binaries / "smalltalkai-ctl.exe", "shutdown"], timeout=8, capture_output=True, **options)
+                        try:
+                            service.wait(timeout=6)
+                        except subprocess.TimeoutExpired:
+                            service.kill()
                     try:
                         daemon.wait(timeout=6)
                     except subprocess.TimeoutExpired:

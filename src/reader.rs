@@ -264,6 +264,11 @@ pub fn stop_background_server() -> Result<()> {
 pub fn status() -> Option<Value> {
     existing_reader_state(json!({"op":"status"}))
 }
+/// The status for the tooltip. `follow` is whether the tooltip goes on asking; the Reader asks for
+/// it again when it does not.
+pub fn tooltip_status(follow: bool) -> Option<Value> {
+    existing_reader_state(json!({"op":"status","tooltip":follow}))
+}
 
 /// Says what was typed into the box.
 pub fn say(text: &str) -> Result<()> {
@@ -1063,7 +1068,7 @@ pub fn pause_for_dictation() -> Result<()> {
     }
     Ok(())
 }
-/// How a process with its own overlay shows a missing model or language.
+/// How a process that shows it in its own way tells of a missing model or language.
 pub static WARN: std::sync::OnceLock<Warn> = std::sync::OnceLock::new();
 pub type Warn = Box<dyn Fn(&str) + Send + Sync>;
 
@@ -1167,13 +1172,15 @@ fn preflight(name: &str) -> Result<bool> {
                 warn(&message);
                 anyhow::bail!("{message}");
             }
-            let overlay = crate::capture::overlay::OverlayHandle::spawn_reader()?;
-            overlay.set_theme(config.general.ui_theme);
-            overlay.set_locale(crate::localization::current());
-            overlay.notify_warning(message.clone(), Duration::from_secs(6));
-            // This disposable helper owns its notice for its visible lifetime.
-            std::thread::sleep(Duration::from_secs(6));
-            overlay.hide();
+            // The app has the only tooltip. Without the app the caller still gets the error.
+            let _ = crate::common::service_client::request(
+                &crate::config::AppConfig::service_state_path(),
+                crate::common::shell_protocol::ShellCommand::ShowNotice {
+                    level: crate::common::shell_protocol::NoticeLevel::Warning,
+                    text: message.clone(),
+                },
+                Duration::from_secs(2),
+            );
             anyhow::bail!("{message}");
         }
     }

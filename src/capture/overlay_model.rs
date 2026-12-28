@@ -62,8 +62,20 @@ pub enum NoticeLevel {
     Error,
 }
 
+/// What reading aloud shows. Dictation comes first in the one tooltip.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Reading {
+    pub text: String,
+    /// How loud the voice is, 0 to 1, while it is heard.
+    pub level: Option<f32>,
+    pub paused: bool,
+    /// Whether the shortcuts may be listed below it.
+    pub reminders: bool,
+}
+
 #[derive(Debug, Clone)]
 pub(super) enum OverlayCommand {
+    Reading(Option<Reading>),
     SetLocale(Locale),
     SetTheme(crate::config::UiTheme),
     SystemDark(bool),
@@ -96,6 +108,9 @@ pub(super) struct OverlayContent {
     indicators: RecordingIndicators,
     recording_transcript: Option<(usize, String)>,
     notice: Option<Notice>,
+    reading: Option<Reading>,
+    /// The text of a reading that dictation paused. It does not come back until it goes on.
+    set_aside: Option<String>,
 }
 
 impl Default for OverlayContent {
@@ -110,6 +125,8 @@ impl Default for OverlayContent {
             indicators: RecordingIndicators::default(),
             recording_transcript: None,
             notice: None,
+            reading: None,
+            set_aside: None,
         }
     }
 }
@@ -117,6 +134,15 @@ impl Default for OverlayContent {
 impl OverlayContent {
     pub(super) fn apply(&mut self, command: OverlayCommand, now: Instant) {
         match command {
+            OverlayCommand::Reading(reading) => {
+                let paused = reading.as_ref().filter(|reading| reading.paused);
+                if self.primary != OverlayPrimary::Hidden {
+                    self.set_aside = paused.map(|reading| reading.text.clone());
+                } else if paused.is_none() {
+                    self.set_aside = None;
+                }
+                self.reading = reading;
+            }
             OverlayCommand::SetTheme(theme) => self.theme = theme,
             OverlayCommand::SystemDark(dark) => self.system_dark = dark,
             OverlayCommand::SetLocale(locale) => {
@@ -210,10 +236,29 @@ impl OverlayContent {
         }
     }
 
+    /// The reading, unless dictation has the tooltip.
+    fn shown_reading(&self) -> Option<&Reading> {
+        self.reading.as_ref().filter(|reading| {
+            self.primary == OverlayPrimary::Hidden && self.set_aside.as_ref() != Some(&reading.text)
+        })
+    }
+
+    /// The bars to draw: those of the voice that is heard, or else of the microphone.
+    pub(super) fn waveform(&self, microphone: u32) -> u32 {
+        self.shown_reading()
+            .and_then(|reading| reading.level)
+            .map_or(microphone, pack_waveform)
+    }
+
     /// Everything the tooltip shows now, apart from the live bar heights.
     pub(super) fn view(&self, show_shortcuts: bool) -> OverlayView {
+        let reading = self.shown_reading();
         let mut view = OverlayView::new(
-            self.primary,
+            if reading.is_some_and(|reading| reading.level.is_some()) {
+                OverlayPrimary::Speaking
+            } else {
+                self.primary
+            },
             self.notice
                 .as_ref()
                 .map(|notice| (notice.level, notice.text.as_str())),
@@ -233,7 +278,11 @@ impl OverlayContent {
                 view.transcript.push('\u{2069}');
             }
         }
-        if show_shortcuts || (self.shortcut_reminders && !view.is_empty()) {
+        if let Some(reading) = reading {
+            view.transcript = compact_notice(&reading.text, self.locale);
+        }
+        let reminders = self.shortcut_reminders && reading.is_none_or(|reading| reading.reminders);
+        if show_shortcuts || (reminders && !view.is_empty()) {
             view.add_shortcuts(&self.shortcuts);
         }
         view
@@ -549,6 +598,74 @@ mod tests {
         assert!(!content.text(&levels, false).contains("Part 2"));
         content.apply(OverlayCommand::StartRecording(Default::default()), now);
         assert!(!content.text(&levels, false).contains("Part 2"));
+    }
+
+    #[test]
+    fn dictation_takes_the_tooltip_from_reading() {
+        let mut content = OverlayContent::default();
+        let now = Instant::now();
+        let levels = empty_visualizer_levels();
+        let reading = |text: &str, paused: bool| {
+            OverlayCommand::Reading(Some(Reading {
+                text: text.into(),
+                level: (!paused).then_some(1.0),
+                paused,
+                reminders: true,
+            }))
+        };
+        content.apply(reading("🔊 a passage", false), now);
+        assert!(content.text(&levels, false).starts_with("🔊"));
+        assert!(content.text(&levels, false).ends_with("a passage"));
+        assert_eq!(content.waveform(0), pack_waveform(1.0));
+
+        content.apply(OverlayCommand::StartRecording(Default::default()), now);
+        // An answer that was on its way when the recording started.
+        content.apply(reading("🔊 a passage", false), now);
+        assert!(content.text(&levels, false).starts_with("🎙"));
+        assert!(!content.text(&levels, false).contains("a passage"));
+        assert_eq!(content.waveform(7), 7);
+
+        // Paused by the dictation: it does not come back when that is over.
+        content.apply(reading("⏸️ a passage", true), now);
+        content.apply(OverlayCommand::Hide, now);
+        content.apply(reading("⏸️ a passage", true), now);
+        assert!(content.view(false).is_empty());
+        // It goes on, and the user pauses it.
+        content.apply(reading("🔊 a passage", false), now);
+        assert!(content.text(&levels, false).contains("a passage"));
+        content.apply(reading("⏸️ a passage", true), now);
+        assert!(content.text(&levels, false).contains("a passage"));
+        content.apply(OverlayCommand::Reading(None), now);
+        assert!(content.view(false).is_empty());
+    }
+
+    #[test]
+    fn a_notice_and_the_reading_share_the_tooltip() {
+        let mut content = OverlayContent::default();
+        let now = Instant::now();
+        content.apply(
+            OverlayCommand::SetShortcuts("🔴 \u{2066}[F9]\u{2069}".into(), true),
+            now,
+        );
+        content.apply(
+            OverlayCommand::Reading(Some(Reading {
+                text: "a passage".into(),
+                ..Default::default()
+            })),
+            now,
+        );
+        content.apply(
+            OverlayCommand::Notify {
+                level: NoticeLevel::Info,
+                text: "Ready".into(),
+                duration: Some(Duration::from_secs(1)),
+            },
+            now,
+        );
+        let levels = empty_visualizer_levels();
+        assert_eq!(content.text(&levels, false), "Ready\na passage");
+        content.expire_notice(now + Duration::from_secs(1));
+        assert_eq!(content.text(&levels, false), "a passage");
     }
 
     #[test]

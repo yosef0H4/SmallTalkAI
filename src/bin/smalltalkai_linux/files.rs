@@ -180,7 +180,7 @@ pub(crate) fn seq_file() -> PathBuf {
 }
 
 pub(crate) fn state_file() -> PathBuf {
-    AppConfig::state_dir().join("linux-capture-state.json")
+    AppConfig::service_state_path()
 }
 
 pub(crate) fn shortcut_request_file() -> PathBuf {

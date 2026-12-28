@@ -27,7 +27,7 @@ grep -q g_dbus_ "$work/smalltalkai-paste.symbols"
 cargo +1.99.0 build --release --locked --jobs "${CARGO_BUILD_JOBS:-2}" \
   -p smalltalkai -p smalltalkai-settings \
   --bin smalltalkai-linux --bin smalltalkai-capture --bin smalltalkai-infer \
-  --bin smalltalkai-ctl --bin smalltalkai-settings --bin smalltalkai-reader-hud
+  --bin smalltalkai-ctl --bin smalltalkai-settings
 cargo +1.99.0 build --release --locked --jobs "${CARGO_BUILD_JOBS:-2}" \
   -p smalltalkai-reader -p smalltalkai-readerctl -p smalltalkai-tts -p smalltalkai-ocr -p smalltalkai-vr
 
@@ -39,7 +39,7 @@ mkdir -p "$stage/usr/bin" "$app" \
   "$stage/usr/lib/systemd/user" "$stage/usr/share/licenses/smalltalkai"
 install -m 0755 packaging/linux/smalltalkai "$stage/usr/bin/smalltalkai"
 ln -s ../lib/smalltalkai/smalltalkai-ctl "$stage/usr/bin/smalltalkai-ctl"
-for binary in smalltalkai-linux smalltalkai-capture smalltalkai-infer smalltalkai-ctl smalltalkai-settings smalltalkai-reader smalltalkai-readerctl smalltalkai-tts smalltalkai-ocr smalltalkai-reader-hud smalltalkai-vr; do
+for binary in smalltalkai-linux smalltalkai-capture smalltalkai-infer smalltalkai-ctl smalltalkai-settings smalltalkai-reader smalltalkai-readerctl smalltalkai-tts smalltalkai-ocr smalltalkai-vr; do
   install -m 0755 "$CARGO_TARGET_DIR/release/$binary" "$app/$binary"
 done
 "$app/smalltalkai-ctl" assets stage-bundled "$app/bundled-runtimes"

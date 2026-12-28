@@ -605,8 +605,12 @@ fn main() {
             "state": "reading", "chunk_text": passage, "chunk": 2, "chunk_total": 3,
             "read_along_active": true, "next_page_activity": {"phase": "ready"}
         });
-        overlay.notify_info(reader::hud_text(&status, locale, 0).0, None);
+        overlay.set_reading(Some(smalltalkai::capture::overlay::Reading {
+            text: reader::hud_text(&status, locale, 0).0,
+            ..Default::default()
+        }));
         std::thread::sleep(Duration::from_secs(3));
+        overlay.set_reading(None);
         overlay.notify_info(
             shortcuts::summary(
                 &[

@@ -79,11 +79,6 @@ impl OverlayHandle {
         })
     }
 
-    /// Reading progress uses the same surface on Linux.
-    pub fn spawn_reader() -> Result<Self> {
-        Self::spawn()
-    }
-
     pub(super) fn send(&self, command: OverlayCommand) {
         let _ = self.tx.send(command);
     }
@@ -330,7 +325,7 @@ impl LayerOverlay {
     /// attaching a buffer (required by wlr-layer-shell to map the surface);
     /// otherwise draw the buffer immediately.
     fn present(&mut self) {
-        let waveform = self.waveform.load(Ordering::Relaxed);
+        let waveform = self.content.waveform(self.waveform.load(Ordering::Relaxed));
         let repaint = self.shown.update(&self.view, 96, waveform);
         if repaint == Repaint::Everything {
             self.image = None;

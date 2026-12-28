@@ -167,11 +167,6 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 
-[[bin]]
-name = "smalltalkai-reader-hud"
-path = "src/bin/reader_hud.rs"
-test = false
-
 [patch.crates-io]
 tiny_http = { path = "vendor/tiny_http" }
 

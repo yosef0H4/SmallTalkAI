@@ -1171,6 +1171,10 @@ pub(crate) fn handle_control(command: ShellCommand, context: ControlContext<'_>)
             }
             ShellResponse::ok("shortcuts refreshed")
         }
+        ShellCommand::ShowReading => {
+            smalltalkai::capture::reading_tooltip::show(overlay);
+            ShellResponse::ok("")
+        }
         ShellCommand::Subtitles { on } | ShellCommand::LiveTalk { on } => {
             let words = match command {
                 ShellCommand::LiveTalk { .. } => Words::Own,
@@ -1230,7 +1234,11 @@ pub(crate) fn handle_control(command: ShellCommand, context: ControlContext<'_>)
         ShellCommand::ShowNotice { level, text } => {
             match level {
                 NoticeLevel::Info => overlay.notify_info(&text, Some(Duration::from_secs(2))),
-                NoticeLevel::Warning => overlay.notify_warning(&text, Duration::from_secs(3)),
+                NoticeLevel::Warning => {
+                    // A sentence about what to install takes longer to read.
+                    let seconds = if text.chars().count() > 60 { 6 } else { 3 };
+                    overlay.notify_warning(&text, Duration::from_secs(seconds));
+                }
                 NoticeLevel::Error => overlay.notify_error(&text, Duration::from_secs(3)),
             }
             message_response(true, "capture.noticeShown")

@@ -18,7 +18,7 @@ def main():
     assert not os.access(root, os.W_OK), 'Package directory must be root-owned'
     names = ['smalltalkai-linux', 'smalltalkai-capture', 'smalltalkai-infer',
              'smalltalkai-ctl', 'smalltalkai-settings', 'smalltalkai-paste',
-             'smalltalkai-reader', 'smalltalkai-readerctl', 'smalltalkai-tts', 'smalltalkai-ocr', 'smalltalkai-reader-hud', 'smalltalkai-vr']
+             'smalltalkai-reader', 'smalltalkai-readerctl', 'smalltalkai-tts', 'smalltalkai-ocr', 'smalltalkai-vr']
     for name in names:
         executable = root / name
         assert executable.is_file() and os.access(executable, os.X_OK), name

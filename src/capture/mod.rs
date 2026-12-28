@@ -9,6 +9,7 @@ pub mod overlay;
 pub mod process;
 #[cfg(target_os = "linux")]
 pub mod pulse_input;
+pub mod reading_tooltip;
 pub mod recording_chunks;
 pub mod screen_context;
 #[cfg(windows)]

@@ -14,6 +14,7 @@ The colours live in `src/common/colors.rs` and the controls in `settings/src/kit
 - One blue, for the title bar, selection and sliders. No orange. Greys are soft and slightly warm.
 - Raised means it can be pressed; sunken means it holds a value.
 - Nothing fades, blurs or slides. A change is there at once. Build elements with `crate::still`.
+- There is one tooltip for everything. A new feature shows its text there and never opens a second one; what the user does now comes before what goes on in the background.
 - The tooltip is white in the light theme and dark in the dark theme. It shows the status, or the sound bars `▁▂▃▅▃▂▁` when there is no status. While a voice speaks it shows the bars, the status and the part that is heard, also for the typing window when that is not in front.
 - Each area has a title in its frame and its own "Reset", grey while nothing in it was changed.
 - One main window. Dialogs are only for a choice that must be finished; on a computer each is a real window that can be moved, on a phone it covers the page. A maximized window makes everything larger.

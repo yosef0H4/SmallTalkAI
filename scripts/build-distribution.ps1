@@ -114,7 +114,7 @@ if ((Get-Item -LiteralPath $DesktopExe).VersionInfo.FileDescription -ne 'SmallTa
     throw 'SmallTalkAI.exe has incorrect process metadata'
 }
 
-foreach ($Name in @('smalltalkai-capture.exe','smalltalkai-infer.exe','smalltalkai-ctl.exe','smalltalkai-settings.exe','smalltalkai-reader.exe','smalltalkai-readerctl.exe','smalltalkai-tts.exe','smalltalkai-ocr.exe','smalltalkai-reader-hud.exe','smalltalkai-vr.exe')) {
+foreach ($Name in @('smalltalkai-capture.exe','smalltalkai-infer.exe','smalltalkai-ctl.exe','smalltalkai-settings.exe','smalltalkai-reader.exe','smalltalkai-readerctl.exe','smalltalkai-tts.exe','smalltalkai-ocr.exe','smalltalkai-vr.exe')) {
     Copy-Item -LiteralPath (Join-Path $ResolvedTargetDir "release\$Name") -Destination $Runtime -Force
 }
 $BundledRuntimeIds = @('parakeet-vulkan-windows', 'crispasr-cpu-windows', 'crispasr-vulkan-windows', 'sherpa-cpu-windows', 'paddle-webgpu-windows')
@@ -185,7 +185,6 @@ $Required = @(
     'runtime\smalltalkai-readerctl.exe',
     'runtime\smalltalkai-tts.exe',
     'runtime\smalltalkai-ocr.exe',
-    'runtime\smalltalkai-reader-hud.exe',
     'runtime\smalltalkai-vr.exe',
     'runtime\words\en_words.txt',
     'runtime\words\ar_words.txt',

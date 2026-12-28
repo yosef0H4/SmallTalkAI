@@ -172,7 +172,7 @@ late progress or completion cannot replace newer work.
 
 Overlay shortcuts use separate keycaps, such as [Meta][Ctrl][.], with standard
 Unicode emoji for recording, cancel, delivery, cleanup, retry and shortcut help.
-Both tooltips use the same compact emoji shortcut rows and bracketed keycaps.
+Reading and dictation share one tooltip; dictation comes first.
 The Windows tray and
 installer use the same microphone artwork as the Linux launcher. Windows
 tray menus display color emoji as native item icons.

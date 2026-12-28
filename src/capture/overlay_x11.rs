@@ -57,7 +57,7 @@ pub(super) fn run(commands: Channel<OverlayCommand>, waveform: &Arc<AtomicU32>) 
             continue;
         }
         bar.failed = None;
-        if let Err(error) = bar.present(waveform.load(Ordering::Relaxed)) {
+        if let Err(error) = bar.present(bar.content.waveform(waveform.load(Ordering::Relaxed))) {
             tracing::warn!(%error, "showing the dictation bar");
             // XWayland can stop and start again. The next try asks for a new window.
             bar.layer = None;

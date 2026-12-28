@@ -41,6 +41,8 @@ pub enum ServiceCommand {
     LastDelivery,
     /// Show the shortcuts on the screen
     ShowShortcuts,
+    #[command(hide = true)]
+    ShowReading,
     /// Turn live subtitles on or off
     Subtitles {
         #[arg(value_enum, default_value = "toggle")]
@@ -144,6 +146,7 @@ impl From<ServiceCommand> for ShellCommand {
             C::DeliveryComplete { session_id } => Self::DeliveryComplete { session_id },
             C::LastDelivery => Self::LastDelivery,
             C::ShowShortcuts => Self::ShowShortcuts,
+            C::ShowReading => Self::ShowReading,
             C::Subtitles { state } => Self::Subtitles { on: state.wanted() },
             C::LiveTalk { state } => Self::LiveTalk { on: state.wanted() },
             C::SubtitlesLock { state } => Self::SubtitlesLock {

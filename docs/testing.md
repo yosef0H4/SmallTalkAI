@@ -399,6 +399,13 @@ private desktop: it does not activate, notices extend the bars, the region
 picker keeps it hidden, and a held shortcut shows the list. `--measure` reports
 CPU time, private memory and GDI objects for each phase there.
 
+### One tooltip
+
+After `cargo build --workspace --bins`, `python scripts/test-one-tooltip.py` starts
+the real service and Reader on a private Windows desktop or X server. It counts the
+visible tooltips while a text is read and dictation begins, and fails when there are
+ever two. Under WSL it needs the same `unshare -m` as the X11 tests above.
+
 ### Overlay output loss
 
 Run `cargo build --bin overlay-e2e`, then `python scripts/test-linux-overlay-output-loss.py`.

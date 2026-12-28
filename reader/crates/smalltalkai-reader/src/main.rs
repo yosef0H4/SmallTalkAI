@@ -213,7 +213,11 @@ enum LocalRequest {
     CancelInput {
         id: String,
     },
-    Status,
+    /// `tooltip` is set by the app: whether its tooltip goes on asking.
+    Status {
+        #[serde(default)]
+        tooltip: Option<bool>,
+    },
     Shutdown,
 }
 #[derive(Debug, Serialize, Deserialize)]
@@ -354,7 +358,10 @@ struct AppInner {
     ocr_gate: Mutex<()>,
     shutdown: AtomicBool,
     server: Mutex<Option<ApiServer>>,
-    hud: Mutex<Option<Arc<AtomicBool>>>,
+    /// When the app last asked what to show in its tooltip.
+    tooltip_asked: Mutex<Option<Instant>>,
+    /// The app is being told that there is something to show.
+    tooltip_calling: AtomicBool,
     desktop_enabled: AtomicBool,
     notice: Mutex<ControllerNotice>,
     read_pending: AtomicBool,
@@ -494,7 +501,8 @@ impl App {
                 ocr_gate: Mutex::new(()),
                 shutdown: AtomicBool::new(false),
                 server: Mutex::new(None),
-                hud: Mutex::new(None),
+                tooltip_asked: Mutex::new(None),
+                tooltip_calling: AtomicBool::new(false),
                 desktop_enabled: AtomicBool::new(true),
                 notice: Mutex::new(ControllerNotice {
                     text: String::new(),
@@ -634,6 +642,7 @@ impl App {
         self.show_hud();
     }
 
+    /// The app draws the only tooltip. It is told once, and then asks for the status by itself.
     fn show_hud(&self) {
         if !self.inner.desktop_enabled.load(Ordering::Relaxed) {
             return;
@@ -642,33 +651,30 @@ impl App {
         if std::env::var_os("WAYLAND_DISPLAY").is_none() && std::env::var_os("DISPLAY").is_none() {
             return;
         }
-        let mut hud = self
+        let asked = *self
             .inner
-            .hud
+            .tooltip_asked
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if hud
-            .as_ref()
-            .is_some_and(|running| running.load(Ordering::Acquire))
+        if asked.is_some_and(|at| at.elapsed() < Duration::from_secs(1))
+            || self.inner.tooltip_calling.swap(true, Ordering::AcqRel)
         {
             return;
         }
-        let Ok(exe) = sibling("smalltalkai-reader-hud") else {
-            return;
-        };
-        let Ok(mut child) = Command::new(exe)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-        else {
-            return;
-        };
-        let running = Arc::new(AtomicBool::new(true));
-        *hud = Some(Arc::clone(&running));
+        let inner = Arc::clone(&self.inner);
         std::thread::spawn(move || {
-            let _ = child.wait();
-            running.store(false, Ordering::Release);
+            if let Ok(exe) = sibling("smalltalkai-ctl") {
+                let mut command = Command::new(exe);
+                #[cfg(windows)]
+                std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000); // CREATE_NO_WINDOW
+                let _ = command
+                    .arg("show-reading")
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status();
+            }
+            inner.tooltip_calling.store(false, Ordering::Release);
         });
     }
     fn begin_read_intent(&self) -> Result<u64> {
@@ -1725,7 +1731,10 @@ impl App {
                 *self.inner.say_watched.lock().unwrap() = watched.then(Instant::now);
                 Ok(LocalReply::state(self.say_status()))
             }
-            LocalRequest::Status => {
+            LocalRequest::Status { tooltip } => {
+                if let Some(follow) = tooltip {
+                    *self.inner.tooltip_asked.lock().unwrap() = follow.then(Instant::now);
+                }
                 let mut status = self.status();
                 status["say"] = self.say_status();
                 // The box shows all of this itself while it is in front.

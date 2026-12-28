@@ -36,8 +36,9 @@ import kotlin.math.abs
 
 /**
  * A small icon at the edge of every app. A tap opens one row of buttons for a few seconds.
- * Three of them are switches: one reads what is copied, text or picture. The other two open every
+ * Three of them wait for something: one reads what is copied, text or picture. The other two open a
  * screenshot taken as usual to draw around some text, which is then read or copied at once.
+ * A tap makes them wait for the next one only, a double tap for every one, and another tap ends it.
  * One more opens the keyboard where no text field does, for example in a game or a remote desktop ([KeyboardCall]).
  *
  * Android tells only the selected keyboard about a copy, and shows the clipboard only to it or
@@ -45,7 +46,7 @@ import kotlin.math.abs
  * told that the screen was touched somewhere, and takes the focus for an instant soon after.
  *
  * It needs no service. Android keeps the app alive while the icon is on screen, and nothing
- * runs once it is closed. The clipboard and pictures are looked at only while their switch is on or play is pressed.
+ * runs once it is closed. The clipboard and pictures are looked at only while their button waits or play is pressed.
  */
 @SuppressLint("StaticFieldLeak") // Holds the application context only.
 object FloatingReader {
@@ -86,6 +87,9 @@ object FloatingReader {
         panel?.photosAnswered(photosAllowed(context))
     }
 
+    /** What a button waits for: nothing, the next copy or screenshot, or every one. Only the last is kept in the settings. */
+    private enum class Wait { NO, ONCE, ALWAYS }
+
     private class Panel(private val app: Context) {
         private val prefs = Prefs(app)
         private val strings = Strings(app)
@@ -110,7 +114,12 @@ object FloatingReader {
         private var copiedAt = System.currentTimeMillis()
         /** A double tap must not pause what its first tap has just started. */
         private var startedAt = 0L
-        private val copies = ClipboardManager.OnPrimaryClipChangedListener { if (fresh()) read() }
+        private val copies = ClipboardManager.OnPrimaryClipChangedListener { if (fresh()) heard() }
+        private var copyOnce = false
+        private val copyWait get() = if (copyOnce) Wait.ONCE else if (prefs.floatCopies) Wait.ALWAYS else Wait.NO
+        private var shotOnce = Prefs.Shots.OFF
+        private var tapped: View? = null
+        private var tappedAt = 0L
         private var focused: (() -> Unit)? = null
         private val follow: () -> Unit = { refresh() }
 
@@ -125,14 +134,10 @@ object FloatingReader {
         private val previous = button(R.drawable.key_previous, "android.reader.previous") { Speaker.skip(app, -1) }
         private val play = button(R.drawable.key_play, "android.float.play") { playOrPause() }
         private val next = button(R.drawable.key_skip, "android.reader.next") { Speaker.skip(app, 1) }
-        private val paste = button(R.drawable.key_paste, "android.float.copies") {
-            prefs.floatCopies = !prefs.floatCopies
-            listen()
-            refresh()
-        }
+        private val paste = button(R.drawable.key_paste, "android.float.copies") { waitForCopies() }
         private val stop = button(R.drawable.key_stop, "android.reader.stop") { Speaker.stop() }
-        private val shotRead = button(R.drawable.key_screenshot, "android.float.screenshot") { shots(Prefs.Shots.READ) }
-        private val shotCopy = button(R.drawable.key_screenshot_copy, "android.float.screenshotCopy") { shots(Prefs.Shots.COPY) }
+        private val shotRead = button(R.drawable.key_screenshot, "android.float.screenshot") { waitForShots(Prefs.Shots.READ) }
+        private val shotCopy = button(R.drawable.key_screenshot_copy, "android.float.screenshotCopy") { waitForShots(Prefs.Shots.COPY) }
         private val keys = button(R.drawable.key_keyboard, "android.float.keyboard") { keyboard() }
         private val shrinkNow = button(R.drawable.key_minimize, "android.float.fold") { open(icon) }
 
@@ -157,12 +162,12 @@ object FloatingReader {
             setPadding(dp(9f), dp(9f), dp(9f), dp(9f))
             setOnClickListener {
                 open(row)
-                if (prefs.floatCopies) withFocus {
+                if (copyWait != Wait.NO) withFocus {
                     val found = fresh()
                     focus(false)
                     if (found) {
                         startedAt = SystemClock.uptimeMillis()
-                        read()
+                        heard()
                     }
                 }
             }
@@ -356,7 +361,7 @@ object FloatingReader {
         /** Shows the icon or the buttons. */
         private fun open(wanted: View) {
             // Touches elsewhere put the buttons away and may have copied something. Without either, the icon never wakes the app.
-            place.flags = if (wanted === icon && !prefs.floatCopies) RESTING else RESTING or LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
+            place.flags = if (wanted === icon && copyWait == Wait.NO) RESTING else RESTING or LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
             root.alpha = 1f
             if (root.getChildAt(0) !== wanted) {
                 root.removeAllViews()
@@ -406,7 +411,7 @@ object FloatingReader {
         }
 
         /** Another keyboard is selected, so Android stays silent about copies. */
-        private val glances get() = prefs.floatCopies && !KeyboardCall.selected(app)
+        private val glances get() = copyWait != Wait.NO && !KeyboardCall.selected(app)
         private val look = Runnable { glance() }
         private val giveUp = Runnable {
             focused = null
@@ -423,13 +428,48 @@ object FloatingReader {
                 main.removeCallbacks(giveUp)
                 val found = fresh()
                 focus(false)
-                if (found) read()
+                if (found) heard()
             }
         }
 
         private fun listen() {
             clipboard.removePrimaryClipChangedListener(copies)
-            if (prefs.floatCopies) clipboard.addPrimaryClipChangedListener(copies)
+            if (copyWait != Wait.NO) clipboard.addPrimaryClipChangedListener(copies)
+        }
+
+        /** What a press on [key] makes of [now]. The first of two taps already counts, so nothing has to wait for the second. */
+        private fun press(key: View, now: Wait): Wait {
+            val time = SystemClock.uptimeMillis()
+            val twice = tapped === key && time - tappedAt < 400
+            tapped = key
+            tappedAt = if (twice) 0 else time
+            return if (twice) Wait.ALWAYS else if (now == Wait.NO) Wait.ONCE else Wait.NO
+        }
+
+        private fun waitForCopies() {
+            // What was copied before is not meant.
+            if (copyWait == Wait.NO) copiedAt = System.currentTimeMillis()
+            val next = press(paste, copyWait)
+            copyOnce = next == Wait.ONCE
+            prefs.floatCopies = next == Wait.ALWAYS
+            listen()
+            refresh()
+        }
+
+        /** Something was copied. */
+        private fun heard() {
+            // Some phones also copy every screenshot. That is not the user asking to hear all of it.
+            if (copiedPicture != null && justCaptured()) {
+                copiedPicture = null
+                return
+            }
+            if (copyOnce) {
+                copyOnce = false
+                listen()
+                refresh()
+                if (icon.parent != null) open(icon)
+            }
+            read()
         }
 
         /** Shows or hides the keyboard, whatever the app below thinks of it. */
@@ -514,31 +554,49 @@ object FloatingReader {
             play.setImageDrawable(Glyph(context, if (waiting) R.drawable.key_play else R.drawable.key_pause, if (state == Speaker.State.PREPARING) palette.off else palette.heading))
             play.contentDescription = strings.t(if (idle) "android.float.play" else if (waiting) "android.reader.resume" else "android.reader.pause")
             for (key in listOf(previous, next, stop)) key.visibility = if (idle) View.GONE else View.VISIBLE
-            val on = watcher != null
-            val shots = prefs.floatShots.takeIf { on }
-            for ((key, image, active) in listOf(Triple(shotRead, R.drawable.key_screenshot, shots == Prefs.Shots.READ),
-                Triple(shotCopy, R.drawable.key_screenshot_copy, shots == Prefs.Shots.COPY), Triple(paste, R.drawable.key_paste, prefs.floatCopies),
-                Triple(keys, R.drawable.key_keyboard, KeyboardCall.open))) {
+            fun face(key: ImageView, image: Int, wait: Wait) {
+                val always = wait == Wait.ALWAYS
                 (key.background as Bevel).apply {
-                    look = if (active) Bevel.Look.PRESSED else Bevel.Look.RAISED
-                    fill = if (active) palette.blue else palette.face
+                    look = if (wait == Wait.NO) Bevel.Look.RAISED else Bevel.Look.PRESSED
+                    fill = if (always) palette.blue else palette.face
                 }
-                key.setImageDrawable(Glyph(context, image, if (active) palette.onBlue else palette.ink))
-                key.isSelected = active
+                key.setImageDrawable(Glyph(context, image, if (always) palette.onBlue else if (wait == Wait.ONCE) palette.heading else palette.ink))
+                key.foreground = if (wait == Wait.ONCE) OnceBadge(context, palette, dp(3f)) else null
+                key.isSelected = wait != Wait.NO
             }
+            for ((key, image, wait) in listOf(Triple(shotRead, R.drawable.key_screenshot, shotWait(Prefs.Shots.READ)),
+                Triple(shotCopy, R.drawable.key_screenshot_copy, shotWait(Prefs.Shots.COPY)), Triple(paste, R.drawable.key_paste, copyWait))) {
+                face(key, image, wait)
+                if (Build.VERSION.SDK_INT >= 30) key.stateDescription = strings.t(when (wait) {
+                    Wait.NO -> "android.float.off"
+                    Wait.ONCE -> "android.float.once"
+                    Wait.ALWAYS -> "android.float.always"
+                })
+            }
+            face(keys, R.drawable.key_keyboard, if (KeyboardCall.open) Wait.ALWAYS else Wait.NO)
             // The resting icon shows it too, so it is not forgotten.
-            icon.alpha = if (on) 1f else 0.7f
-            iconFrame.fill = if (on) palette.blue else palette.face
+            val waits = listOf(copyWait, shotWait(Prefs.Shots.READ), shotWait(Prefs.Shots.COPY))
+            icon.alpha = if (waits.any { it != Wait.NO }) 1f else 0.7f
+            iconFrame.fill = if (Wait.ALWAYS in waits) palette.blue else palette.face
+            icon.foreground = if (Wait.ONCE in waits) OnceBadge(context, palette, dp(4f)) else null
             for (key in listOf(shotRead, shotCopy, paste)) key.visibility = if (idle) View.VISIBLE else View.GONE
         }
 
         // ---- Screenshots ----
 
-        /** The two switches exclude each other. Pressing the active one turns it off. */
-        private fun shots(wanted: Prefs.Shots) {
-            val off = watcher != null && prefs.floatShots == wanted
-            prefs.floatShots = if (off) Prefs.Shots.OFF else wanted
-            if (off) unwatch() else watch()
+        private fun shotWait(shots: Prefs.Shots) = when {
+            watcher == null -> Wait.NO
+            shotOnce == shots -> Wait.ONCE
+            shotOnce == Prefs.Shots.OFF && prefs.floatShots == shots -> Wait.ALWAYS
+            else -> Wait.NO
+        }
+
+        /** The two exclude each other. */
+        private fun waitForShots(wanted: Prefs.Shots) {
+            val next = press(if (wanted == Prefs.Shots.READ) shotRead else shotCopy, shotWait(wanted))
+            shotOnce = if (next == Wait.ONCE) wanted else Prefs.Shots.OFF
+            prefs.floatShots = if (next == Wait.ALWAYS) wanted else Prefs.Shots.OFF
+            if (next == Wait.NO) unwatch() else watch()
             refresh()
         }
 
@@ -557,12 +615,17 @@ object FloatingReader {
                     seen = found
                     // Apps can hide the icon for a while. What was taken then is not opened afterwards.
                     if (System.currentTimeMillis() / 1000 - taken > 15) return
+                    val aloud = shotWait(Prefs.Shots.COPY) == Wait.NO
+                    if (shotOnce != Prefs.Shots.OFF) {
+                        shotOnce = Prefs.Shots.OFF
+                        unwatch()
+                    }
                     // The models load while the picture opens and the box is drawn.
                     if (prefs.canRecognize) {
                         Opener.warm(app, prefs)
-                        if (prefs.floatShots == Prefs.Shots.READ) Speaker.warm(app)
+                        if (aloud) Speaker.warm(app)
                     }
-                    choose(ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, found))
+                    choose(ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, found), aloud)
                 }
             }.also { app.contentResolver.registerContentObserver(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, true, it) }
             refresh()
@@ -574,7 +637,11 @@ object FloatingReader {
             refresh()
         }
 
-        fun photosAnswered(allowed: Boolean) = if (allowed) watch() else refresh()
+        fun photosAnswered(allowed: Boolean) {
+            if (allowed) return watch()
+            shotOnce = Prefs.Shots.OFF
+            refresh()
+        }
 
         private fun newest(): Long? = runCatching {
             app.contentResolver.query(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, arrayOf(MediaStore.Images.Media._ID, MediaStore.Images.Media.DATE_ADDED),
@@ -585,7 +652,7 @@ object FloatingReader {
             }
         }.getOrNull()
 
-        private fun choose(file: Uri) {
+        private fun choose(file: Uri, aloud: Boolean) {
             val mine = ++job
             Opener.background.execute {
                 val picture = runCatching {
@@ -595,12 +662,12 @@ object FloatingReader {
                 }.getOrNull()
                 main.post {
                     if (mine != job) picture?.recycle()
-                    else if (picture != null) pick(picture) else Log.add(app, "A screenshot could not be opened")
+                    else if (picture != null) pick(picture, aloud) else Log.add(app, "A screenshot could not be opened")
                 }
             }
         }
 
-        private fun pick(picture: Bitmap) {
+        private fun pick(picture: Bitmap, aloud: Boolean) {
             // A second screenshot takes the place of the first.
             picker?.let(windows::removeView)
             vanish()
@@ -610,7 +677,7 @@ object FloatingReader {
                 picker = null
                 open(icon)
                 // The picture is never recycled here: its window may still draw one last frame, which would crash.
-                if (area != null) recognize(picture, area, prefs.floatShots != Prefs.Shots.COPY)
+                if (area != null) recognize(picture, area, aloud)
             }
             picker = view
             windows.addView(view, LayoutParams(-1, -1, LayoutParams.TYPE_APPLICATION_OVERLAY,
@@ -634,7 +701,6 @@ object FloatingReader {
             }
         }
 
-        /** Some phones also copy every screenshot. That is not the user asking to hear all of it. */
         private fun justCaptured() = picker != null || photosAllowed(app) && newest() != null && System.currentTimeMillis() / 1000 - taken < 5
 
         private fun readPicture(picture: Uri) {

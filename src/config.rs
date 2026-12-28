@@ -483,8 +483,8 @@ impl TopButton {
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum FloatShots {
-    Off,
     #[default]
+    Off,
     Read,
     Copy,
 }
@@ -525,7 +525,7 @@ impl Default for PhoneConfig {
             ctrl_key: true,
             arrow_keys: false,
             slide_words: false,
-            float_copies: true,
+            float_copies: false,
             float_shots: FloatShots::default(),
         }
     }

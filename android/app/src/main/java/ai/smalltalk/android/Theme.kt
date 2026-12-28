@@ -167,6 +167,27 @@ class Glyph(context: Context, resource: Int, color: Int, dp: Int = 24) : Flat() 
     }
 }
 
+/** A small 1 in the corner of what works only once. */
+class OnceBadge(context: Context, private val p: Palette, private val margin: Int) : Flat() {
+    private val size = context.dp(16)
+    private val edge = context.line
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        textSize = size * 0.8f
+        textAlign = Paint.Align.CENTER
+        typeface = android.graphics.Typeface.DEFAULT_BOLD
+    }
+    override fun draw(canvas: Canvas) {
+        val right = (bounds.right - margin).toFloat()
+        val top = (bounds.top + margin).toFloat()
+        paint.color = p.onBlue
+        canvas.drawRect(right - size, top, right, top + size, paint)
+        paint.color = p.blue
+        canvas.drawRect(right - size + edge, top + edge, right - edge, top + size - edge, paint)
+        paint.color = p.onBlue
+        canvas.drawText("1", right - size / 2f, top + size / 2f - (paint.ascent() + paint.descent()) / 2, paint)
+    }
+}
+
 /** The voice as a row of text blocks, ▁▂▃▅▃▂▁, on whole pixels. The heights are the desktop's. */
 class WaveView(context: Context, private val palette: Palette, private val most: Int = 32) : View(context) {
     private val edges = Edges(palette, 1)

@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 const ENGLISH_Q8_SHA256: &str = "614feee3a990cf0e672b0314f4da0c80ae8da9094507f5ccb7c42e43b5fc5a12";
-/// The models recommended on every platform: a small one and a better one for each task.
+/// The models recommended on every platform: a small one and a better one for each task. For voices, the best one,
+/// which speaks English only, and the best one for all other languages.
 /// The phone's Settings page reads the same file.
 static RECOMMENDED: std::sync::LazyLock<Vec<Recommendation>> = std::sync::LazyLock::new(|| {
     serde_json::from_str(include_str!("../assets/catalog/recommended.json"))

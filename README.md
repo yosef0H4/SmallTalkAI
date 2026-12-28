@@ -13,7 +13,7 @@ SmallTalkAI is open source and runs on Windows and Linux. Speech and screenshots
 ## What I use it for
 
 - **Dictation.** Hold the record shortcut, talk, and let go. SmallTalkAI starts loading the model while you’re talking, then types or pastes into the app you’re already using. On Windows, the default is **Caps Lock + S**. I usually turn off punctuation and enable lowercase for casual messages.
-- **Read aloud.** Select part of an article or an agent’s reply and listen while you do something else. You can choose Kokoro, Supertonic 3, or the small and quick Phonon and mesm-tts.
+- **Read aloud.** Select part of an article or an agent’s reply and listen while you do something else. For English we recommend Phonon, which is small and quick, and for other languages Supertonic 3. Kokoro and mesm-tts are there too.
 - **Type to talk.** Type in a small window, press Enter, and a voice says it, in the room or through the microphone of a call or game. [How to set it up](docs/type-to-talk.md).
 - **Live talking.** Talk, and another voice says it a moment later through the microphone of a call or game. [How to set it up](docs/live-talking.md).
 - **Screenshot to text.** Draw a box around text you can’t select, like a line in an image, then paste the extracted text wherever you need it.

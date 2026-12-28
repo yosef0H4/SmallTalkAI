@@ -173,10 +173,14 @@ fn families<'a>(s: &'a App, feature: &'a str) -> Vec<Family<'a>> {
             '0'
         }
     };
-    let first = listener(feature).map_or("", |_| RECOMMENDED);
+    let listens = listener(feature).is_some();
+    let first = |model: &&Value| match listens {
+        true => model["id"] == RECOMMENDED,
+        false => feature == "tts" && model["recommendation"] == "best",
+    };
     all.sort_by_key(|family| {
         (
-            !family.models.iter().any(|model| model["id"] == first),
+            !family.models.iter().any(first),
             !family.recommended(),
             !family.installed(),
             std::cmp::Reverse(generation(family)),
@@ -2473,13 +2477,20 @@ const FEATURES: [(&str, &str, &str); 4] = [
     ("ocr", "win.screen_to_text", "win.welcome_images"),
     ("subs", "win.subtitles", "win.subtitles_hint"),
 ];
-/// The small recommended model of a feature.
+/// The recommended model to start with: a small one, and for reading aloud one that speaks the user's languages.
 fn starter<'a>(s: &'a App, feature: &'a str) -> Option<&'a Value> {
+    let english = !words::arabic()
+        && list(&s.state["keyboard_languages"]["languages"]).all(|one| one["id"] == "en");
+    let reason = match feature {
+        "tts" if english => "best",
+        "tts" => "multilingual",
+        _ => "small",
+    };
     models(s, feature).find(|model| {
         if feature == "subs" {
             model["id"] == RECOMMENDED
         } else {
-            model["recommendation"] == "small"
+            model["recommendation"] == reason
         }
     })
 }
@@ -2728,6 +2739,27 @@ mod tests {
             .map(|one| (one.0, text(&one.1, "id")))
             .collect();
         assert_eq!(first, [("stt", "a"), ("ocr", "c")]);
+    }
+    /// The best voice speaks English only, so others start with the one that speaks their language.
+    #[test]
+    fn the_first_voice_speaks_the_languages_of_the_user() {
+        let mut s = App::new(None, None);
+        let voice = |id: &str, reason: Option<&str>| json!({"id":id,"feature":"tts","label":id,"installed":id=="supertonic3","recommended":reason.is_some(),"recommendation":reason});
+        s.modules = json!({"models":[voice("kokoro", None), voice("supertonic3", Some("multilingual")), voice("phonon", Some("best"))]});
+        for (languages, expected) in [
+            (json!([]), "phonon"),
+            (json!([{"id":"en"}]), "phonon"),
+            (json!([{"id":"en"},{"id":"ar"}]), "supertonic3"),
+            (json!([{"id":"de"}]), "supertonic3"),
+        ] {
+            s.state = json!({"keyboard_languages":{"languages":languages}});
+            assert_eq!(starter(&s, "tts").unwrap()["id"], expected);
+        }
+        let names: Vec<_> = families(&s, "tts")
+            .iter()
+            .map(|one| one.name.clone())
+            .collect();
+        assert_eq!(names, ["phonon", "supertonic3", "kokoro"]);
     }
     #[test]
     fn the_typing_window_shares_the_reading_voice_until_it_gets_its_own() {

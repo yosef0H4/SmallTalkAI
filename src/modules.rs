@@ -1100,6 +1100,12 @@ fn fill_reader_binding(
     completed: &str,
     inventory: &AutoInventory,
 ) -> bool {
+    // The first start picks an engine before there is a model. It is only a wish: a model that needs another one gets it.
+    let wish = binding
+        .runtime
+        .clone()
+        .filter(|_| binding.model.is_none() && feature == routing::Feature::Tts);
+    let wished = |runtime: &routing::Runtime| wish.as_deref() == Some(runtime.id.as_str());
     let mut runtimes: Vec<_> = inventory
         .registry
         .runtimes
@@ -1107,12 +1113,14 @@ fn fill_reader_binding(
         .filter(|runtime| {
             runtime.feature == feature
                 && inventory.has_runtime(runtime)
-                && binding.runtime.as_ref().is_none_or(|id| id == &runtime.id)
-                && (binding.device != routing::Device::Gpu || runtime.backend != "cpu")
+                && (wish.is_some()
+                    || binding.runtime.as_ref().is_none_or(|id| id == &runtime.id)
+                        && (binding.device != routing::Device::Gpu || runtime.backend != "cpu"))
         })
         .collect();
     runtimes.sort_by_key(|runtime| {
         (
+            wish.is_some() && !wished(runtime),
             runtime.asset.as_deref() != Some(completed),
             runtime_recommendation(&runtime.id, inventory.nvidia_cuda12).is_none(),
         )
@@ -1135,32 +1143,41 @@ fn fill_reader_binding(
             model.asset != completed,
             // With several installed, take the better one over the small one.
             match crate::models::recommendation(&model.id) {
-                Some("small") => 1,
+                Some("small" | "multilingual") => 1,
                 Some(_) => 0,
                 None => 2,
             },
         )
     });
-    for runtime in runtimes {
-        for model in &models {
-            if runtime.engine != model.engine {
-                continue;
-            }
-            let mut candidate = binding.clone();
-            if candidate.runtime.is_none() {
-                candidate.runtime = Some(runtime.id.clone());
-            }
-            if candidate.model.is_none() {
-                candidate.model = Some(model.id.clone());
-            }
-            let test = routing::Selection {
-                single: candidate.clone(),
-                ..Default::default()
+    let mut pairs: Vec<_> = runtimes
+        .iter()
+        .flat_map(|runtime| models.iter().map(move |model| (*runtime, *model)))
+        .filter(|(runtime, model)| runtime.engine == model.engine)
+        .collect();
+    // What was just downloaded is what the user wants to hear, whichever engine it needs.
+    pairs.sort_by_key(|(_, model)| model.asset != completed);
+    for (runtime, model) in pairs {
+        let mut candidate = binding.clone();
+        if candidate.runtime.is_none() || wish.is_some() && !wished(runtime) {
+            candidate.runtime = Some(runtime.id.clone());
+        }
+        if wish.is_some() && !wished(runtime) {
+            candidate.device = if runtime.backend == "cpu" {
+                routing::Device::Cpu
+            } else {
+                routing::Device::Gpu
             };
-            if test.validate(feature).is_ok() && candidate != *binding {
-                *binding = candidate;
-                return true;
-            }
+        }
+        if candidate.model.is_none() {
+            candidate.model = Some(model.id.clone());
+        }
+        let test = routing::Selection {
+            single: candidate.clone(),
+            ..Default::default()
+        };
+        if test.validate(feature).is_ok() && candidate != *binding {
+            *binding = candidate;
+            return true;
         }
     }
     false
@@ -1508,6 +1525,51 @@ mod recommendation_tests {
         );
     }
 
+    /// It needs another engine than the one the first start picks.
+    #[test]
+    fn a_first_voice_is_used_whatever_engine_it_needs() {
+        for card in [true, false] {
+            let mut inventory = inventory_fixture();
+            install_runtimes(&mut inventory, &["sherpa-webgpu"]);
+            let voices = ["kokoro", "supertonic3", "phonon"];
+            let mut choose = |here: &[&str], done: &str, languages: &[&str]| {
+                for voice in voices {
+                    inventory.installed.remove(voice);
+                }
+                inventory
+                    .installed
+                    .extend(here.iter().map(|id| id.to_string()));
+                let mut app = AppConfig::default();
+                let fit = Fit {
+                    vulkan: None,
+                    webgpu: card,
+                };
+                fit.apply(&mut app);
+                let mut reader = std::mem::take(&mut app.reading);
+                let languages: Vec<_> = languages.iter().map(|id| id.to_string()).collect();
+                auto_select(&mut app, &mut reader, done, &languages, &inventory);
+                reader.speech.selection
+            };
+            let picked = |binding: routing::Binding| {
+                let gpu = binding.device == routing::Device::Gpu;
+                (
+                    binding.model.unwrap_or_default(),
+                    binding.runtime.unwrap_or_default(),
+                    gpu,
+                )
+            };
+            let phonon = ("phonon".to_owned(), "phonon-cpu".to_owned(), false);
+            let sherpa = if card { "sherpa-webgpu" } else { "sherpa-cpu" };
+            let other = |id: &str| (id.to_owned(), sherpa.to_owned(), card);
+            let first = choose(&["phonon"], "phonon", &["en"]);
+            assert_eq!(picked(first.binding(Some("en"))), phonon);
+            let first = choose(&["kokoro", "phonon"], "phonon", &["en"]);
+            assert_eq!(picked(first.binding(Some("en"))), phonon);
+            let first = choose(&["supertonic3"], "supertonic3", &["en", "ar"]);
+            assert_eq!(picked(first.binding(Some("ar"))), other("supertonic3"));
+        }
+    }
+
     #[test]
     fn completion_preserves_reader_choices_and_checks_language_and_device() {
         let inventory = inventory_fixture();
@@ -1622,10 +1684,10 @@ mod recommendation_tests {
     fn models_have_the_same_recommendations_on_every_device() {
         use crate::models::recommendation;
         for (id, reason) in [
-            ("phonon", Some("clear")),
-            ("mesm-tts", Some("fast")),
-            ("supertonic3", Some("small")),
-            ("kokoro", Some("best")),
+            ("phonon", Some("best")),
+            ("mesm-tts", None),
+            ("supertonic3", Some("multilingual")),
+            ("kokoro", None),
             ("paddle-pp-ocrv6-tiny-rec", Some("small")),
             ("paddle-pp-ocrv6-small-rec", Some("best")),
             ("paddle-ar-en", Some("arabic")),

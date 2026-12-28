@@ -237,13 +237,22 @@ fn without_links(text: &str) -> String {
 /// Takes the marks for bold, italic and crossed out from a word: `**so**,` becomes `so,`.
 fn without_emphasis(token: &str) -> String {
     static DOUBLE: std::sync::LazyLock<regex::Regex> =
-        std::sync::LazyLock::new(|| regex::Regex::new(r"\*{2,}|_{2,}|~{2,}").unwrap());
+        std::sync::LazyLock::new(|| regex::Regex::new(r"\*{2,}|~{2,}").unwrap());
     let token = DOUBLE.replace_all(token, "");
     let marks = |c: char| matches!(c, '*' | '_');
     let token = token.trim_start_matches(marks);
     let word = token.trim_end_matches(|c: char| !c.is_alphanumeric());
     let after: String = token[word.len()..].chars().filter(|c| !marks(*c)).collect();
     format!("{word}{after}")
+}
+
+/// Takes out what stands for an empty place in a question: `____`, `......` or a stretched Arabic
+/// line. An underscore between words, as in `my_name`, is a space. No voice should say its name.
+fn without_blanks(text: &str) -> String {
+    static DOTS: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"[.…]{4,}").unwrap());
+    let text = text.replace('_', " ").replace('ـ', "");
+    DOTS.replace_all(&text, "…").into_owned()
 }
 
 /// Whether something without letters is worth saying: punctuation, which makes a pause, or a sign
@@ -313,6 +322,7 @@ fn clean_words(text: &str, language: &str, model: &str, binding: &Binding) -> St
         }
     }
     flush(&mut token, &mut result, &mut code);
+    let result = without_blanks(&result);
     // Without a word a voice makes a sound of its own.
     if has_words(&result) {
         result
@@ -454,7 +464,7 @@ mod tests {
                     "en",
                     &binding
                 ),
-                "*literal* 2*3 the step, so snake_case"
+                "*literal* 2*3 the step, so snake case"
             );
             assert_eq!(
                 normalize(
@@ -599,6 +609,25 @@ mod tests {
             ["Title — a b c PTR = ADS & 2 + 2"]
         );
         assert_eq!(spoken("السعر ← ٥ ==="), ["السعر ٥"]);
+    }
+    #[test]
+    fn blanks_and_underscores_are_never_read() {
+        let rest = "is a transformation from instruction code bits to address in";
+        for blank in ["______", "_ _ _ _", "(____)", "`____`", "__ ____"] {
+            let said = spoken(&format!("{blank} {rest}\ncontrol memory")).join(" ");
+            assert!(said.ends_with(&format!("{rest} control memory")), "{said}");
+            assert!(!said.contains('_'), "{said}");
+        }
+        assert_eq!(
+            spoken("The ____ is____a `my_name` and __init__, or 1.____ 2.____"),
+            ["The is a my name and init, or 1. 2."]
+        );
+        assert_eq!(spoken("The .......... is here").join(" "), "The … is here");
+        assert_eq!(
+            spoken("______ هو تحويل ـــــــ التعليمة"),
+            ["هو تحويل التعليمة"]
+        );
+        assert!(spoken("____").is_empty() && spoken("ـــــ").is_empty());
     }
     #[test]
     fn supertonic_maps_extended_arabic_indic_digits() {

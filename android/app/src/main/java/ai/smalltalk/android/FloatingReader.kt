@@ -38,6 +38,7 @@ import kotlin.math.abs
  * A small icon at the edge of every app. A tap opens one row of buttons for a few seconds.
  * Three of them are switches: one reads what is copied, text or picture. The other two open every
  * screenshot taken as usual to draw around some text, which is then read or copied at once.
+ * One more opens the keyboard where no text field does, for example in a game or a remote desktop ([KeyboardCall]).
  *
  * Android tells only the selected keyboard about a copy, and shows the clipboard only to it or
  * to the window with the focus. With another keyboard, the icon therefore looks for itself: it is
@@ -132,6 +133,7 @@ object FloatingReader {
         private val stop = button(R.drawable.key_stop, "android.reader.stop") { Speaker.stop() }
         private val shotRead = button(R.drawable.key_screenshot, "android.float.screenshot") { shots(Prefs.Shots.READ) }
         private val shotCopy = button(R.drawable.key_screenshot_copy, "android.float.screenshotCopy") { shots(Prefs.Shots.COPY) }
+        private val keys = button(R.drawable.key_keyboard, "android.float.keyboard") { keyboard() }
         private val shrinkNow = button(R.drawable.key_minimize, "android.float.fold") { open(icon) }
 
         private val row = LinearLayout(context).apply { layoutDirection = View.LAYOUT_DIRECTION_LTR }
@@ -139,7 +141,7 @@ object FloatingReader {
         /** Play is always where the icon was, so a double tap reads. */
         private fun arrange() {
             row.removeAllViews()
-            for (key in if (atRight) listOf(stop, shrinkNow, shotCopy, shotRead, previous, next, paste, play) else listOf(play, paste, previous, next, shotRead, shotCopy, shrinkNow, stop))
+            for (key in if (atRight) listOf(stop, shrinkNow, keys, shotCopy, shotRead, previous, next, paste, play) else listOf(play, paste, previous, next, shotRead, shotCopy, keys, shrinkNow, stop))
                 row.addView(key, LinearLayout.LayoutParams(dp(48f), dp(48f)))
         }
 
@@ -256,7 +258,7 @@ object FloatingReader {
 
             private fun carry(event: MotionEvent) {
                 level = from + (event.rawY - startY).toInt()
-                move(((event.rawX - startX) * if (atRight) -1 else 1).toInt())
+                move(((event.rawX - startX) * if (atRight) -1 else 1).toInt(), carried = true)
                 aim(event.rawX, event.rawY)
             }
 
@@ -311,18 +313,25 @@ object FloatingReader {
             setOnClickListener { press() }
         }
 
-        private fun move(aside: Int = 0) {
+        private fun move(aside: Int = 0, carried: Boolean = false) {
             val height = app.resources.displayMetrics.heightPixels
             if (level < 0) level = height / 3
             level = level.coerceIn(0, (height - dp(48f)).coerceAtLeast(0))
             place.gravity = Gravity.TOP or if (atRight) Gravity.RIGHT else Gravity.LEFT
             place.x = aside.coerceIn(0, (app.resources.displayMetrics.widthPixels - root.width).coerceAtLeast(0))
-            place.y = level
+            // It never rests on the keys. It goes back to its place when they close.
+            val above = root.isAttachedToWindow && KeyboardCall.open && !carried
+            val start = if (above) Rect().also(root::getWindowVisibleDisplayFrame).top else 0
+            place.y = if (above) level.coerceIn(0, (KeyboardCall.top - start - dp(52f)).coerceAtLeast(0)) else level
             if (root.isAttachedToWindow) windows.updateViewLayout(root, place) else windows.addView(root, place)
         }
 
         fun open() {
             Speaker.observers += follow
+            KeyboardCall.observer = {
+                refresh()
+                if (root.isAttachedToWindow) move()
+            }
             listen()
             if (prefs.floatShots != Prefs.Shots.OFF && photosAllowed(app)) watch()
             refresh()
@@ -333,6 +342,7 @@ object FloatingReader {
             job++
             Speaker.stop()
             Speaker.observers -= follow
+            KeyboardCall.observer = null
             clipboard.removePrimaryClipChangedListener(copies)
             main.removeCallbacksAndMessages(null)
             watcher?.let(app.contentResolver::unregisterContentObserver)
@@ -383,16 +393,20 @@ object FloatingReader {
             windows.updateViewLayout(root, place)
         }
 
-        /** Android hands the clipboard only to the window that has the focus. */
+        /** Android hands the clipboard only to the selected keyboard and to the window that has the focus. */
         private fun withFocus(then: () -> Unit) {
-            if (root.hasWindowFocus()) return then()
+            // Taking the focus would close the keyboard.
+            if (root.hasWindowFocus() || KeyboardCall.selected(app)) return then()
+            takeFocus(then)
+        }
+
+        private fun takeFocus(then: () -> Unit) {
             focused = then
             focus(true)
         }
 
         /** Another keyboard is selected, so Android stays silent about copies. */
-        private val glances get() = prefs.floatCopies && android.provider.Settings.Secure.getString(app.contentResolver,
-            android.provider.Settings.Secure.DEFAULT_INPUT_METHOD)?.startsWith(app.packageName + "/") != true
+        private val glances get() = prefs.floatCopies && !KeyboardCall.selected(app)
         private val look = Runnable { glance() }
         private val giveUp = Runnable {
             focused = null
@@ -416,6 +430,25 @@ object FloatingReader {
         private fun listen() {
             clipboard.removePrimaryClipChangedListener(copies)
             if (prefs.floatCopies) clipboard.addPrimaryClipChangedListener(copies)
+        }
+
+        /** Shows or hides the keyboard, whatever the app below thinks of it. */
+        private fun keyboard() {
+            when {
+                KeyboardCall.toggle(app) -> open(icon)
+                // Android lets only the window with the focus open its list of keyboards.
+                KeyboardCall.enabled(app) -> takeFocus {
+                    (app.getSystemService(Context.INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager).showInputMethodPicker()
+                    main.postDelayed({
+                        focus(false)
+                        open(icon)
+                    }, 300)
+                }
+                else -> {
+                    open(icon)
+                    app.startActivity(Intent(app, SetupActivity::class.java).setAction(SetupActivity.KEYBOARD).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                }
+            }
         }
 
         /** Takes text copied since the last look. What this app copied itself is not read back. */
@@ -484,7 +517,8 @@ object FloatingReader {
             val on = watcher != null
             val shots = prefs.floatShots.takeIf { on }
             for ((key, image, active) in listOf(Triple(shotRead, R.drawable.key_screenshot, shots == Prefs.Shots.READ),
-                Triple(shotCopy, R.drawable.key_screenshot_copy, shots == Prefs.Shots.COPY), Triple(paste, R.drawable.key_paste, prefs.floatCopies))) {
+                Triple(shotCopy, R.drawable.key_screenshot_copy, shots == Prefs.Shots.COPY), Triple(paste, R.drawable.key_paste, prefs.floatCopies),
+                Triple(keys, R.drawable.key_keyboard, KeyboardCall.open))) {
                 (key.background as Bevel).apply {
                     look = if (active) Bevel.Look.PRESSED else Bevel.Look.RAISED
                     fill = if (active) palette.blue else palette.face

@@ -102,6 +102,13 @@ pub static SPACE: Icon = Icon {
     mirrored: false,
     lines: &[(false, "M4 10v5h16v-5")],
 };
+pub static KEYBOARD: Icon = Icon {
+    mirrored: false,
+    lines: &[
+        (false, "M2 6h20v12H2z"),
+        (false, "M6 10h1M9.7 10h1M13.4 10h1M17 10h1M8 14h8"),
+    ],
+};
 pub static CLOSE: Icon = Icon {
     mirrored: false,
     lines: &[(false, "M5 5l14 14M19 5L5 19")],
@@ -243,13 +250,6 @@ pub static MENU_KEY: Icon = Icon {
     lines: &[
         (false, "M5 3h14v18H5z"),
         (false, "M8.5 8h7M8.5 12h7M8.5 16h7"),
-    ],
-};
-pub static KEYBOARD: Icon = Icon {
-    mirrored: false,
-    lines: &[
-        (false, "M2 6h20v12H2z"),
-        (false, "M6 10h1M9.7 10h1M13.4 10h1M17 10h1M8 14h8"),
     ],
 };
 pub static SMALLER: Icon = Icon {

@@ -24,6 +24,7 @@ GLYPHS = {
     "stop": ["fill:M5 5h14v14H5z"],
     "delete": ["M8.5 5H21v14H8.5L2.5 12z", "M11.5 9l6 6M17.5 9l-6 6"],
     "back": ["M2.5 5h19v11h-19z", "M6 8.5h1M9.7 8.5h1M13.4 8.5h1M17 8.5h1M8 12.5h8", "M9 19.5l3 2.5l3-2.5"],
+    "keyboard": ["M2 6h20v12H2z", "M6 10h1M9.7 10h1M13.4 10h1M17 10h1M8 14h8"],
     "space": ["M4 10v5h16v-5"],
     "enter": ["M20 5v8H5", "M9.5 8L4.5 13l5 5"],
     "send": ["M4 4l17 8L4 20l3-8z", "M7 12h8"],
@@ -76,7 +77,6 @@ DESKTOP = {
     "windows": ["fill:M3 3h8v8H3zM13 3h8v8h-8zM3 13h8v8H3zM13 13h8v8h-8z"],
     "print_screen": ["M3 8V3h5M16 3h5v5M21 16v5h-5M8 21H3v-5", "M12 8.5a3.5 3.5 0 1 0 0.01 0z"],
     "menu_key": ["M5 3h14v18H5z", "M8.5 8h7M8.5 12h7M8.5 16h7"],
-    "keyboard": ["M2 6h20v12H2z", "M6 10h1M9.7 10h1M13.4 10h1M17 10h1M8 14h8"],
     "smaller": [*LENS, "M7 10.5h6"],
     "larger": [*LENS, "M7 10.5h6M10 7.5v6"],
     "narrower": ["M12 4v16", "M2 12h6.5M5.5 8.5L9 12l-3.5 3.5", "M22 12h-6.5M18.5 8.5L15 12l3.5 3.5"],
@@ -108,7 +108,7 @@ BUTTONS = {
 # What the VR keyboard draws.
 IN_VR = [
     "record", "repeat", "emoji", "undo", "redo", "select", "cut", "copy", "paste", "delete", "shift", "shift_on",
-    "shift_lock", "menu", "enter", "space", "close", "search", "subtitles", "previous", "skip",
+    "shift_lock", "menu", "enter", "space", "keyboard", "close", "search", "subtitles", "previous", "skip",
     "recent", "people", "animals", "food", "travel", "activities", "objects", "symbols", "flags", *DESKTOP,
 ]
 VR = Path(__file__).resolve().parents[2] / "vr/src/key_icons.rs"

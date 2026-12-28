@@ -88,6 +88,7 @@
   "android.float.unfold": "فتح القارئ",
   "android.float.fold": "تصغير",
   "android.float.copies": "اقرأ ما أنسخه",
+  "android.float.keyboard": "إظهار لوحة المفاتيح أو إخفاؤها",
   "android.reader.voiceLanguage": "هذا الصوت لا يقرأ {language}. اختر صوتًا آخر من الإعدادات.",
   "android.config.title": "ملف الإعدادات",
   "android.config.hint": "كل الإعدادات في ملف نصي واحد تسهل قراءته وتعديله، وتستخدم نسخة الكمبيوتر الصيغة نفسها. لا يحتوي على مفاتيح API أبدًا.",

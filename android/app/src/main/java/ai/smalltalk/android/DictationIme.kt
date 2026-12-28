@@ -17,6 +17,9 @@ class DictationIme : KeyboardIme() {
         return true
     }
 
+    /** Who asks for the keys wants letters. */
+    override fun answer() = if (KeyboardCall.enabled(this)) switchInputMethod(KeyboardCall.id(this)) else super.answer()
+
     override fun opened() {
         if (voice.prepare() && prefs.autoStart && voice.mode != Mode.RECORDING) voice.startRecording()
     }

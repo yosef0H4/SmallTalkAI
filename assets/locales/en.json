@@ -156,7 +156,7 @@
   "win.float_copies": "Show it when I copy text",
   "win.float_shots": "After a screenshot",
   "win.floating": "Floating button",
-  "win.floating_help": "A small button over other apps. It reads aloud and gets text from the screen.",
+  "win.floating_help": "A small button over other apps. It reads aloud, gets text from the screen, and opens the keyboard in apps without a text box, like games and remote desktops.",
   "win.floating_missing": "Allow it to show over other apps in Android's settings.",
   "win.floating_on": "It can show over other apps.",
   "win.floating_restricted": "If the switch is gray, open App info, tap the three dots, and choose \"Allow restricted settings\".",

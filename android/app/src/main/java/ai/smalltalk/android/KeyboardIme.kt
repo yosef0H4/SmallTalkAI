@@ -86,9 +86,11 @@ open class KeyboardIme : DevBoardService(), Dictation.Host {
         val app = applicationContext
         KeyIcons.source = { app.getDrawable(drawable(it)) }
         super.onCreate()
+        KeyboardCall.started(this)
     }
 
     override fun onDestroy() {
+        KeyboardCall.ended(this)
         voice.close()
         editorThread.quitSafely()
         super.onDestroy()
@@ -232,6 +234,39 @@ open class KeyboardIme : DevBoardService(), Dictation.Host {
         val next = info?.run { "$packageName|$fieldId|$fieldName|$inputType" }
         if (!restarting || next != currentField) voice.end()
         currentField = next
+        if (KeyboardCall.waiting) answer()
+    }
+
+    // ---- Opened by the floating button, also where there is nothing to type in ----
+
+    /** Then a connected keyboard or gamepad does not keep this one away. */
+    private var called = false
+
+    /** Opens because the floating button was pressed. */
+    open fun answer() {
+        called = true
+        requestShowSelf(0)
+    }
+
+    override fun onEvaluateInputViewShown() = super.onEvaluateInputViewShown() || called
+    override fun onShowInputRequested(flags: Int, configChange: Boolean) = super.onShowInputRequested(flags, configChange) || called
+
+    override fun onComputeInsets(outInsets: Insets) {
+        super.onComputeInsets(outInsets)
+        val at = IntArray(2).also { window?.window?.decorView?.getLocationOnScreen(it) }
+        KeyboardCall.top = at[1] + outInsets.visibleTopInsets
+    }
+
+    override fun onWindowShown() {
+        super.onWindowShown()
+        KeyboardCall.answered()
+        KeyboardCall.observer?.invoke()
+    }
+
+    override fun onWindowHidden() {
+        super.onWindowHidden()
+        called = false
+        KeyboardCall.observer?.invoke()
     }
 
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {

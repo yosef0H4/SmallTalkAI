@@ -44,6 +44,7 @@ pub use config::{
 };
 pub use generation::{GenerationGate, JobKey, WorkerIncarnation};
 
+pub mod resample;
 pub mod routing;
 
 #[cfg(feature = "desktop-audio")]

@@ -81,7 +81,14 @@ pub(crate) struct PreparedReadAlongPage {
 pub(crate) struct PreparedReadAlongChunk {
     pub(crate) unit: SpeechUnit,
     pub(crate) samples: Vec<i16>,
+    pub(crate) rate: u32,
     pub(crate) route: AppConfig,
+}
+
+impl PreparedReadAlongChunk {
+    fn length(&self) -> Duration {
+        media_routing::length(self.samples.len(), self.rate)
+    }
 }
 
 impl App {
@@ -567,7 +574,7 @@ impl App {
                         break chunk;
                     }
                 };
-                let first_samples = first.samples.len();
+                let first_length = first.length();
                 let (sender, remaining) = chunk_stream::channel();
                 let producer = app.clone();
                 let playing = playing_generation.clone();
@@ -584,7 +591,7 @@ impl App {
                                 .as_ref()
                                 .is_some_and(|run| run.controller.accepts(generation))
                     };
-                    let mut total = first_samples;
+                    let mut total = first_length;
                     for (index, unit) in pending {
                         if !current() {
                             return;
@@ -603,8 +610,7 @@ impl App {
                             )
                             .and_then(|chunk| {
                                 anyhow::ensure!(
-                                    total.saturating_add(chunk.samples.len())
-                                        <= media_routing::MAX_SAMPLES,
+                                    total + chunk.length() <= media_routing::LONGEST,
                                     "read-along page audio exceeds the five-minute limit"
                                 );
                                 Ok(chunk)
@@ -614,7 +620,7 @@ impl App {
                                 if !chunk.samples.is_empty() {
                                     producer_progress.mark(index);
                                 }
-                                total += chunk.samples.len();
+                                total += chunk.length();
                                 if !chunk.samples.is_empty()
                                     && !sender.send(Ok(Some(chunk)), &current)
                                 {
@@ -694,6 +700,7 @@ impl App {
                     return Ok(PreparedReadAlongChunk {
                         unit: unit.clone(),
                         samples: Vec::new(),
+                        rate: 1,
                         route,
                     });
                 }
@@ -711,18 +718,17 @@ impl App {
                     },
                 )?;
                 anyhow::ensure!(!samples.is_empty(), "speech provider returned no audio");
-                let mut pcm = Vec::new();
-                media_routing::append_pcm(
-                    &mut pcm,
-                    &samples,
-                    rate,
-                    media_routing::OUTPUT_RATE as usize * 60,
-                )?;
-                Ok(PreparedReadAlongChunk {
+                let chunk = PreparedReadAlongChunk {
                     unit: unit.clone(),
-                    samples: pcm,
+                    samples,
+                    rate,
                     route,
-                })
+                };
+                anyhow::ensure!(
+                    chunk.length() <= Duration::from_secs(60),
+                    "one part of the page is longer than a minute"
+                );
+                Ok(chunk)
             },
             |attempt| {
                 if current() {
@@ -980,9 +986,10 @@ impl App {
                     if let Some((prior_sentence, prior_unit)) =
                         previous.filter(|(prior, _)| *prior != sentence)
                     {
+                        let rate = app.inner.audio.output_rate();
                         let silence = vec![
                             0;
-                            app.inner.audio.output_rate() as usize
+                            rate as usize
                                 * chunk.route.playback.sentence_gap_ms as usize
                                 / 1000
                         ];
@@ -992,22 +999,19 @@ impl App {
                                 sentence: prior_sentence,
                                 unit: prior_unit,
                                 samples: &silence,
+                                rate,
                             },
                             &chunk.route.playback,
                             current,
                         )?;
                     }
-                    let samples = resample(
-                        &chunk.samples,
-                        media_routing::OUTPUT_RATE,
-                        app.inner.audio.output_rate(),
-                    );
                     app.inner.audio.push(
                         AudioFrame {
                             generation: app_generation,
                             sentence,
                             unit,
-                            samples: &samples,
+                            samples: &chunk.samples,
+                            rate: chunk.rate,
                         },
                         &chunk.route.playback,
                         current,

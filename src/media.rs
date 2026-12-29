@@ -3,6 +3,7 @@
 //! Most files need nothing but this program. Windows plays some more kinds itself, and FFmpeg
 //! helps with the rest when it is installed. A phone has Android's own decoders for all of this.
 use anyhow::{Context, Result};
+use reader_core::resample::Resampler;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use symphonia::core::{
@@ -181,7 +182,8 @@ fn mp4_delay(from: &Path) -> Option<f64> {
 /// The file that is written.
 struct Sound {
     out: hound::WavWriter<std::io::BufWriter<std::fs::File>>,
-    mixer: Mixer,
+    /// Made for the rate the sound has now.
+    resampler: Option<(u32, Resampler)>,
     written: u64,
     /// Seconds before the sound begins that its own times leave out.
     late: f64,
@@ -196,7 +198,7 @@ impl Sound {
         };
         Ok(Self {
             out: hound::WavWriter::create(to, spec)?,
-            mixer: Mixer::default(),
+            resampler: None,
             written: 0,
             late: 0.0,
         })
@@ -223,59 +225,39 @@ impl Sound {
             "This recording cannot be read"
         );
         let channels = channels.max(1);
-        for frame in samples.chunks_exact(channels) {
-            let mono = frame.iter().sum::<f32>() / channels as f32;
-            let (out, written) = (&mut self.out, &mut self.written);
-            self.mixer.push(mono, rate, |sample| {
-                *written += 1;
-                out.write_sample((sample.clamp(-1.0, 1.0) * f32::from(i16::MAX)) as i16)
-            })?;
+        let mono: Vec<f32> = samples
+            .chunks_exact(channels)
+            .map(|frame| frame.iter().sum::<f32>() / channels as f32)
+            .collect();
+        let rate = rate.round() as u32;
+        if self.resampler.as_ref().is_none_or(|(of, _)| *of != rate) {
+            self.end_of_rate()?;
+            self.resampler = Some((rate, Resampler::new(rate, RATE as u32)));
         }
+        let (_, resampler) = self.resampler.as_mut().expect("just made");
+        let sound = resampler.process(&mono);
+        self.write(&sound)
+    }
+
+    fn end_of_rate(&mut self) -> Result<()> {
+        match self.resampler.take() {
+            Some((_, mut resampler)) => self.write(&resampler.finish()),
+            None => Ok(()),
+        }
+    }
+
+    fn write(&mut self, sound: &[f32]) -> Result<()> {
+        for &sample in sound {
+            self.out.write_sample(crate::common::wav::sample(sample))?;
+        }
+        self.written += sound.len() as u64;
         Ok(())
     }
 
-    fn finish(self) -> Result<()> {
+    fn finish(mut self) -> Result<()> {
+        self.end_of_rate()?;
         anyhow::ensure!(self.written > 0, SILENT);
         Ok(self.out.finalize()?)
-    }
-}
-
-/// Averages down to the target rate, which also removes the highest tones, and interpolates up.
-#[derive(Default)]
-struct Mixer {
-    sum: f64,
-    weight: f64,
-    last: f32,
-    ahead: f64,
-}
-impl Mixer {
-    fn push<E>(
-        &mut self,
-        sample: f32,
-        rate: f64,
-        mut write: impl FnMut(f32) -> Result<(), E>,
-    ) -> Result<(), E> {
-        if rate <= RATE {
-            let step = rate / RATE;
-            while self.ahead < 1.0 {
-                write(self.last + (sample - self.last) * self.ahead as f32)?;
-                self.ahead += step;
-            }
-            self.ahead -= 1.0;
-            self.last = sample;
-            return Ok(());
-        }
-        let span = rate / RATE;
-        let mut left = 1.0;
-        while self.weight + left >= span {
-            let part = span - self.weight;
-            write(((self.sum + f64::from(sample) * part) / span) as f32)?;
-            left -= part;
-            (self.sum, self.weight) = (0.0, 0.0);
-        }
-        self.sum += f64::from(sample) * left;
-        self.weight += left;
-        Ok(())
     }
 }
 
@@ -401,24 +383,6 @@ fn ffmpeg(from: &Path, to: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn every_rate_becomes_sixteen_thousand_samples_a_second() {
-        for rate in [8_000, 16_000, 22_050, 44_100, 48_000] {
-            let mut mixer = Mixer::default();
-            let mut count = 0;
-            for i in 0..rate {
-                let tone = (i as f32 / rate as f32 * 440.0 * std::f32::consts::TAU).sin() * 0.5;
-                mixer
-                    .push(tone, f64::from(rate), |sample| {
-                        assert!(sample.abs() < 0.51);
-                        count += 1;
-                        Ok::<_, ()>(())
-                    })
-                    .unwrap();
-            }
-            assert!((15_998..=16_002).contains(&count), "{rate}: {count}");
-        }
-    }
     /// Half downloaded, renamed or damaged recordings give text or an error, and never a crash.
     #[test]
     fn damaged_recordings_do_not_crash() {

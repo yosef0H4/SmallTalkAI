@@ -54,6 +54,7 @@ use reader_core::config::SelectionCopyShortcut;
 use reader_core::config::{config_path, AppConfig, ConfigStore, PlaybackSettings, SpeechProvider};
 use reader_core::generation::{GenerationGate, WorkerIncarnation};
 use reader_core::processing::ProcessingMode;
+use reader_core::resample::Resampler;
 use reader_core::text::{chunk_progress, plan_speech, SpeechUnit, MAX_TEXT_BYTES};
 use reader_core::wire::{
     read_json_frame, read_worker_frame, write_json_frame, WorkerEvent, WorkerFrame, WorkerRequest,
@@ -1630,14 +1631,13 @@ impl App {
                     !self.inner.shutdown.load(Ordering::Acquire)
                         && self.inner.server_unload_epoch.load(Ordering::Acquire) == abort_epoch
                 };
-                let (samples, last_route) = collect_routed_media(
+                let (speech, last_route) = collect_routed_media(
                     &self.inner.tts,
                     config.clone(),
                     &text,
                     MediaOptions {
                         voice: None,
                         speed: config.speech.speed,
-                        max_samples: media_routing::MAX_SAMPLES,
                         request_id: None,
                         lifetime: None,
                         current: &is_current,
@@ -1648,24 +1648,13 @@ impl App {
                     self.inner.server_unload_epoch.load(Ordering::Acquire) == abort_epoch,
                     "speech rendering was cancelled"
                 );
-                let rate = media_routing::OUTPUT_RATE;
+                let rate = speech.rate();
+                let (samples, _) = speech.join(rate);
                 let file = std::fs::OpenOptions::new()
                     .write(true)
                     .create_new(true)
                     .open(output)?;
-                let mut writer = hound::WavWriter::new(
-                    file,
-                    hound::WavSpec {
-                        channels: 1,
-                        sample_rate: rate,
-                        bits_per_sample: 16,
-                        sample_format: hound::SampleFormat::Int,
-                    },
-                )?;
-                for sample in samples {
-                    writer.write_sample(sample)?;
-                }
-                writer.finalize()?;
+                media_routing::write_wav(file, &samples, rate)?;
                 if let Err(error) = reading_hint::record(&last_route) {
                     tracing::debug!(%error, "could not save last voice route");
                 }

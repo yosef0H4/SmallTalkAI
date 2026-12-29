@@ -289,14 +289,14 @@ impl App {
         if !audio.open(&config.playback, session.generation, &current)? {
             return Ok(());
         }
-        let samples = resample(samples, rate, audio.output_rate());
         let (sentence, unit) = chunk_stream::tags(unit);
         audio.push(
             AudioFrame {
                 generation: session.generation,
                 sentence,
                 unit,
-                samples: &samples,
+                samples,
+                rate,
             },
             &config.playback,
             current,
@@ -320,7 +320,8 @@ impl App {
         unit: &SpeechUnit,
         milliseconds: u16,
     ) -> Result<()> {
-        let samples = self.inner.audio.output_rate() as usize * usize::from(milliseconds) / 1000;
+        let rate = self.inner.audio.output_rate();
+        let samples = rate as usize * usize::from(milliseconds) / 1000;
         if samples == 0 {
             return Ok(());
         }
@@ -331,6 +332,7 @@ impl App {
                 sentence,
                 unit,
                 samples: &vec![0; samples],
+                rate,
             },
             &config.playback,
             || self.inner.generation.accepts(session.generation),
@@ -537,20 +539,19 @@ impl App {
             MediaOptions {
                 voice: None,
                 speed: config.speech.speed,
-                max_samples: media_routing::MAX_SAMPLES,
                 request_id: None,
                 lifetime: None,
                 current: &current,
             },
             |_, pcm, rate| {
                 if !pcm.is_empty() && audio.open(&playback, generation, &current)? {
-                    let samples = resample(pcm, rate, audio.output_rate());
                     audio.push(
                         AudioFrame {
                             generation,
                             sentence: 0,
                             unit: 0,
-                            samples: &samples,
+                            samples: &pcm,
+                            rate,
                         },
                         &playback,
                         current,

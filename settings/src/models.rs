@@ -1732,7 +1732,8 @@ fn local_fields(s: &App, feature: &'static str, only: Option<&str>) -> Vec<El> {
             ),
         ));
         if id == "supertonic3" {
-            let steps = draft["steps"].as_f64().unwrap_or(8.0);
+            let steps = draft["steps"].as_f64();
+            let steps = steps.unwrap_or(f64::from(reader_core::routing::SUPERTONIC_STEPS));
             body.push(named(
                 "win.steps",
                 true,

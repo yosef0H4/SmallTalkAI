@@ -16,10 +16,26 @@ class AudioFile(target: File) : Closeable {
     private var rate = 0
     private var track = -1
     private var samples = 0L
+    /** Only needed when a text switches between voices with different sample rates. */
+    private var resampler: Resampler? = null
+    private var resampled = 0
 
     fun write(from: Int, pcm: ShortArray) {
         val encoder = codec ?: open(from)
-        val sound = if (from == rate) pcm else resample(pcm, from)
+        if (from != resampled) endOfRate(encoder)
+        if (from == rate) return put(encoder, pcm)
+        val active = resampler ?: Resampler(from, rate).also { resampler = it; resampled = from }
+        put(encoder, active.add(FloatArray(pcm.size) { pcm[it] / 32768f }))
+    }
+
+    private fun endOfRate(encoder: MediaCodec) {
+        val ended = resampler ?: return
+        resampler = null
+        resampled = 0
+        ended.use { put(encoder, it.finish()) }
+    }
+
+    private fun put(encoder: MediaCodec, sound: ShortArray) {
         var at = 0
         while (at < sound.size) {
             drain(encoder, false)
@@ -36,6 +52,7 @@ class AudioFile(target: File) : Closeable {
 
     fun finish() {
         val encoder = checkNotNull(codec) { "no speech was made" }
+        endOfRate(encoder)
         while (true) {
             val slot = encoder.dequeueInputBuffer(WAIT)
             if (slot >= 0) {
@@ -56,7 +73,7 @@ class AudioFile(target: File) : Closeable {
             setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
             // The default holds one 23 ms frame, which spends most of the time on handing buffers over.
             setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 64 * 1024)
-            setInteger(MediaFormat.KEY_BIT_RATE, if (rate > 32_000) 96_000 else 64_000)
+            setInteger(MediaFormat.KEY_BIT_RATE, if (rate > 32_000) 160_000 else 96_000)
         }
         return MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC).also {
             codec = it
@@ -80,15 +97,8 @@ class AudioFile(target: File) : Closeable {
         }
     }
 
-    /** Only needed when a text switches between voices with different sample rates. */
-    private fun resample(pcm: ShortArray, from: Int) = ShortArray((pcm.size.toLong() * rate / from).toInt()) { index ->
-        val place = index.toDouble() * from / rate
-        val left = place.toInt()
-        val right = minOf(left + 1, pcm.size - 1)
-        (pcm[left] + (pcm[right] - pcm[left]) * (place - left)).toInt().toShort()
-    }
-
     override fun close() {
+        resampler?.close()
         codec?.let { runCatching { it.stop() }; it.release() }
         runCatching { muxer.release() }
     }

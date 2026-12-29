@@ -4921,6 +4921,7 @@ dependencies = [
  "anyhow",
  "embed-resource",
  "image",
+ "reader-core",
  "rune",
  "serde_json",
  "smalltalkai",

@@ -19,6 +19,14 @@ pub(crate) struct AudioFrame<'a> {
     pub(crate) sentence: u32,
     pub(crate) unit: u32,
     pub(crate) samples: &'a [i16],
+    pub(crate) rate: u32,
+}
+
+/// Brings the pieces of one reading to the rate of a device.
+struct Fitted {
+    generation: u64,
+    rates: (u32, u32),
+    resampler: Resampler,
 }
 
 pub(crate) struct AudioInner {
@@ -29,6 +37,7 @@ pub(crate) struct AudioInner {
     /// The last reading of which something was heard.
     pub(crate) begun: AtomicU64,
     pub(crate) rate: AtomicU64,
+    fitted: Mutex<Option<Fitted>>,
     pub(crate) current_sentence: AtomicUsize,
     pub(crate) current_unit: AtomicUsize,
     pub(crate) callback_buffers: AtomicU64,
@@ -98,6 +107,7 @@ impl AudioOutput {
                 stream_epoch: AtomicU64::new(0),
                 begun: AtomicU64::new(u64::MAX),
                 rate: AtomicU64::new(48_000),
+                fitted: Mutex::new(None),
                 current_sentence: AtomicUsize::new(0),
                 current_unit: AtomicUsize::new(0),
                 callback_buffers: AtomicU64::new(0),
@@ -267,6 +277,11 @@ impl AudioOutput {
         state.stream_open = false;
         state.queue.clear();
         drop(state);
+        *self
+            .inner
+            .fitted
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         drop(stream);
     }
     /// `stays` never lets the system move the sound to another device.
@@ -379,11 +394,10 @@ impl AudioOutput {
         current: impl Fn() -> bool,
     ) -> Result<()> {
         if self.inner.begun.load(Ordering::Relaxed) != frame.generation {
-            // The rate is known once the device is open.
             if !self.open(playback, frame.generation, &current)? {
                 return Ok(());
             }
-            let Some(from) = first_sound(frame.samples, self.output_rate()) else {
+            let Some(from) = first_sound(frame.samples, frame.rate) else {
                 return Ok(());
             };
             frame.samples = &frame.samples[from..];
@@ -401,7 +415,6 @@ impl AudioOutput {
         if !self.open(playback, frame.generation, &current)? {
             return Ok(());
         }
-        let rate = self.output_rate();
         let Err(error) = self.push_to_all(frame, &current) else {
             return Ok(());
         };
@@ -414,14 +427,7 @@ impl AudioOutput {
         if !self.open(playback, frame.generation, &current)? {
             return Ok(());
         }
-        let samples = resample(frame.samples, rate, self.output_rate());
-        self.push_to_all(
-            AudioFrame {
-                samples: &samples,
-                ..frame
-            },
-            &current,
-        )
+        self.push_to_all(frame, &current)
     }
     fn push_to_all(&self, frame: AudioFrame<'_>, current: &impl Fn() -> bool) -> Result<()> {
         let Some(also) = self.also.as_ref().filter(|also| also.is_open()) else {
@@ -433,12 +439,7 @@ impl AudioOutput {
             if !also.is_open() {
                 continue;
             }
-            let samples = resample(samples, self.output_rate(), also.output_rate());
-            let same = AudioFrame {
-                samples: &samples,
-                ..frame
-            };
-            if let Err(error) = also.push_here(same, current) {
+            if let Err(error) = also.push_here(AudioFrame { samples, ..frame }, current) {
                 tracing::warn!(%error, "the second sound output stopped");
                 also.close();
                 self.is_in_trouble(ONE_OUTPUT_GONE);
@@ -446,9 +447,42 @@ impl AudioOutput {
         }
         Ok(())
     }
+    /// The piece at the rate of this device. Pieces go on where the one before ended.
+    fn fit(&self, frame: &AudioFrame<'_>) -> Vec<i16> {
+        let mut fitted = self
+            .inner
+            .fitted
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (generation, rates) = (frame.generation, (frame.rate, self.output_rate()));
+        let mut samples = Vec::new();
+        match &mut *fitted {
+            // A reading that was replaced meanwhile.
+            Some(old) if old.generation > generation => return samples,
+            Some(old) if old.generation == generation && old.rates == rates => {}
+            old => {
+                if let Some(old) = old
+                    .as_mut()
+                    .filter(|old| old.generation == generation && old.rates.1 == rates.1)
+                {
+                    samples = old.resampler.finish_i16();
+                }
+                *old = Some(Fitted {
+                    generation,
+                    rates,
+                    resampler: Resampler::new(rates.0, rates.1),
+                });
+            }
+        }
+        if let Some(fitted) = &mut *fitted {
+            samples.extend(fitted.resampler.process_i16(frame.samples));
+        }
+        samples
+    }
     fn push_here(&self, frame: AudioFrame<'_>, current: &impl Fn() -> bool) -> Result<()> {
+        let samples = self.fit(&frame);
         let mut cursor = 0;
-        while cursor < frame.samples.len() {
+        while cursor < samples.len() {
             if let Some(error) = self
                 .inner
                 .fatal_error
@@ -493,8 +527,8 @@ impl AudioOutput {
             }
             let count = (state.max_samples - state.queue.len())
                 .min(2_048)
-                .min(frame.samples.len() - cursor);
-            for sample in &frame.samples[cursor..cursor + count] {
+                .min(samples.len() - cursor);
+            for sample in &samples[cursor..cursor + count] {
                 state.queue.push_back(TaggedSample {
                     sample: *sample,
                     sentence: frame.sentence,
@@ -564,12 +598,25 @@ impl AudioOutput {
         if let Some(also) = &self.also {
             also.finish(generation);
         }
+        let rest = self
+            .inner
+            .fitted
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take_if(|fitted| fitted.generation == generation)
+            .map(|mut fitted| fitted.resampler.finish_i16());
         let mut s = self
             .inner
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if s.generation == generation {
+            // The end of the last word, which belongs to it.
+            if let Some(&last) = s.queue.back().filter(|_| s.stream_open) {
+                let rest = rest.into_iter().flatten();
+                s.queue
+                    .extend(rest.map(|sample| TaggedSample { sample, ..last }));
+            }
             s.producer_done = true;
             self.inner.changed.notify_all();
         }
@@ -859,6 +906,22 @@ where
         .context("opening audio output stream")
 }
 
+/// The lock is only ever held for a moment. Giving up at once would leave a hole in a word, and
+/// waiting without an end would, too.
+fn soon<T>(lock: &Mutex<T>) -> Option<std::sync::MutexGuard<'_, T>> {
+    const PATIENCE: Duration = Duration::from_micros(500);
+    let mut since = None;
+    loop {
+        if let Ok(guard) = lock.try_lock() {
+            return Some(guard);
+        }
+        if since.get_or_insert_with(Instant::now).elapsed() > PATIENCE {
+            return None;
+        }
+        std::hint::spin_loop();
+    }
+}
+
 /// Writes what is played next. `ahead` is how long until the first of it is heard.
 fn fill<T: Copy>(
     state: &AudioInner,
@@ -874,7 +937,7 @@ fn fill<T: Copy>(
         }
         return;
     }
-    if let Ok(mut queue) = state.state.try_lock() {
+    if let Some(mut queue) = soon(&state.state) {
         if !queue.stream_open || state.stream_epoch.load(Ordering::Acquire) != epoch {
             for sample in data.iter_mut() {
                 *sample = to_sample(0.0)
@@ -957,28 +1020,6 @@ fn failed(state: &AudioInner, epoch: u64, message: String) {
         drop(audio);
         state.changed.notify_all();
     }
-}
-
-pub(crate) fn resample(input: &[i16], input_rate: u32, output_rate: u32) -> Vec<i16> {
-    if input_rate == output_rate {
-        return input.to_vec();
-    }
-    if input.is_empty() {
-        return Vec::new();
-    }
-    let count = (input.len() as u64 * output_rate as u64 / input_rate as u64)
-        .min(output_rate as u64 * 30) as usize;
-    let mut out = Vec::with_capacity(count);
-    for i in 0..count {
-        let pos = i as f64 * input_rate as f64 / output_rate as f64;
-        let left = (pos.floor() as usize).min(input.len() - 1);
-        let right = (left + 1).min(input.len() - 1);
-        let frac = (pos - left as f64) as f32;
-        let a = input[left] as f32;
-        let b = input[right] as f32;
-        out.push((a * (1.0 - frac) + b * frac).round() as i16)
-    }
-    out
 }
 
 #[cfg(test)]

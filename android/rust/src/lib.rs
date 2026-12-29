@@ -5,11 +5,12 @@
 mod host;
 mod subtitles;
 
-use jni::objects::{JClass, JShortArray, JString};
-use jni::sys::{jboolean, jdouble, jfloat, jint, jlong, jstring};
+use jni::objects::{JClass, JFloatArray, JShortArray, JString};
+use jni::sys::{jboolean, jdouble, jfloat, jint, jlong, jshortArray, jstring};
 use jni::JNIEnv;
+use reader_core::resample::Resampler;
 use smalltalkai::common::stuck_deadline::{base_deadline, Hardware, Phase};
-use smalltalkai::common::{dictation_waveform, text_transform};
+use smalltalkai::common::{dictation_waveform, text_transform, wav};
 use smalltalkai::infer::chunks::{
     append_chunk_text, next_pcm_chunk_len, recording_excerpt, speech_has_ended,
     transcribe_pcm_chunks, transcribe_remaining, warm_up,
@@ -409,4 +410,53 @@ pub extern "system" fn Java_ai_smalltalk_android_Native_warmUp(
 #[no_mangle]
 pub extern "system" fn Java_ai_smalltalk_android_Native_unload(_env: JNIEnv, _class: JClass) {
     *ENGINE.lock().unwrap_or_else(|poison| poison.into_inner()) = None;
+}
+
+#[no_mangle]
+pub extern "system" fn Java_ai_smalltalk_android_Native_resampler(
+    _env: JNIEnv,
+    _class: JClass,
+    from: jint,
+    to: jint,
+) -> jlong {
+    let [from, to] = [from, to].map(|rate| rate.max(1) as u32);
+    Box::into_raw(Box::new(Resampler::new(from, to))) as jlong
+}
+
+#[no_mangle]
+pub extern "system" fn Java_ai_smalltalk_android_Native_resample(
+    mut env: JNIEnv,
+    _class: JClass,
+    resampler: jlong,
+    sound: JFloatArray,
+    last: jboolean,
+) -> jshortArray {
+    // SAFETY: Resampler.kt made this above and uses it on one thread until it frees it.
+    let resampler = unsafe { &mut *(resampler as *mut Resampler) };
+    let mut made = || {
+        let mut input = vec![0.0; env.get_array_length(&sound)? as usize];
+        env.get_float_array_region(&sound, 0, &mut input)?;
+        let mut output = resampler.process(&input);
+        if last != 0 {
+            output.extend(resampler.finish());
+        }
+        let output: Vec<i16> = output.into_iter().map(wav::sample).collect();
+        let array = env.new_short_array(output.len() as jint)?;
+        env.set_short_array_region(&array, 0, &output)?;
+        Ok::<_, jni::errors::Error>(array.into_raw())
+    };
+    // Java throws what went wrong as soon as this returns.
+    made().unwrap_or(std::ptr::null_mut())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_ai_smalltalk_android_Native_freeResampler(
+    _env: JNIEnv,
+    _class: JClass,
+    resampler: jlong,
+) {
+    if resampler != 0 {
+        // SAFETY: Resampler.kt frees it once and forgets it.
+        drop(unsafe { Box::from_raw(resampler as *mut Resampler) });
+    }
 }

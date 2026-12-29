@@ -1,6 +1,8 @@
 use crate::common::dictation_waveform::{rms_dbfs, smoothed_level};
+use crate::common::wav;
 use anyhow::Result;
 use crossbeam_channel::Sender;
+use reader_core::resample::Resampler;
 use std::sync::{
     atomic::{AtomicBool, AtomicU32, AtomicU64},
     Arc,
@@ -47,50 +49,6 @@ pub fn choose_input_device_id(
     default_id.map(|id| (id.to_owned(), true))
 }
 
-#[derive(Debug, Clone)]
-pub struct LinearResampler {
-    input_rate: f64,
-    output_rate: f64,
-    phase: f64,
-    previous: Option<f32>,
-}
-impl LinearResampler {
-    pub fn new(input_rate: u32, output_rate: u32) -> Self {
-        assert!(input_rate > 0 && output_rate > 0);
-        Self {
-            input_rate: input_rate as f64,
-            output_rate: output_rate as f64,
-            phase: 0.0,
-            previous: None,
-        }
-    }
-    pub fn process(&mut self, input: &[f32]) -> Vec<f32> {
-        if input.is_empty() {
-            return Vec::new();
-        }
-        let mut source = Vec::with_capacity(input.len() + usize::from(self.previous.is_some()));
-        if let Some(value) = self.previous {
-            source.push(value);
-        }
-        source.extend_from_slice(input);
-        if source.len() < 2 {
-            self.previous = source.last().copied();
-            return Vec::new();
-        }
-        let step = self.input_rate / self.output_rate;
-        let mut output = Vec::with_capacity(((source.len() as f64) / step).ceil() as usize);
-        while self.phase + 1.0 < source.len() as f64 {
-            let left = self.phase.floor() as usize;
-            let fraction = (self.phase - left as f64) as f32;
-            output.push(source[left] * (1.0 - fraction) + source[left + 1] * fraction);
-            self.phase += step;
-        }
-        self.phase -= (source.len() - 1) as f64;
-        self.previous = source.last().copied();
-        output
-    }
-}
-
 pub fn downmix_interleaved(samples: &[f32], channels: usize) -> Vec<f32> {
     assert!(channels > 0);
     if channels == 1 {
@@ -101,13 +59,10 @@ pub fn downmix_interleaved(samples: &[f32], channels: usize) -> Vec<f32> {
         .map(|frame| frame.iter().copied().sum::<f32>() / channels as f32)
         .collect()
 }
-pub fn f32_to_i16(value: f32) -> i16 {
-    (value.clamp(-1.0, 1.0) * i16::MAX as f32).round() as i16
-}
-
 #[derive(Debug)]
 pub struct FrameAssembler {
-    resampler: LinearResampler,
+    resampler: Resampler,
+    input_rate: u32,
     channels: usize,
     gain: f32,
     frame_samples: usize,
@@ -124,7 +79,8 @@ pub struct CapturedFrame {
 impl FrameAssembler {
     pub fn new(input_rate: u32, channels: usize, gain: f32, frame_samples: usize) -> Self {
         Self {
-            resampler: LinearResampler::new(input_rate, OUTPUT_SAMPLE_RATE),
+            resampler: Resampler::new(input_rate, OUTPUT_SAMPLE_RATE),
+            input_rate,
             channels,
             gain,
             frame_samples,
@@ -133,7 +89,7 @@ impl FrameAssembler {
         }
     }
     pub fn reset(&mut self) {
-        self.resampler = LinearResampler::new(self.resampler.input_rate as u32, OUTPUT_SAMPLE_RATE);
+        self.resampler = Resampler::new(self.input_rate, OUTPUT_SAMPLE_RATE);
         self.pending.clear();
         self.pending_offset = 0;
     }
@@ -155,7 +111,7 @@ impl FrameAssembler {
                     energy += input * input;
                     let amplified = sample * self.gain;
                     full_scale_samples += usize::from(sample.abs().max(amplified.abs()) >= 0.999);
-                    f32_to_i16(amplified)
+                    wav::sample(amplified)
                 })
                 .collect();
             let count = self.frame_samples as f64;
@@ -1047,12 +1003,6 @@ mod tests {
         );
     }
     #[test]
-    fn resamples_48k_to_16k_approximately() {
-        let mut r = LinearResampler::new(48_000, 16_000);
-        let out = r.process(&vec![0.25; 4_800]);
-        assert!((1_599..=1_601).contains(&out.len()));
-    }
-    #[test]
     fn assembler_emits_fixed_frames() {
         let mut a = FrameAssembler::new(16_000, 1, 1.0, 320);
         let frames = a.push(&vec![0.5; 641]);
@@ -1124,10 +1074,29 @@ mod tests {
         let biased = measure(0.11, 0.005);
         assert!(silence.input_rms < 1e-6);
         assert!((clean.input_rms - biased.input_rms).abs() < 1e-6);
-        assert_eq!(biased.samples[0], f32_to_i16(0.11));
+        assert_eq!(biased.samples[0], wav::sample(0.11));
 
         assert_eq!(recording_level(silence.input_rms).waveform, 0);
         assert_ne!(recording_level(biased.input_rms).waveform, 0);
+    }
+
+    #[test]
+    fn high_sounds_do_not_fold_into_the_speech() {
+        // 10 kHz can't exist at 16 kHz. A simple conversion makes a loud 6 kHz tone of it.
+        let loudest = |frequency: f64| {
+            let tone =
+                |at: i32| (f64::from(at) * frequency * std::f64::consts::TAU / 48_000.0).sin();
+            let sound: Vec<f32> = (0..48_000).map(|at| (0.5 * tone(at)) as f32).collect();
+            let mut assembler = FrameAssembler::new(48_000, 1, 1.0, 320);
+            let frames: Vec<_> = sound
+                .chunks(480)
+                .flat_map(|part| assembler.push(part))
+                .collect();
+            let all = frames.iter().skip(2).flat_map(|frame| &frame.samples);
+            all.map(|sample| sample.unsigned_abs()).max().unwrap()
+        };
+        assert!(loudest(10_000.0) <= 2);
+        assert!((16_300..=16_500).contains(&loudest(3_000.0)));
     }
 
     #[test]

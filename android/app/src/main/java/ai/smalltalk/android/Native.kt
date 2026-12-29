@@ -49,6 +49,11 @@ object Native {
 
     external fun unload()
 
+    /** Only for [Resampler], which gives it back with [freeResampler]. */
+    external fun resampler(from: Int, to: Int): Long
+    external fun resample(resampler: Long, sound: FloatArray, last: Boolean): ShortArray
+    external fun freeResampler(resampler: Long)
+
     /** Gives the subtitles [count] samples. Returns whether anybody talks. Only called in the :subtitles process. */
     external fun subtitlesHear(pcm: ShortArray, count: Int): Boolean
     /** New text as settled words, "\u0001" and words that may still change; "\u0002" and an error; or null. */

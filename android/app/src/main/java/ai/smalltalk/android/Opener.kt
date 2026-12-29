@@ -13,8 +13,10 @@ import android.os.Looper
 import android.provider.OpenableColumns
 import org.json.JSONObject
 import java.io.BufferedOutputStream
+import java.io.Closeable
 import java.io.File
 import java.io.OutputStream
+import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.Executors
 import java.util.concurrent.SynchronousQueue
@@ -121,10 +123,10 @@ class Opener(private val context: Context, private val prefs: Prefs, private val
         source.selectTrack(index)
         val input = source.getTrackFormat(index)
         val codec = MediaCodec.createDecoderByType(input.getString(MediaFormat.KEY_MIME)!!)
+        var mixer: Mixer? = null
         try {
             codec.configure(input, null, null, 0)
             codec.start()
-            var resampler: Resampler? = null
             val info = MediaCodec.BufferInfo()
             var fed = false
             while (true) {
@@ -142,63 +144,46 @@ class Opener(private val context: Context, private val prefs: Prefs, private val
                     val float = format.getInteger(MediaFormat.KEY_PCM_ENCODING, AudioFormat.ENCODING_PCM_16BIT) == AudioFormat.ENCODING_PCM_FLOAT
                     val buffer = codec.getOutputBuffer(slot)!!.order(ByteOrder.nativeOrder())
                     buffer.position(info.offset).limit(info.offset + info.size)
-                    val active = resampler ?: Resampler(format.getInteger(MediaFormat.KEY_SAMPLE_RATE),
-                        format.getInteger(MediaFormat.KEY_CHANNEL_COUNT), output).also { resampler = it }
-                    if (float) buffer.asFloatBuffer().let { while (it.hasRemaining()) active.add(it.get()) }
-                    else buffer.asShortBuffer().let { while (it.hasRemaining()) active.add(it.get() / 32768f) }
+                    val active = mixer ?: Mixer(format.getInteger(MediaFormat.KEY_SAMPLE_RATE),
+                        format.getInteger(MediaFormat.KEY_CHANNEL_COUNT), output).also { mixer = it }
+                    if (float) buffer.asFloatBuffer().let { sound -> active.add(sound.remaining()) { sound.get(it) } }
+                    else buffer.asShortBuffer().let { sound -> active.add(sound.remaining()) { sound.get(it) / 32768f } }
                 }
                 codec.releaseOutputBuffer(slot, false)
                 if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) break
             }
-            return resampler?.written ?: 0
+            mixer?.finish()
+            return mixer?.written ?: 0
         } finally {
+            mixer?.close()
             runCatching { codec.stop() }
             codec.release()
             source.release()
         }
     }
 
-    /** Averages the samples each output sample covers, which also filters what 16 kHz cannot hold. */
-    private class Resampler(private val rate: Int, private val channels: Int, private val output: OutputStream) {
+    /** Mixes the channels and writes samples as [Recorder] makes them. */
+    private class Mixer(rate: Int, private val channels: Int, private val output: OutputStream) : Closeable {
         var written = 0L
             private set
-        private var channel = 0
-        private var mixed = 0f
-        private var previous = 0f
-        private var position = 0L
-        private var sum = 0f
-        private var count = 0
+        private val resampler = Resampler(rate, Recorder.RATE)
 
-        fun add(sample: Float) {
-            mixed += sample
-            if (++channel < channels) return
-            val value = mixed / channels
-            channel = 0
-            mixed = 0f
-            if (rate > Recorder.RATE) {
-                sum += value
-                count++
-                if (++position * Recorder.RATE >= (written + 1) * rate) {
-                    write(sum / count)
-                    sum = 0f
-                    count = 0
-                }
-            } else {
-                while (written * rate <= position * Recorder.RATE) {
-                    val part = 1f - (position * Recorder.RATE - written * rate).toFloat() / Recorder.RATE
-                    write(if (position == 0L) value else previous + (value - previous) * part.coerceIn(0f, 1f))
-                }
-                position++
-            }
-            previous = value
+        fun add(count: Int, sample: (Int) -> Float) = write(resampler.add(FloatArray(count / channels) { frame ->
+            var sum = 0f
+            for (channel in 0 until channels) sum += sample(frame * channels + channel)
+            sum / channels
+        }))
+
+        fun finish() = write(resampler.finish())
+
+        private fun write(sound: ShortArray) {
+            written += sound.size
+            val bytes = ByteBuffer.allocate(sound.size * 2).order(ByteOrder.LITTLE_ENDIAN)
+            bytes.asShortBuffer().put(sound)
+            output.write(bytes.array())
         }
 
-        private fun write(value: Float) {
-            written++
-            val sample = (value.coerceIn(-1f, 1f) * 32767).toInt()
-            output.write(sample)
-            output.write(sample shr 8)
-        }
+        override fun close() = resampler.close()
     }
 
     companion object {

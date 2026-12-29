@@ -49,7 +49,8 @@ or input text itself in chunked mode. Clients can request OpenAI-style
 transcript events with the multipart field `stream=true`. The transcript
 stream starts after the complete upload. Speech uses
 `stream_format: "audio"` with `response_format: "pcm"` for raw 24 kHz mono
-16-bit PCM. `processing_mode: "streaming"` selects the chunked engine and the
+16-bit PCM, the rate OpenAI clients expect. `response_format: "wav"` keeps the
+voice's own rate, such as 44.1 kHz for Supertonic, and sounds better. `processing_mode: "streaming"` selects the chunked engine and the
 respective streaming response. OpenRouter-style base64 `input_audio` JSON is
 also accepted for transcription.
 
@@ -143,7 +144,7 @@ test-only `smalltalkai_mock_infer` binary.
 When automatic language selection is enabled, file speech rendering routes
 each detected text unit through its saved language assignment. Ambiguous units
 inherit the current route. Output from different voices is combined in order
-as 24 kHz mono PCM, with a five-minute audio limit. The running reader service uses the selected runtime and device for each route; the HTTP speech endpoints use supervised workers and the same saved assignments. Automatic detection uses the bundled compressed fastText language-identification model.
+as a mono WAV file at the best sample rate of these voices, with a five-minute audio limit. The running reader service uses the selected runtime and device for each route; the HTTP speech endpoints use supervised workers and the same saved assignments. Automatic detection uses the bundled compressed fastText language-identification model.
 
 OCR accepts an image path and uses the currently configured OCR provider and
 language. All paths are ordinary arguments, so spaces and shell metacharacters

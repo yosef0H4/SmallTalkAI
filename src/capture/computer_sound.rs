@@ -256,7 +256,9 @@ mod platform {
                     AUDCLNT_SHAREMODE_SHARED,
                     AUDCLNT_STREAMFLAGS_LOOPBACK
                         | AUDCLNT_STREAMFLAGS_EVENTCALLBACK
-                        | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,
+                        | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM
+                        // Without this, Windows folds high sounds into the speech.
+                        | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
                     0,
                     0,
                     &format,
@@ -487,7 +489,7 @@ mod platform {
             let _ = tx.try_send(
                 samples
                     .iter()
-                    .map(|&sample| crate::capture::audio::f32_to_i16(sample))
+                    .map(|&sample| crate::common::wav::sample(sample))
                     .collect(),
             );
             false

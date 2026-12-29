@@ -13,6 +13,7 @@ look = ["rune/tooling"]
 anyhow.workspace = true
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "bmp", "gif"] }
 serde_json.workspace = true
+reader-core = { path = "../reader/crates/reader-core" }
 smalltalkai = { path = ".." }
 # Not on crates.io yet, so the exact commit is pinned. Its video, web, terminal and similar parts stay out.
 rune = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75", default-features = false, features = [

@@ -30,9 +30,9 @@ pub(crate) const MAX_SERVER_JOBS: usize = 32;
 
 pub(crate) const MAX_ACTIVE_SERVER_JOBS: usize = 8;
 
-pub(crate) const MAX_SERVER_JOB_AUDIO: usize = 16 * 1024 * 1024;
+pub(crate) const MAX_SERVER_JOB_AUDIO: usize = 32 * 1024 * 1024;
 
-pub(crate) const MAX_SERVER_AUDIO_STORAGE: usize = 64 * 1024 * 1024;
+pub(crate) const MAX_SERVER_AUDIO_STORAGE: usize = 128 * 1024 * 1024;
 
 pub(crate) fn push_job_event(job: &ServerJob, kind: &str, detail: serde_json::Value) {
     let mut events = job
@@ -101,7 +101,6 @@ pub(crate) fn ocr_server_image(
 pub(crate) struct MediaOptions<'a> {
     pub(crate) voice: Option<&'a str>,
     pub(crate) speed: f32,
-    pub(crate) max_samples: usize,
     pub(crate) request_id: Option<&'a str>,
     pub(crate) lifetime: Option<&'a request_lifetime::RequestLifetime>,
     pub(crate) current: &'a dyn Fn() -> bool,
@@ -122,17 +121,44 @@ pub(crate) fn collect_routed_media(
     config: AppConfig,
     text: &str,
     options: MediaOptions<'_>,
-    mut on_unit: impl FnMut(&SpeechUnit, usize, usize),
-) -> Result<(Vec<i16>, AppConfig)> {
-    let mut samples = Vec::new();
-    let max_samples = options.max_samples;
+    mut on_unit: impl FnMut(&SpeechUnit, Duration, Duration),
+) -> Result<(media_routing::Speech, AppConfig)> {
+    let mut speech = media_routing::Speech::default();
+    let mut start = Duration::ZERO;
     let route = synthesize_media_units(worker, config, text, options, |unit, pcm, rate| {
-        let start = samples.len();
-        media_routing::append_pcm(&mut samples, pcm, rate, max_samples)?;
-        on_unit(unit, start, samples.len() - start);
+        let length = media_routing::length(pcm.len(), rate);
+        speech.add(pcm, rate)?;
+        on_unit(unit, start, length);
+        start += length;
         Ok(())
     })?;
-    Ok((samples, route))
+    Ok((speech, route))
+}
+
+/// A sound file says its rate, so it keeps the voice's own. Samples without a header can't.
+fn speech_rate(speech: &media_routing::Speech, format: &str) -> u32 {
+    if format == "wav" {
+        speech.rate()
+    } else {
+        media_routing::RAW_RATE
+    }
+}
+
+fn speech_type(rate: u32, format: &str) -> String {
+    if format == "wav" {
+        "audio/wav".into()
+    } else {
+        format!("audio/pcm;rate={rate};channels=1")
+    }
+}
+
+fn speech_file(samples: &[i16], rate: u32, format: &str) -> Result<Vec<u8>> {
+    if format != "wav" {
+        return Ok(media_routing::raw(samples));
+    }
+    let mut file = std::io::Cursor::new(Vec::new());
+    media_routing::write_wav(&mut file, samples, rate)?;
+    Ok(file.into_inner())
 }
 
 pub(crate) fn synthesize_media_units(
@@ -140,7 +166,7 @@ pub(crate) fn synthesize_media_units(
     config: AppConfig,
     text: &str,
     options: MediaOptions<'_>,
-    mut on_unit: impl FnMut(&SpeechUnit, &[i16], u32) -> Result<()>,
+    mut on_unit: impl FnMut(&SpeechUnit, Vec<i16>, u32) -> Result<()>,
 ) -> Result<AppConfig> {
     privacy::text_metadata("tts", text);
     let mut route = config;
@@ -167,7 +193,7 @@ pub(crate) fn synthesize_media_units(
             },
         )?;
         anyhow::ensure!((options.current)(), "speech rendering was cancelled");
-        on_unit(&unit, &pcm, rate)?;
+        on_unit(&unit, pcm, rate)?;
     }
     Ok(route)
 }
@@ -694,7 +720,7 @@ pub(crate) fn respond_api_speech_stream(
 ) -> Result<()> {
     let mut request = Some(request);
     let mut stream = None;
-    let mut remaining = MAX_SERVER_JOB_AUDIO / 2;
+    let mut raw = media_routing::RawSpeech::default();
     let result = with_server_worker(&app.inner, lifetime, |worker| {
         let current = || {
             !app.inner.shutdown.load(Ordering::Acquire)
@@ -708,16 +734,13 @@ pub(crate) fn respond_api_speech_stream(
             MediaOptions {
                 voice: speech.voice,
                 speed: speech.speed,
-                max_samples: remaining,
                 request_id: Some(lifetime.request_id()),
                 lifetime: Some(lifetime),
                 current: &current,
             },
             |_, pcm, rate| {
-                let mut normalized = Vec::new();
-                media_routing::append_pcm(&mut normalized, pcm, rate, remaining)?;
-                remaining -= normalized.len();
-                if normalized.is_empty() {
+                let bytes = raw.add(&pcm, rate)?;
+                if bytes.is_empty() {
                     return Ok(());
                 }
                 if let Some(request) = request.take() {
@@ -726,12 +749,8 @@ pub(crate) fn respond_api_speech_stream(
                         "audio/pcm;rate=24000;channels=1",
                     )?);
                 }
-                stream.as_mut().context("missing speech stream")?.send(
-                    &normalized
-                        .into_iter()
-                        .flat_map(i16::to_le_bytes)
-                        .collect::<Vec<_>>(),
-                )
+                let stream = stream.as_mut().context("missing speech stream")?;
+                stream.send(&bytes)
             },
         )
     });
@@ -746,7 +765,9 @@ pub(crate) fn respond_api_speech_stream(
     if let Err(error) = reading_hint::record(&route) {
         tracing::debug!(%error, "could not save last voice route");
     }
-    stream.context("missing speech stream")?.finish()
+    let mut stream = stream.context("missing speech stream")?;
+    stream.send(&raw.finish())?;
+    stream.finish()
 }
 
 pub(crate) fn handle_server_request(
@@ -1112,77 +1133,51 @@ pub(crate) fn handle_server_request(
                     Some(job_for_thread.id.clone());
                 push_job_event(&job_for_thread, "started", serde_json::json!({}));
                 let generated =
-                    (|| -> Result<(Vec<i16>, u32, Vec<serde_json::Value>, AppConfig)> {
+                    (|| -> Result<(Vec<u8>, u32, Vec<serde_json::Value>, AppConfig)> {
                         let mut manifest = Vec::new();
                         let is_current = || {
                             *job_for_thread.state.lock().unwrap() == "running"
                                 && job_for_thread.lifetime.check().is_ok()
                         };
-                        let (samples, last_route) = collect_routed_media(
+                        let (speech, last_route) = collect_routed_media(
                             &app_for_thread.inner.tts,
                             config_for_thread,
                             &text,
                             MediaOptions {
                                 voice: voice.as_deref(),
                                 speed,
-                                max_samples: MAX_SERVER_JOB_AUDIO / 2,
                                 request_id: Some(&job_for_thread.id),
                                 lifetime: Some(&job_for_thread.lifetime),
                                 current: &is_current,
                             },
-                            |unit, start, count| {
+                            |unit, start, length| {
                                 job_for_thread.lifetime.set_stage(
                                     reader_core::request_budget::RequestStage::Streaming,
                                 );
                                 job_for_thread.lifetime.progress();
                                 let index = manifest.len();
-                                manifest.push(serde_json::json!({"utterance_index":index,"sentence_index":unit.sentence_index,"unit_index":unit.unit_index,"text":unit.text,"sample_offset":start,"sample_count":count,"duration_seconds":count as f64/media_routing::OUTPUT_RATE as f64}));
-                                push_job_event(
-                                    &job_for_thread,
-                                    "utterance_ready",
-                                    serde_json::json!({"utterance_index":index,"sentence_index":unit.sentence_index,"unit_index":unit.unit_index,"sample_offset":start,"sample_count":count}),
-                                );
+                                let mut about = serde_json::json!({"utterance_index":index,"sentence_index":unit.sentence_index,"unit_index":unit.unit_index,"start_seconds":start.as_secs_f64(),"duration_seconds":length.as_secs_f64()});
+                                push_job_event(&job_for_thread, "utterance_ready", about.clone());
+                                about["text"] = unit.text.clone().into();
+                                manifest.push(about);
                             },
                         )?;
-                        Ok((samples, media_routing::OUTPUT_RATE, manifest, last_route))
+                        let rate = speech_rate(&speech, &format);
+                        let (samples, counts) = speech.join(rate);
+                        let mut offset = 0;
+                        for (utterance, count) in manifest.iter_mut().zip(counts) {
+                            utterance["sample_offset"] = offset.into();
+                            utterance["sample_count"] = count.into();
+                            offset += count;
+                        }
+                        let audio = speech_file(&samples, rate, &format)?;
+                        Ok((audio, rate, manifest, last_route))
                     })();
                 match generated {
-                    Ok((samples, rate, utterances, last_route))
+                    Ok((audio, rate, utterances, last_route))
                         if *job_for_thread.state.lock().unwrap() == "running" =>
                     {
                         let manifest = serde_json::json!({"job_id":job_for_thread.id,"generation":job_for_thread.generation,"encoding":"s16le","sample_rate_hz":rate,"channels":1,"utterances":utterances});
-                        let audio = if format == "wav" {
-                            let mut cursor = std::io::Cursor::new(Vec::new());
-                            let mut writer = hound::WavWriter::new(
-                                &mut cursor,
-                                hound::WavSpec {
-                                    channels: 1,
-                                    sample_rate: rate,
-                                    bits_per_sample: 16,
-                                    sample_format: hound::SampleFormat::Int,
-                                },
-                            )
-                            .expect("valid PCM WAV spec");
-                            for sample in samples {
-                                if let Err(error) = writer.write_sample(sample) {
-                                    *job_for_thread.state.lock().unwrap() = "failed".into();
-                                    push_job_event(
-                                        &job_for_thread,
-                                        "failed",
-                                        serde_json::json!({"message":error.to_string()}),
-                                    );
-                                    break;
-                                }
-                            }
-                            let _ = writer.finalize();
-                            cursor.into_inner()
-                        } else {
-                            let mut bytes = Vec::with_capacity(samples.len() * 2);
-                            for sample in samples {
-                                bytes.extend_from_slice(&sample.to_le_bytes())
-                            }
-                            bytes
-                        };
                         let retained = app_for_thread
                             .inner
                             .server_jobs
@@ -1209,14 +1204,8 @@ pub(crate) fn handle_server_request(
                             );
                         } else {
                             *job_for_thread.manifest.lock().unwrap() = Some(manifest);
-                            *job_for_thread.audio.lock().unwrap() = Some((
-                                audio,
-                                if format == "wav" {
-                                    "audio/wav".into()
-                                } else {
-                                    format!("audio/pcm;rate={rate};channels=1")
-                                },
-                            ));
+                            *job_for_thread.audio.lock().unwrap() =
+                                Some((audio, speech_type(rate, &format)));
                             if *job_for_thread.state.lock().unwrap() == "running" {
                                 *job_for_thread.state.lock().unwrap() = "completed".into();
                                 if let Err(error) = reading_hint::record(&last_route) {
@@ -1348,7 +1337,7 @@ pub(crate) fn handle_server_request(
                 format,
                 ..
             } = speech.context("speech requires POST")?;
-            let (samples, last_route) = with_server_worker(&app.inner, &lifetime, |worker| {
+            let (speech, last_route) = with_server_worker(&app.inner, &lifetime, |worker| {
                 let is_current = || {
                     !app.inner.shutdown.load(Ordering::Acquire)
                         && app.inner.server_unload_epoch.load(Ordering::Acquire) == unload_epoch
@@ -1361,7 +1350,6 @@ pub(crate) fn handle_server_request(
                     MediaOptions {
                         voice,
                         speed,
-                        max_samples: MAX_SERVER_JOB_AUDIO / 2,
                         request_id: Some(lifetime.request_id()),
                         lifetime: Some(&lifetime),
                         current: &is_current,
@@ -1369,52 +1357,20 @@ pub(crate) fn handle_server_request(
                     |_, _, _| {},
                 )
             })?;
-            let rate = media_routing::OUTPUT_RATE;
-            if format == "pcm" {
-                let mut data = Vec::with_capacity(samples.len() * 2);
-                for sample in samples {
-                    data.extend_from_slice(&sample.to_le_bytes())
-                }
-                if let Err(error) = reading_hint::record(&last_route) {
-                    tracing::debug!(%error, "could not save last voice route");
-                }
-                Ok(tiny_http::Response::from_data(data)
-                    .with_header(
-                        tiny_http::Header::from_bytes(
-                            "Content-Type",
-                            format!("audio/pcm;rate={rate};channels=1"),
-                        )
-                        .unwrap(),
-                    )
-                    .with_header(
-                        tiny_http::Header::from_bytes("X-Audio-Encoding", "s16le").unwrap(),
-                    ))
-            } else {
-                let mut cursor = std::io::Cursor::new(Vec::new());
-                {
-                    let mut writer = hound::WavWriter::new(
-                        &mut cursor,
-                        hound::WavSpec {
-                            channels: 1,
-                            sample_rate: rate,
-                            bits_per_sample: 16,
-                            sample_format: hound::SampleFormat::Int,
-                        },
-                    )?;
-                    for sample in samples {
-                        writer.write_sample(sample)?
-                    }
-                    writer.finalize()?;
-                }
-                if let Err(error) = reading_hint::record(&last_route) {
-                    tracing::debug!(%error, "could not save last voice route");
-                }
-                Ok(
-                    tiny_http::Response::from_data(cursor.into_inner()).with_header(
-                        tiny_http::Header::from_bytes("Content-Type", "audio/wav").unwrap(),
-                    ),
-                )
+            let rate = speech_rate(&speech, format);
+            let data = speech_file(&speech.join(rate).0, rate, format)?;
+            if let Err(error) = reading_hint::record(&last_route) {
+                tracing::debug!(%error, "could not save last voice route");
             }
+            let kind = speech_type(rate, format);
+            let response = tiny_http::Response::from_data(data)
+                .with_header(tiny_http::Header::from_bytes("Content-Type", kind).unwrap());
+            Ok(if format == "pcm" {
+                let encoding = tiny_http::Header::from_bytes("X-Audio-Encoding", "s16le").unwrap();
+                response.with_header(encoding)
+            } else {
+                response
+            })
         }
         "/v1/chat/completions" => {
             let value: serde_json::Value = serde_json::from_slice(&body)?;

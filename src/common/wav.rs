@@ -26,6 +26,11 @@ pub fn header(rate: u32, data_bytes: u32) -> [u8; HEADER_BYTES] {
     header
 }
 
+/// Rounded to the nearest step; cutting the rest off would add noise.
+pub fn sample(value: f32) -> i16 {
+    (value.clamp(-1.0, 1.0) * f32::from(i16::MAX)).round() as i16
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

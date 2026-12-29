@@ -2,6 +2,11 @@
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, sync::OnceLock};
+
+/// How often Supertonic refines its sound when nobody chose a number. With 8 or 12 it takes
+/// longer, and DNSMOS, which rates speech as listeners do, heard no difference in 80 sentences.
+pub const SUPERTONIC_STEPS: u32 = 5;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Feature {

@@ -7,7 +7,7 @@ use std::ptr::NonNull;
 // The Android keyboard compiles this file too (android/rust); it only decodes
 // in-memory PCM, so the WAV path and its desktop audio helpers stay desktop-only.
 #[cfg(not(target_os = "android"))]
-use crate::capture::audio::{downmix_interleaved, LinearResampler};
+use crate::capture::audio::downmix_interleaved;
 #[cfg(not(target_os = "android"))]
 use crate::infer::chunks::SAMPLE_RATE;
 use crate::transcript::{Segment, Transcript, Word};
@@ -326,7 +326,7 @@ pub fn read_wav(path: &Path) -> Result<Vec<f32>> {
     let mut wav = hound::WavReader::open(path).context("opening the WAV file")?;
     let spec = wav.spec();
     anyhow::ensure!(
-        spec.channels > 0 && spec.sample_rate > 0,
+        spec.channels > 0 && (2_000..=768_000).contains(&spec.sample_rate),
         "invalid WAV format"
     );
     let pcm: Vec<f32> = match spec.sample_format {
@@ -342,7 +342,10 @@ pub fn read_wav(path: &Path) -> Result<Vec<f32>> {
     if spec.sample_rate == SAMPLE_RATE {
         return Ok(mono);
     }
-    Ok(LinearResampler::new(spec.sample_rate, SAMPLE_RATE).process(&mono))
+    let mut resampler = reader_core::resample::Resampler::new(spec.sample_rate, SAMPLE_RATE);
+    let mut sound = resampler.process(&mono);
+    sound.extend(resampler.finish());
+    Ok(sound)
 }
 
 impl Drop for CrispAsr {

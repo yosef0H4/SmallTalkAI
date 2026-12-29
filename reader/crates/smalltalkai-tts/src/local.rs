@@ -231,7 +231,7 @@ impl EngineState {
 }
 
 pub fn loudness(sample: f32) -> i16 {
-    (sample.clamp(-1.0, 1.0) * i16::MAX as f32) as i16
+    (sample.clamp(-1.0, 1.0) * i16::MAX as f32).round() as i16
 }
 
 /// Sends sound in pieces. One is kept back, because the last must be marked as such.

@@ -658,7 +658,7 @@ fn cstr_path(path: &Path) -> Result<CString> {
 fn generation_steps(steps: Option<u32>) -> i32 {
     steps
         .filter(|steps| *steps > 0)
-        .unwrap_or(5)
+        .unwrap_or(reader_core::routing::SUPERTONIC_STEPS)
         .min(i32::MAX as u32) as i32
 }
 
@@ -682,7 +682,7 @@ mod tests {
     }
 
     #[test]
-    fn supertonic_steps_use_explicit_value_or_sherpa_default() {
+    fn supertonic_steps_use_the_chosen_value_or_the_one_in_settings() {
         assert_eq!(generation_steps(None), 5);
         assert_eq!(generation_steps(Some(0)), 5);
         assert_eq!(generation_steps(Some(12)), 12);

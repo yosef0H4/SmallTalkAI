@@ -832,6 +832,8 @@ mod tests {
     fn administration_and_shell_commands_parse() {
         assert!(Args::try_parse_from(["smalltalkai-ctl", "config", "check"]).is_ok());
         assert!(Args::try_parse_from(["smalltalkai-ctl", "assets", "list"]).is_ok());
+        let line = "smalltalkai-ctl assets use phonon --for tts --on cpu --language en";
+        assert!(Args::try_parse_from(line.split(' ')).is_ok());
         assert!(Args::try_parse_from(["smalltalkai-ctl", "ping"]).is_ok());
         assert!(Args::try_parse_from(["smalltalkai-ctl", "media-serve"]).is_ok());
         assert!(

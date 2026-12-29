@@ -5,6 +5,7 @@ pub mod admin;
 pub mod agent_skills;
 pub mod assets;
 pub mod capture;
+pub mod choose;
 pub mod cleanup;
 pub mod common;
 pub mod config;
@@ -18,6 +19,7 @@ pub mod models;
 pub mod own_models;
 #[cfg(target_os = "android")]
 pub mod phone;
+pub mod places;
 pub mod provider_discovery;
 pub mod remote_stt;
 pub mod settings;

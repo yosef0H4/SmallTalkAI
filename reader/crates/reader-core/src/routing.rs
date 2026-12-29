@@ -176,6 +176,48 @@ impl Selection {
                 .unwrap_or_default(),
         }
     }
+    /// Gives every model an engine that can run it: on the processor, where each of them works.
+    /// Returns what was changed, for people who write the settings file by hand.
+    pub fn fit(&mut self, feature: Feature) -> Vec<String> {
+        let registry = registry();
+        let mut notes = Vec::new();
+        for binding in std::iter::once(&mut self.single).chain(self.languages.values_mut()) {
+            let chosen = binding.runtime.as_deref();
+            let runtimes = || registry.runtimes.iter().filter(|r| r.feature == feature);
+            let Some(runtime) = runtimes().find(|r| Some(&*r.id) == chosen) else {
+                continue;
+            };
+            let model = binding.model.as_deref().and_then(|id| {
+                let mut models = registry.models.iter().filter(|m| m.feature == feature);
+                models.find(|m| m.id == id)
+            });
+            let fits = model.is_none_or(|model| model.engine == runtime.engine);
+            if fits && (binding.device != Device::Gpu || runtime.backend != "cpu") {
+                continue;
+            }
+            let engine = model.map_or(&runtime.engine, |model| &model.engine);
+            let Some(cpu) = runtimes().find(|r| r.engine == *engine && r.backend == "cpu") else {
+                continue;
+            };
+            notes.push(if fits {
+                format!(
+                    "{} runs only on the processor, so \"gpu\" is not used",
+                    cpu.id
+                )
+            } else {
+                format!(
+                    "{} cannot run on {}, so it runs on the processor with {}",
+                    model.map_or("this model", |model| &model.id),
+                    runtime.id,
+                    cpu.id
+                )
+            });
+            binding.runtime = Some(cpu.id.clone());
+            binding.device = Device::Cpu;
+            binding.webgpu_adapter = None;
+        }
+        notes
+    }
     /// The language chosen for "one model", which ends all guessing.
     pub fn fixed_language(&self) -> Option<&str> {
         self.single
@@ -984,6 +1026,33 @@ mod tests {
             ..Default::default()
         };
         assert!(s.validate(Feature::Tts).is_err());
+    }
+
+    #[test]
+    fn a_model_on_an_engine_that_cannot_run_it_goes_to_the_processor() {
+        let on_card = |model: &str| Binding {
+            device: Device::Gpu,
+            runtime: Some("sherpa-webgpu".into()),
+            webgpu_adapter: Some(1),
+            model: Some(model.into()),
+            ..Default::default()
+        };
+        let mut selection = Selection {
+            single: on_card("phonon"),
+            languages: BTreeMap::from([("ar".into(), on_card("supertonic3"))]),
+            ..Default::default()
+        };
+        assert!(selection.validate(Feature::Tts).is_err());
+        assert_eq!(selection.fit(Feature::Tts).len(), 1);
+        selection.validate(Feature::Tts).unwrap();
+        assert_eq!(selection.single.runtime.as_deref(), Some("phonon-cpu"));
+        assert_eq!(selection.single.device, Device::Cpu);
+        assert_eq!(selection.languages["ar"], on_card("supertonic3"));
+        // An engine without a graphics card that is told to use one.
+        selection.single.device = Device::Gpu;
+        assert_eq!(selection.fit(Feature::Tts).len(), 1);
+        assert_eq!(selection.single.device, Device::Cpu);
+        assert!(selection.fit(Feature::Tts).is_empty());
     }
 
     #[test]

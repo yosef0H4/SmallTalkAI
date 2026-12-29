@@ -302,10 +302,7 @@ fn handle(operation: &str, body: Value, state: &Backend) -> Result<Value> {
                 _ => anyhow::bail!("Unknown feature"),
             };
             let model = body["model"].as_str().context("Missing model")?;
-            crate::modules::fit_computer()?;
-            crate::admin::select_model(feature, model)?;
-            // Use an installed or bundled runtime when there is one. Nothing is downloaded.
-            crate::modules::persist_auto_select(model)?;
+            crate::choose::select(feature, model)?;
             let _ = capture_request(state, ShellCommand::ReloadConfig);
             let config = AppConfig::load()?;
             crate::reader::phrase_sounds(&config);

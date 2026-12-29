@@ -7,6 +7,7 @@ use crate::still::{col, row};
 use crate::words::{self, fold, language, matches, own_name, t, with};
 use rune::{El, Tx};
 use serde_json::{json, Map, Value};
+use smalltalkai::places::{self, Place};
 use smalltalkai::subtitles::{LARGER, RECOMMENDED};
 use std::sync::LazyLock;
 
@@ -198,26 +199,6 @@ fn engine_name(engine: &str) -> &'static str {
         _ => "Sherpa ONNX",
     }
 }
-/// How a card or the processor works with an engine, after its name.
-fn way(backend: &str) -> &'static str {
-    match backend {
-        "vulkan" => "Vulkan",
-        // The engine that runs it. No browser is involved.
-        "webgpu" => "Dawn",
-        "cuda" => "CUDA",
-        _ => "CPU",
-    }
-}
-fn nvidia(s: &App) -> Option<String> {
-    let cards: Vec<_> = list(&s.modules["vulkan_adapters"])
-        .filter(|card| card["vendor_id"] == NVIDIA)
-        .collect();
-    if let [card] = cards[..] {
-        Some(text(card, "name").to_owned())
-    } else {
-        None
-    }
-}
 fn languages_of(model: &Value) -> String {
     let codes: Vec<&str> = list(&model["languages"])
         .filter_map(Value::as_str)
@@ -235,88 +216,17 @@ fn languages_of(model: &Value) -> String {
 
 // Devices
 
-struct Device {
-    /// "cpu", "cuda", "webgpu:0" or a Vulkan card's id.
-    id: String,
-    name: String,
-    runtime: String,
-    webgpu: Option<u64>,
-}
-/// Graphics built into the processor go by the processor's name.
-fn card_name(s: &App, card: &Value) -> String {
-    let own = s.modules["cpu_name"].as_str().filter(|_| card["kind"] == 2);
-    own.unwrap_or_else(|| card["name"].as_str().unwrap_or("GPU"))
-        .to_owned()
+fn dawn(s: &App) -> &Value {
+    s.adapters
+        .as_ref()
+        .map_or(&Value::Null, |all| &all["adapters"])
 }
 fn cards<'a>(s: &'a App, feature: &str) -> Vec<&'a Value> {
-    if speech(feature) {
-        list(&s.modules["vulkan_adapters"]).collect()
-    } else {
-        s.adapters
-            .as_ref()
-            .map(|all| {
-                list(&all["adapters"])
-                    .filter(|card| card["available"] == true)
-                    .collect()
-            })
-            .unwrap_or_default()
-    }
+    places::cards(&s.modules, dawn(s), kind(feature))
 }
 /// Where `engine` can run with the speech engines on this computer.
-fn devices(s: &App, feature: &str, engine: &str) -> Vec<Device> {
-    let find = |backends: &[&str]| {
-        backends.iter().find_map(|backend| {
-            runtimes(s, feature).find(|one| {
-                one["installed"] == true && one["engine"] == engine && one["backend"] == *backend
-            })
-        })
-    };
-    let device = |id: String, name: String, runtime: &Value, webgpu| Device {
-        id,
-        name: format!("{name} · {}", way(text(runtime, "backend"))),
-        runtime: text(runtime, "id").to_owned(),
-        webgpu,
-    };
-    let mut all = Vec::new();
-    if let Some(runtime) = find(&["cuda"]) {
-        all.push(device(
-            "cuda".into(),
-            nvidia(s).unwrap_or_else(|| "NVIDIA".into()),
-            runtime,
-            None,
-        ));
-    }
-    if let Some(runtime) = find(&["vulkan", "webgpu"]) {
-        for card in cards(s, feature) {
-            let index = card["index"].as_u64();
-            let id = index.map_or_else(
-                || text(card, "id").to_owned(),
-                |index| format!("webgpu:{index}"),
-            );
-            all.push(device(id, card_name(s, card), runtime, index));
-        }
-    }
-    // The Vulkan and CUDA dictation engines can also run on the processor.
-    if let Some(runtime) = find(&["cpu"]).or_else(|| {
-        if speech(feature) {
-            find(&["vulkan", "cuda"])
-        } else {
-            None
-        }
-    }) {
-        let mut cpu = device(
-            "cpu".into(),
-            s.modules["cpu_name"].as_str().unwrap_or("CPU").to_owned(),
-            runtime,
-            None,
-        );
-        cpu.name = s.modules["cpu_name"]
-            .as_str()
-            .map_or_else(|| "CPU".into(), |name| format!("{name} · CPU"));
-        // Phones run these models faster on the processor.
-        all.insert(if phone() { 0 } else { all.len() }, cpu);
-    }
-    all
+fn devices(s: &App, feature: &str, engine: &str) -> Vec<Place> {
+    places::places(&s.modules, dawn(s), kind(feature), engine, phone())
 }
 fn device_of(s: &App, feature: &str, binding: &Value) -> String {
     if listener(feature).is_some() {
@@ -328,12 +238,7 @@ fn device_of(s: &App, feature: &str, binding: &Value) -> String {
     let first = || {
         cards(s, feature)
             .first()
-            .map(|card| {
-                card["index"].as_u64().map_or_else(
-                    || text(card, "id").to_owned(),
-                    |index| format!("webgpu:{index}"),
-                )
-            })
+            .map(|card| places::card_id(card))
             .unwrap_or_default()
     };
     match text(runtime, "backend") {
@@ -1435,17 +1340,15 @@ fn listener_place(s: &App, feature: &str, file: &str) -> String {
     let engine = model(s, file)
         .map(|model| text(model, "engine"))
         .unwrap_or_default();
-    let places = devices(s, feature, engine);
     let own = s.get(listener(feature).expect("it listens"));
-    let on_cpu = own["device"] == "cpu";
-    let (runtime, card) = (&own["runtime"], &own["graphics_card"]);
-    places
-        .iter()
-        .filter(|one| (one.id == "cpu") == on_cpu)
-        .min_by_key(|one| (*runtime != *one.runtime, *card != *one.id))
-        .or(places.first())
-        .map(|one| one.id.clone())
-        .unwrap_or_default()
+    places::current(
+        &devices(s, feature, engine),
+        own["device"] == "cpu",
+        own["runtime"].as_str(),
+        own["graphics_card"].as_str(),
+    )
+    .map(|one| one.id.clone())
+    .unwrap_or_default()
 }
 /// The one model that is chosen still has to be downloaded.
 fn missing(s: &App, feature: &str) -> bool {

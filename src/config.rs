@@ -1465,9 +1465,12 @@ impl AppConfig {
                 }
             }
         }
-        let config = serde_json::to_value(Self::load()?)?;
+        Self::load()?;
         let raw = fs::read_to_string(Self::config_path())?;
-        let written = serde_json::from_str(raw.trim_start_matches('\u{feff}'))?;
+        let raw = raw.trim_start_matches('\u{feff}');
+        // As it is written, because what is corrected when it is loaded does exist.
+        let config = serde_json::to_value(serde_json::from_str::<Self>(raw)?)?;
+        let written = serde_json::from_str(raw)?;
         let mut unknown = Vec::new();
         compare(&written, &config, "", &mut unknown);
         Ok(unknown)
@@ -1541,8 +1544,17 @@ impl AppConfig {
         self.set(changes)
     }
 
-    /// Removes duplicates and stray spaces that have only one sensible meaning.
+    /// What the settings file asks for that cannot be, and what happens instead.
+    pub fn notes() -> Result<Vec<String>> {
+        let raw = fs::read_to_string(Self::config_path())?;
+        let mut written: Self = serde_json::from_str(raw.trim_start_matches('\u{feff}'))?;
+        Ok(written.reading.fit())
+    }
+
+    /// Removes duplicates and stray spaces that have only one sensible meaning, and gives models
+    /// an engine that can run them.
     fn tidy(&mut self) {
+        self.reading.fit();
         let mut modes = Vec::new();
         self.output.enabled_delivery_modes.retain(|mode| {
             let new = !modes.contains(mode);

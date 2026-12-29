@@ -108,6 +108,19 @@ pub enum AssetCommand {
         #[arg(long, value_parser = crate::own_models::ENGINES)]
         engine: Option<String>,
     },
+    /// Use a model that is downloaded, like choosing it in the app.
+    Use {
+        id: String,
+        #[arg(long = "for", value_enum)]
+        feature: Feature,
+        /// Where it runs: cpu, gpu, cuda, vulkan, dawn, or an id from "assets list". Without
+        /// it, the model stays where the last one ran, if it can.
+        #[arg(long, value_name = "PLACE")]
+        on: Option<String>,
+        /// Only for this language, such as ar, when each language has its own model.
+        #[arg(long)]
+        language: Option<String>,
+    },
     Remove {
         id: String,
     },
@@ -168,7 +181,7 @@ pub enum RemovableCredentialKind {
     Ocr,
 }
 
-#[derive(Debug, Clone, Copy, ValueEnum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum Feature {
     /// Voice typing
     Stt,
@@ -188,7 +201,7 @@ pub enum Feature {
 
 impl Feature {
     /// Whose words it listens to, if it listens all the time.
-    fn words(self) -> Option<crate::subtitles::Words> {
+    pub(crate) fn words(self) -> Option<crate::subtitles::Words> {
         match self {
             Self::Subtitles => Some(crate::subtitles::Words::Others),
             Self::LiveTalkHearing => Some(crate::subtitles::Words::Own),
@@ -309,7 +322,15 @@ fn config(command: ConfigCommand) -> Result<()> {
                 "these settings do not exist: {}",
                 unknown.join(", ")
             );
-            print(&json!({"ok": true, "path": path}))
+            let notes = AppConfig::notes()?;
+            for note in &notes {
+                eprintln!("warning: {note}");
+            }
+            let mut answer = json!({"ok": true, "path": path});
+            if !notes.is_empty() {
+                answer["warnings"] = json!(notes);
+            }
+            print(&answer)
         }
         ConfigCommand::Defaults => print(&serde_json::to_value(AppConfig::default())?),
     }
@@ -559,7 +580,7 @@ fn assets(command: AssetCommand) -> Result<()> {
                     &cancellation,
                     |_, _| {},
                 )?;
-                return print(&json!({"installed": id, "path": path}));
+                return print(&json!({"installed": id, "path": path, "hint": hint(&id)}));
             }
             let manager = crate::assets::Manager::default();
             let stopped = Arc::new(AtomicBool::new(false));
@@ -581,7 +602,7 @@ fn assets(command: AssetCommand) -> Result<()> {
                         return print(&json!({
                             "installed": id,
                             "directory": crate::assets::directory(&id),
-                            "hint": "Name it in the settings file to use it."
+                            "hint": hint(&id)
                         }));
                     }
                     "failed" => bail!("{}", progress.error),
@@ -604,8 +625,20 @@ fn assets(command: AssetCommand) -> Result<()> {
             let id = crate::own_models::add(feature, &path, engine.as_deref())?;
             print(&json!({
                 "added": id,
-                "hint": "Name it in the settings file to use it."
+                "hint": hint(&id)
             }))
+        }
+        AssetCommand::Use {
+            id,
+            feature,
+            on,
+            language,
+        } => {
+            let used = crate::choose::use_model(feature, &id, language.as_deref(), on.as_deref())?;
+            for warning in &used.warnings {
+                eprintln!("warning: {warning}");
+            }
+            print(&serde_json::to_value(used)?)
         }
         AssetCommand::Remove { id } => {
             if crate::own_models::is_folder(&id) {
@@ -617,6 +650,18 @@ fn assets(command: AssetCommand) -> Result<()> {
             }
             print(&json!({"removed": id}))
         }
+    }
+}
+
+/// What to do with something that was just installed.
+fn hint(id: &str) -> String {
+    let mut models = reader_core::routing::registry().models.into_iter();
+    if crate::models::is_model_filename(id) || models.any(|model| model.id == id) {
+        format!("\"assets use {id} --for ...\" starts using it.")
+    } else if id == crate::assets::NVIDIA_RUNTIME {
+        "\"assets use MODEL --for ... --on cuda\" runs a model with it.".into()
+    } else {
+        "The models that need it find it by themselves.".into()
     }
 }
 
@@ -671,6 +716,8 @@ fn models_for(feature: Feature) -> Result<Value> {
         }
     };
     let inventory = crate::modules::inventory(&config);
+    let here = crate::choose::Computer::new(inventory.clone(), feature);
+    let now = here.runs_on(&config, feature);
     let models = inventory["models"].as_array().into_iter().flatten();
     Ok(models
         .filter(|model| model["feature"] == kind)
@@ -687,7 +734,11 @@ fn models_for(feature: Feature) -> Result<Value> {
                     model["recommended"].clone()
                 },
                 "languages": model["languages"],
+                "can_run_on": here.names(model["engine"].as_str().unwrap_or_default()),
             });
+            if short["in_use"] == true && now.is_some() {
+                short["runs_on"] = json!(now);
+            }
             if model["own"] == true {
                 short["added_by_user"] = json!(true);
                 short["engine"] = model["engine"].clone();
@@ -712,77 +763,6 @@ fn install_job(jobs: Vec<crate::assets::Progress>, id: &str) -> Result<crate::as
     jobs.into_iter()
         .find(|job| job.job_id == id)
         .context("download job disappeared")
-}
-
-/// Uses a model for everything it can do. The engine stays if it can run the model.
-pub(crate) fn select_model(feature: Feature, model: &str) -> Result<()> {
-    use crate::config::{AppConfig, ModelSelectionMode};
-    use reader_core::routing::{self, SelectionMode};
-    let feature_id = match feature {
-        Feature::Stt | Feature::Subtitles | Feature::LiveTalkHearing => {
-            let file = crate::models::catalog_for_config(&AppConfig::load()?)
-                .into_iter()
-                .find(|item| item.file == model)
-                .map(|item| item.file)
-                .context("unknown STT model ID; use assets list")?;
-            return AppConfig::update(|config| {
-                if let Some(words) = feature.words() {
-                    let listener = words.of_mut(config);
-                    listener.model = Some(file);
-                    listener.runtime = None;
-                    return Ok(());
-                }
-                config.speech.selection_mode = ModelSelectionMode::SingleModel;
-                config.speech.single_model_filename = Some(file);
-                Ok(())
-            });
-        }
-        Feature::Tts | Feature::Say | Feature::LiveTalk => routing::Feature::Tts,
-        Feature::Ocr => routing::Feature::Ocr,
-    };
-    let registry = routing::registry();
-    let model = registry
-        .models
-        .iter()
-        .find(|m| m.id == model && m.feature == feature_id)
-        .context("unknown model ID for this feature; use assets list")?;
-    AppConfig::update(|config| {
-        let selection = match feature_id {
-            // Its first own voice starts from the ones that read aloud.
-            _ if matches!(feature, Feature::Say | Feature::LiveTalk) => {
-                let reading = &mut config.reading;
-                let usual = &reading.speech.selection;
-                let own = match feature {
-                    Feature::Say => &mut reading.say.selection,
-                    _ => &mut reading.live_talk.selection,
-                };
-                own.get_or_insert_with(|| usual.clone())
-            }
-            routing::Feature::Tts => &mut config.reading.speech.selection,
-            _ => &mut config.reading.ocr.selection,
-        };
-        selection.mode = SelectionMode::SingleModel;
-        let binding = &mut selection.single;
-        let before = binding.clone();
-        let runtime = before.runtime.clone().filter(|id| {
-            registry
-                .runtimes
-                .iter()
-                .any(|r| r.id == *id && r.feature == feature_id && r.engine == model.engine)
-        });
-        *binding = routing::Binding {
-            model: Some(model.id.clone()),
-            device: if before.runtime == runtime {
-                before.device
-            } else {
-                routing::Device::Cpu
-            },
-            webgpu_adapter: before.webgpu_adapter.filter(|_| before.runtime == runtime),
-            runtime,
-            ..Default::default()
-        };
-        Ok(())
-    })
 }
 
 #[cfg(test)]

@@ -62,6 +62,9 @@ pub fn run_media(command: MediaCommand) -> Result<()> {
     } else {
         None
     };
+    for note in crate::config::AppConfig::notes().unwrap_or_default() {
+        eprintln!("warning: {note}");
+    }
     let reader_data = crate::reader::data_dir();
     let profile = reader_data
         .parent()

@@ -529,6 +529,12 @@ impl AppConfig {
         .into_iter()
         .flatten()
     }
+    /// See [`crate::routing::Selection::fit`].
+    pub fn fit(&mut self) -> Vec<String> {
+        self.selections_mut()
+            .flat_map(|(feature, selection)| selection.fit(feature))
+            .collect()
+    }
     /// Whether the app has to make a microphone of its own.
     pub fn wants_microphone(&self) -> bool {
         [
@@ -855,8 +861,9 @@ impl ConfigStore {
             }
             Err(error) => return Err(error).context("reading config"),
         };
-        let file: File =
+        let mut file: File =
             serde_json::from_str(raw.trim_start_matches('\u{feff}')).context("parsing config")?;
+        file.reading.fit();
         file.reading.validate()?;
         Ok(file.reading)
     }

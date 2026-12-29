@@ -27,7 +27,7 @@ In PowerShell, use `&` before a quoted executable path. A command that fails has
 Every setting is in one JSON file. The running app reloads it when it is saved.
 
 1. `config path` prints where it is. `config defaults` shows every setting with its default value.
-2. Edit only the values that were asked for, and keep the rest of the file. A setting that is left out has its default value.
+2. Edit only the values that were asked for, and keep the rest of the file. A setting that is left out has its default value. To change a model or where it runs, use `assets use` instead, as below.
 3. Run `config check`. It names mistakes and settings that do not exist. Fix them before you report success.
 
 Subtitles are under `subtitles`, voice typing under `speech`, `output` and `cleanup`, shortcuts under `general`, reading aloud and image text under `reading`, the keyboard and subtitles in a VR headset under `vr` (`vr.enabled` turns them on; they need SteamVR). Keys for online services are never in this file: ask the user to enter them in Settings.
@@ -36,7 +36,9 @@ Subtitles are under `subtitles`, voice typing under `speech`, `output` and `clea
 
 - **See.** `assets list --for subtitles`, or `stt` (voice typing), `tts` (reading aloud), `ocr` (text in images). Prefer an installed one, then a recommended one in the user's language. Say how large a download is.
 - **Download.** `assets install <id>`. It returns when the model is ready, which can take minutes.
-- **Use.** Write its ID in the settings file: `subtitles.model`; `speech.language_models.<language>`, or `speech.single_model_filename` when `speech.selection_mode` is `single_model`. For the others, change the model under `reading.speech.selection` or `reading.ocr.selection`.
+- **Use.** `assets use <id> --for tts`, with the same names after `--for` as in the list, also `say` and `live-talk`. It chooses the engine. The answer says where the model runs, and its warnings belong in your reply.
+- **Processor or graphics card.** `can_run_on` in the list says where each model can run, such as `cuda`, `vulkan`, `dawn` or `cpu`. Add `--on <place>` only when the user has a wish. Where that is impossible, the model runs elsewhere and a warning says so. Phonon runs only on the processor.
+- **One language.** When each language has its own model, add `--language ar`. Without it, the model is used for every language.
 - **A file the user has.** `assets add <path> --for stt` (also `tts` or `ocr`) checks it, copies it and prints its ID. Speech takes a `.gguf` or a Whisper `.bin`; voices take a sherpa-onnx folder or archive; images take a folder with PaddleOCR `det`, `rec` and letter list. The app finds the right engine from the file. Only if it is wrong, write `"parakeet"` or `"crispasr"` under `speech.model_engines.<file name>`.
 - **Remove.** `assets remove <id>`, only when asked.
 

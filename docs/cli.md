@@ -158,11 +158,32 @@ Both `smalltalkai-ctl` and `smalltalkai-linux` have these commands. They start n
 smalltalkai-ctl assets list --for subtitles     also stt, tts, say or ocr
 smalltalkai-ctl assets install realtime_eou_120m-v1-q4_k.gguf
 smalltalkai-ctl assets install kokoro
+smalltalkai-ctl assets use kokoro --for tts     like choosing it in the app
+smalltalkai-ctl assets use kokoro --for tts --on cpu
 smalltalkai-ctl assets remove kokoro
 ```
 
 `assets list` without `--for` prints everything there is to install, with engines, dependencies and
-folders. Installing changes no settings. To use a model, write its ID in the settings file:
+folders. Installing changes no settings.
+
+`assets use` works like choosing a model in the app: it also picks the engine that the model needs.
+`--for` takes the same names as `assets list`. With `--on` you choose where the model runs. The list
+shows the places under `can_run_on`:
+
+| Place | Meaning |
+| --- | --- |
+| `cpu` | The processor |
+| `gpu` | The graphics card, in the way that comes first |
+| `cuda` | An NVIDIA card with NVIDIA's engine, which `assets install nvidia-runtime` downloads |
+| `vulkan` | Any graphics card, for voice typing and subtitles |
+| `dawn` | Any graphics card, for reading aloud and text in images |
+
+With several graphics cards, the list shows an ID for each, which `--on` takes too. Without `--on`, a
+model stays where the last one ran. When a model cannot run in a place, there is a warning and it
+runs elsewhere: Phonon, for example, runs only on the processor. `--language ar` changes the model of
+one language, when each language has its own.
+
+The same in the settings file, by model ID:
 
 | For | Setting |
 | --- | --- |
@@ -172,6 +193,9 @@ folders. Installing changes no settings. To use a model, write its ID in the set
 | Reading aloud | `reading.speech.selection` |
 | Type to talk | `reading.say.selection`; left out is the same as reading aloud |
 | Text in images | `reading.ocr.selection` |
+
+A model that is written beside an engine that cannot run it runs on the processor. `config check` and
+the `media` commands warn about that.
 
 An asset cannot be removed while it or one of its dependencies is assigned.
 

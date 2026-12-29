@@ -8,8 +8,11 @@ import java.io.Closeable
 import java.io.File
 import java.nio.ByteOrder
 
-/** Writes speech as a small .m4a with the phone's own AAC encoder. Any app can play or share it. */
-class AudioFile(target: File) : Closeable {
+/**
+ * Writes speech as a small .m4a with the phone's own AAC encoder. Any app can play or share it.
+ * The file has the rate of the first voice, or [least] when that is higher.
+ */
+class AudioFile(target: File, private val least: Int = 0) : Closeable {
     private val muxer = MediaMuxer(target.path, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
     private val info = MediaCodec.BufferInfo()
     private var codec: MediaCodec? = null
@@ -21,7 +24,7 @@ class AudioFile(target: File) : Closeable {
     private var resampled = 0
 
     fun write(from: Int, pcm: ShortArray) {
-        val encoder = codec ?: open(from)
+        val encoder = codec ?: open(maxOf(from, least))
         if (from != resampled) endOfRate(encoder)
         if (from == rate) return put(encoder, pcm)
         val active = resampler ?: Resampler(from, rate).also { resampler = it; resampled = from }

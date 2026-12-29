@@ -266,8 +266,9 @@ object Speaker {
         val prefs = Prefs(context)
         var own: ReaderWorker? = null
         try {
-            AudioFile(target).use { file ->
-                val plan = ReaderWorker.plan(context, JSONObject().put("text", text))
+            val plan = ReaderWorker.plan(context, JSONObject().put("text", text))
+            // The first of several voices may have a lower rate than the ones after it.
+            AudioFile(target, if (plan.getJSONArray("routes").length() > 1) 44_100 else 0).use { file ->
                 val total = plan.getJSONArray("units").length()
                 var part = -1
                 synthesize(context, plan, 0, 0, live, { own }, { route ->

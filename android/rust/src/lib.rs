@@ -425,7 +425,7 @@ pub extern "system" fn Java_ai_smalltalk_android_Native_resampler(
 
 #[no_mangle]
 pub extern "system" fn Java_ai_smalltalk_android_Native_resample(
-    mut env: JNIEnv,
+    env: JNIEnv,
     _class: JClass,
     resampler: jlong,
     sound: JFloatArray,

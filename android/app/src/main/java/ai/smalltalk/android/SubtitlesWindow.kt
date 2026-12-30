@@ -52,6 +52,8 @@ class SubtitlesWindow(context: Context, private val strings: Strings, private va
     private var text: StaticLayout? = null
     private var first = 0
     private var added = false
+    /** The height of one line. The layout has no space of its own above and below, which would move the words with every new line. */
+    private var line = 0
     /** The height with all lines. The first line has its place from the start, so the next ones do not move it. */
     private var full = 0
     /** How much of a line the text still has to go up. */
@@ -74,6 +76,7 @@ class SubtitlesWindow(context: Context, private val strings: Strings, private va
     fun look(next: JSONObject) {
         look = next
         ink.textSize = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, next.getInt("text_size").toFloat(), resources.displayMetrics)
+        line = ink.fontMetricsInt.run { descent - ascent }
         ink.color = next.getJSONArray("inks").getInt(0) or OPAQUE
         // The sizes of src/subtitles/panel.rs.
         val thick = maxOf(1f, ink.textSize * next.getInt("edge_size") / 100)
@@ -128,12 +131,12 @@ class SubtitlesWindow(context: Context, private val strings: Strings, private va
         if (words.isEmpty()) return hide()
         if (resizing) slide.end() else if (up != "0") slide.start()
         fun lay(words: CharSequence, paint: TextPaint) =
-            StaticLayout.Builder.obtain(words, 0, words.length, paint, room).setAlignment(Layout.Alignment.ALIGN_NORMAL).build()
+            StaticLayout.Builder.obtain(words, 0, words.length, paint, room).setAlignment(Layout.Alignment.ALIGN_NORMAL).setIncludePad(false).build()
         val laid = lay(words, ink)
         text = laid
         edge = if (look.getString("edge") == "outline") lay(words.toString(), outline) else null
         first = maxOf(0, laid.lineCount - most)
-        full = maxOf(laid.height - laid.getLineTop(first), (most * ink.fontSpacing).toInt()) + 2 * TOP
+        full = most * line + 2 * TOP
         val height = if (resizing) full else laid.height - laid.getLineTop(first) + 2 * TOP
         place.width = width
         place.height = height
@@ -227,11 +230,11 @@ class SubtitlesWindow(context: Context, private val strings: Strings, private va
             MotionEvent.ACTION_MOVE -> if (!pressed) grab?.let { from ->
                 val (x, y, apart, above) = fingers(event)
                 val (wide, high) = screen()
-                val lines = Math.round(from.lines + (above - from.high) / ink.fontSpacing).coerceIn(1, 8)
+                val lines = Math.round(from.lines + (above - from.high) / line).coerceIn(1, 8)
                 val width = (from.width + apart - from.wide).coerceIn(minOf(dp(120), wide).toFloat(), wide.toFloat())
                 val middle = (from.middle + x - from.x).coerceIn(width / 2, wide - width / 2)
                 // Taller and lower by the same amount, so that it grows around the fingers.
-                val bottom = (from.bottom + y - from.y + (lines - from.lines) * ink.fontSpacing / 2).coerceIn(0f, high.toFloat())
+                val bottom = (from.bottom + y - from.y + (lines - from.lines) * line / 2).coerceIn(0f, high.toFloat())
                 look.put("lines", lines).put("width", width * 100.0 / wide).put("x", middle * 100.0 / wide).put("y", bottom * 100.0 / high)
                 place()
             }

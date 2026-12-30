@@ -28,7 +28,7 @@ subtitles, in Settings or with a shortcut; unlock them in Settings or with a sho
 | One app | yes | yes | no |
 | Microphone | yes | yes | yes |
 
-On Android an app can refuse to be heard. Most video and music apps with protected content do,
+On Android an app can refuse to be heard. Chrome does, and most video and music apps with protected content,
 and so do calls. Choose the microphone for those.
 
 ## Model

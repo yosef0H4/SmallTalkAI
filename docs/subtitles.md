@@ -59,7 +59,8 @@ are those that Cohere Transcribe 2 gives:
 | Parakeet Realtime | 0.46 s | 0.21 s | 10.9 s | 140 MB |
 
 Earlybird's engine is part of the speech worker (`src/infer/earlybird.rs`) and uses one core. On the RTX 5080
-a step of 80 ms took 22 ms, about what one core needs (17 to 29 ms), so there is no version for graphics cards.
+a step of 80 ms took 22 ms, about what one core needed (17 to 29 ms), so there is no version for graphics cards.
+Since the table was made it became twice as fast: 16 seconds of a video take 3.9 seconds of one core, not 8.2.
 It answers with the whole line each time (`src/infer/rewritten.rs`). A line that goes on is cut at a short silence,
 since the work grows with its length.
 
@@ -87,6 +88,25 @@ Linux it is also twice as fast this way: 0.44 instead of 0.92 seconds for each s
 
 On a phone the library would start eight threads, wait for the slowest core and fall behind. The
 app gives it up to four (`PARAKEET_THREADS`) and keeps them on the fast cores.
+
+Earlybird took more work than that. On a phone it once fell so far behind that most words were wrong, for
+these reasons:
+
+- The Android library was built to be small, and then has no vector instructions. That alone made Earlybird
+  five times as slow. `android/build-apk.py` builds this part for speed, and stops if the instructions are missing.
+- Every step went through the whole line again. A word that has stayed the same for 1.2 seconds now stays until
+  the line ends, which leaves less than half of the work.
+- The weights were unpacked for exact sums. Now they stay in the 4 bits of the file, and `src/infer/sums.rs` adds
+  up whole numbers. Only the three layers that hear the sound itself are exact, as in
+  [the LiteRT version](https://huggingface.co/mlboydaisuke/Earlybird-29M-LiteRT): without that, words go missing.
+- A phone works on 160 ms of sound at a time, instead of 80.
+
+With 8 minutes of audiobooks (73 parts of LibriSpeech) 9.1% of the words were wrong while they were being
+written, and 9.8% before all this.
+
+The Android emulator on a PC translates every instruction for phones, so it says little about their speed. But a
+build that falls behind there is worth a look, and it must be the real APK: a library built for the PC's own
+processor hides mistakes of this kind. `llvm-mca -mcpu=neoverse-n2` estimates how long a loop takes on a phone.
 
 `models::streams` lists the models that hear each piece of sound once, 40 ms or longer, and answer
 with the new words or the line.

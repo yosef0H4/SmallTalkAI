@@ -136,10 +136,28 @@ def package_workers(abi: str, env: dict, strip: Path, jni: Path, cache: Path, qu
         run(strip, "--strip-all", "-o", jni / f"lib{name}.so", target / triple / "release" / name)
     triple = "aarch64-linux-android"
     # The engines are C++ libraries of their own, so this one can be built small: a third less to download.
+    # But not our own code: Earlybird is in it, which is five times as slow when built small. The last
+    # crate decides how all of it is put together, and only that step makes vector instructions.
     target = cache / "small"
     env.update(CARGO_TARGET_DIR=str(target), CARGO_PROFILE_RELEASE_OPT_LEVEL="s")
-    run("cargo", "ndk", "-t", "arm64-v8a", "-P", "29", "build", "--release", "--locked", "-p", "smalltalkai-android", cwd=ROOT, env=env)
-    run(strip, "--strip-unneeded", "-o", jni / "libsmalltalkai_android.so", target / triple / "release/libsmalltalkai_android.so")
+    run("cargo", "ndk", "-t", "arm64-v8a", "-P", "29", "build", "--release", "--locked", "-p", "smalltalkai-android",
+        "--config", "profile.release.package.smalltalkai.opt-level=3",
+        "--config", "profile.release.package.smalltalkai-android.opt-level=3", cwd=ROOT, env=env)
+    library = target / triple / "release/libsmalltalkai_android.so"
+    check_sums(strip.with_name(strip.name.replace("strip", "objdump")), library)
+    run(strip, "--strip-unneeded", "-o", jni / "libsmalltalkai_android.so", library)
+
+
+def check_sums(objdump: Path, library: Path) -> None:
+    """Without vector instructions Earlybird still works, but far too slowly for live text."""
+    names = subprocess.check_output([str(objdump.with_name(objdump.name.replace("objdump", "nm"))), str(library)], text=True)
+    names = [line.split()[-1] for line in names.splitlines() if re.search(r"5infer4sums(6attend|15multiply_packed|16multiply_exactly|4silu)5newer$", line)]
+    if len(names) != 4:
+        sys.exit(f"Earlybird's sums are not in {library}: {names}")
+    for name in names:
+        code = subprocess.check_output([str(objdump), "-d", f"--disassemble-symbols={name}", str(library)], text=True)
+        if len(re.findall(r"\bfml[as]\s+v\d+\.4s", code)) < 2:
+            sys.exit(f"{name} has no vector instructions, so Earlybird would be slow on phones")
 
 
 def read_json(path: Path):

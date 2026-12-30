@@ -3,11 +3,19 @@
 //!
 //! The engine is part of this program and runs on one core of the processor.
 use super::chunks::{append_chunk_text, pcm_energy, SAMPLE_RATE};
-use super::earlybird_network::{Line, Network, STEP};
+use super::earlybird_network::{Line, Network, Next, STEP};
 use super::rewritten::{same, Rewritten};
 use crate::transcript::{Segment, Transcript, Word};
 use anyhow::{Context, Result};
 use std::path::Path;
+
+/// The least new sound to work on. Twice as much is half the work, which a phone's battery is
+/// glad about, and hardly anybody sees the difference.
+const PIECE: usize = if cfg!(target_os = "android") {
+    2 * STEP
+} else {
+    STEP
+};
 
 const fn ms(milliseconds: usize) -> usize {
     SAMPLE_RATE as usize * milliseconds / 1000
@@ -54,11 +62,12 @@ impl Earlybird {
         loop {
             let heard = self.line.samples;
             let new = self.sound.len() - heard;
-            let new = if ends { new } else { new / STEP * STEP };
+            let new = if ends { new } else { new / PIECE * PIECE };
             if new > 0 {
                 let before = self.line.tokens.clone();
                 let sound = to_floats(&self.sound[heard..heard + new]);
-                self.network.step(&mut self.line, &sound, !ends);
+                let next = if ends { Next::Nothing } else { Next::Guess };
+                self.network.step(&mut self.line, &sound, next);
                 if self.line.tokens != before {
                     self.changed = self.line.samples;
                 }
@@ -133,7 +142,9 @@ impl Earlybird {
             let mut line = Line::default();
             let mut ends: Vec<(String, usize)> = Vec::new();
             for sound in part.chunks(LISTEN) {
-                self.network.step(&mut line, &to_floats(sound), false);
+                let last = line.samples + sound.len() == part.len();
+                let next = if last { Next::Nothing } else { Next::More };
+                self.network.step(&mut line, &to_floats(sound), next);
                 let text = self.network.text(line.tokens.iter().copied());
                 let last = ends.len();
                 let words = text.split_whitespace().enumerate().map(|(at, word)| {
@@ -178,7 +189,7 @@ impl Network {
     /// The text of sound that is all there.
     fn write_once(&self, sound: &[f32]) -> String {
         let mut line = Line::default();
-        self.step(&mut line, sound, false);
+        self.step(&mut line, sound, Next::Nothing);
         self.text(line.tokens.iter().copied()).trim().to_owned()
     }
 }

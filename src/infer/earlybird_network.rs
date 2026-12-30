@@ -3,7 +3,7 @@
 //!
 //! It does the same as the `earlybird.py` that comes with the model (MIT). It is so small that
 //! one core is enough, and that a graphics card is hardly quicker.
-use super::sums::{add_chances, attend, even_out, gelu, largest, multiply, silu, Weights, GROUP};
+use super::sums::{add_chances, attend, even_out, gelu, largest, silu, Weights, BLOCK, GROUP};
 use anyhow::{Context, Result};
 use serde_json::Value;
 use std::path::Path;
@@ -23,6 +23,9 @@ const KERNEL: usize = 5;
 /// Each encoder layer looks this many frames back, itself included, and this many ahead.
 const BACK: usize = 16;
 const AHEAD: [usize; 6] = [3, 3, 0, 0, 3, 3];
+/// A word that has not changed for this many samples stays until the line ends. With more or
+/// less of it, as many words are right.
+const SETTLED: usize = 16 * 1200;
 const GUESSED_WORDS: usize = 2;
 /// Before this many samples there is nothing to write yet.
 const FIRST: usize = 16 * 240;
@@ -33,9 +36,9 @@ struct Layer {
 }
 impl Layer {
     fn of(&self, rows: &[f32]) -> Vec<f32> {
-        let height = self.weights.codes.len() / self.weights.width;
+        let height = self.weights.height();
         let mut out = vec![0.0; rows.len() / self.weights.width * height];
-        multiply(&self.weights, rows, &mut out);
+        self.weights.multiply(rows, &mut out);
         if !self.bias.is_empty() {
             for row in out.chunks_exact_mut(height) {
                 add(row, &self.bias);
@@ -203,16 +206,17 @@ impl<'a> Stored<'a> {
         let shape: Vec<usize> = shape.iter().filter_map(number).collect();
         let (count, height) = (shape.iter().product::<usize>(), shape[0]);
         let width = count / height;
-        let packed = self.bytes(&format!("{name}.q"), "U8")?;
-        let codes: Vec<u8> = match number(&about["bits"]) {
-            Some(4) => packed.iter().flat_map(|two| [two & 15, two >> 4]).collect(),
-            Some(8) => packed.to_vec(),
+        let codes = self.bytes(&format!("{name}.q"), "U8")?.to_vec();
+        let packed = match number(&about["bits"]) {
+            Some(4) => true,
+            Some(8) => false,
             other => anyhow::bail!("{name} has {other:?} bits"),
         };
         let scales = self.halves(&format!("{name}.s"))?;
         let zeros = self.halves(&format!("{name}.z"))?;
         anyhow::ensure!(
-            codes.len() == count
+            codes.len() == if packed { count / 2 } else { count }
+                && (!packed || width.is_multiple_of(BLOCK))
                 && number(&about["n"]) == Some(width)
                 && number(&about["group"]) == Some(GROUP)
                 && scales.len() == height * width.div_ceil(GROUP)
@@ -221,6 +225,7 @@ impl<'a> Stored<'a> {
         );
         Ok(Weights {
             codes,
+            packed,
             groups: scales.into_iter().zip(zeros).collect(),
             width,
         })
@@ -289,6 +294,15 @@ fn vocabulary(file: &Path) -> Result<Vec<Vec<u8>>> {
     Ok(all)
 }
 
+/// What comes after the sound of a step.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Next {
+    /// More sound. The model guesses the words in it.
+    Guess,
+    More,
+    Nothing,
+}
+
 /// One line of speech.
 pub struct Line {
     pub samples: usize,
@@ -300,9 +314,13 @@ pub struct Line {
     finished: [(Vec<f32>, usize); AHEAD.len() + 1],
     /// The finished sound for each decoder layer.
     sound: Vec<Keys>,
-    /// What the decoder read at the last step: the text, its end, and the guess.
+    /// What the decoder read at the last step: the text, its end, and the guess. And what it
+    /// remembers of that.
     written: Vec<usize>,
+    past: Vec<Keys>,
     pub tokens: Vec<usize>,
+    /// After how many samples each token got its place.
+    since: Vec<usize>,
     /// What may come next, and how likely that is.
     pub guess: Vec<(usize, f32)>,
 }
@@ -320,7 +338,9 @@ impl Default for Line {
             finished: Default::default(),
             sound: Vec::new(),
             written: Vec::new(),
+            past: Vec::new(),
             tokens: Vec::new(),
+            since: Vec::new(),
             guess: Vec::new(),
         }
     }
@@ -360,7 +380,7 @@ impl Network {
         });
         let words = file.layer("model.decoder.embed_tokens", false)?;
         anyhow::ensure!(
-            words.weights.codes.len() == VOCABULARY * WIDTH,
+            words.weights.height() == VOCABULARY && words.weights.packed,
             "another vocabulary"
         );
         Ok(Self {
@@ -571,8 +591,8 @@ impl Network {
         self.words.of(&self.decoded.of(&rows))
     }
 
-    /// Hears more of a line and writes it again.
-    pub fn step(&self, line: &mut Line, sound: &[f32], guess: bool) {
+    /// Hears more of a line and writes its end again, or all of it when this is the last of it.
+    pub fn step(&self, line: &mut Line, sound: &[f32], next: Next) {
         line.samples += sound.len();
         let (new, unsure) = self.encode(line, sound);
         let done = &mut line.finished[AHEAD.len()].1;
@@ -589,7 +609,7 @@ impl Network {
         for (old, new) in line.sound.iter_mut().zip(self.sound_keys(&unsure, done)) {
             old.add(new);
         }
-        self.write(line, guess);
+        self.write(line, next);
         line.sound.iter_mut().for_each(|keys| keys.truncate(done));
     }
 
@@ -598,28 +618,39 @@ impl Network {
         line.samples = samples;
         let frames = samples / (4 * FRAME);
         line.sound.iter_mut().for_each(|keys| keys.truncate(frames));
-        self.write(line, false);
+        self.write(line, Next::Nothing);
     }
 
     /// Writes the likeliest text for the sound, and then its guess.
     ///
     /// Most of it is what the last step wrote. So the decoder gets all of that at once, and
-    /// only goes token by token where it now says something else.
-    fn write(&self, line: &mut Line, guess: bool) {
+    /// only goes token by token where it now says something else. While the line goes on, the
+    /// decoder leaves alone what it has not changed for a while: that is most of the work.
+    fn write(&self, line: &mut Line, next: Next) {
         // Nobody says more tokens in this time.
         let most = line.samples * 13 / 32_000 + 4;
+        let settled = |since: &&usize| **since + SETTLED <= line.samples;
+        let sure = match next {
+            Next::Nothing => 0,
+            _ => line.since.iter().take_while(settled).count(),
+        };
+        let old = std::mem::take(&mut line.written);
+        let mut past = std::mem::take(&mut line.past);
+        past.resize(self.decoder.len(), Keys::default());
+        past.iter_mut().for_each(|keys| keys.truncate(sure));
         let mut writer = Writer {
             model: self,
             sound: &line.sound,
-            past: vec![Keys::default(); self.decoder.len()],
-            old: std::mem::take(&mut line.written),
-            asked: Vec::new(),
+            past,
+            asked: old[..sure].to_vec(),
+            old,
             scores: Vec::new(),
-            used: 0,
+            used: sure,
         };
-        line.tokens.clear();
+        let before = line.tokens.clone();
+        line.tokens.truncate(sure);
         line.guess.clear();
-        let mut token = BEGIN;
+        let mut token = line.tokens.last().copied().unwrap_or(BEGIN);
         while line.tokens.len() < most {
             token = likeliest(writer.after(token));
             if token == END {
@@ -627,7 +658,11 @@ impl Network {
             }
             line.tokens.push(token);
         }
-        if guess && token == END {
+        let same = before.iter().zip(&line.tokens);
+        let same = same.take_while(|(old, new)| old == new).count();
+        line.since.truncate(same);
+        line.since.resize(line.tokens.len(), line.samples);
+        if next == Next::Guess && token == END {
             let mut words = 0;
             for _ in 0..4 * GUESSED_WORDS + 2 {
                 let scores = writer.after(token);
@@ -642,6 +677,7 @@ impl Network {
             }
         }
         line.written = writer.asked;
+        line.past = writer.past;
     }
 }
 

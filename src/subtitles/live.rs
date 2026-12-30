@@ -22,8 +22,10 @@ const FIRST_PASS: usize = ms(700);
 const NEXT_PASS: usize = ms(300);
 /// A streaming model gets sound in pieces of at least this length.
 const PIECE: usize = ms(40);
-/// A word that a model has not changed for this long while it wrote its line again.
+/// A word that a model has not changed for this long while it wrote its line again is settled.
 const STEADY: usize = ms(400);
+/// More words than these never stay open, so nothing changes far behind what is being said.
+const OPEN: usize = 4;
 const PAUSE: usize = ms(600);
 /// A line without a pause is cut near here, where it is quietest.
 const LONGEST: usize = ms(8_000);
@@ -61,6 +63,39 @@ enum End {
     Cut,
 }
 
+/// A word that the model may still change.
+#[derive(Debug)]
+struct Open {
+    shown: String,
+    newest: String,
+    /// How long it has been the same.
+    steady: usize,
+}
+impl Open {
+    fn next(old: Option<Self>, word: &str, length: usize) -> Self {
+        let newest = word.to_owned();
+        let Some(old) = old else {
+            return Self {
+                shown: newest.clone(),
+                newest,
+                steady: 0,
+            };
+        };
+        let stays = same(&old.newest, word);
+        Self {
+            // Often the model changes its mind for one step only, so a change shows once it stays.
+            // Another dot or capital is not worth a flicker.
+            shown: if stays && !same(&old.shown, word) {
+                newest.clone()
+            } else {
+                old.shown
+            },
+            newest,
+            steady: if stays { old.steady + length } else { 0 },
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct Live {
     /// The model takes pieces, see [`Self::take_piece`].
@@ -86,8 +121,8 @@ pub struct Live {
     done: String,
     settled: Vec<String>,
     unsure: Vec<String>,
-    /// The words of a line that is written again and again, and how long each has been the same.
-    rewritten: Vec<(String, usize)>,
+    /// The words after the settled ones, of a line that is written again and again.
+    open: Vec<Open>,
     behind: bool,
     /// For live talking: the words that settled since they were last taken, and whether a line
     /// ended with them. None when nobody takes them.
@@ -186,49 +221,49 @@ impl Live {
         self.took(length, end, !text.trim().is_empty());
     }
 
-    /// Shows what a model now thinks of the line. Returns whether that is something else.
+    /// Shows what a model now thinks of the line. Returns whether that is something else. Settled
+    /// words stay as they are, since a change there costs a reader more than a wrong word.
     fn rewrite(&mut self, new: &Rewritten, length: usize, end: End) -> bool {
-        let old = std::mem::take(&mut self.rewritten);
-        let line = words(&new.line);
-        let done = words(&new.done);
-        let changed = !old.iter().map(|word| &word.0).eq(done.iter().chain(&line));
-        if !done.is_empty() {
-            self.settle(&done);
-            self.end_line(false);
+        let mut line = words(&new.done);
+        let done = line.len();
+        line.extend(words(&new.line));
+        let from = after(&self.settled, &line);
+        let mut old = std::mem::take(&mut self.open).into_iter().map(Some);
+        let mut changed = old.len() != line.len() - from;
+        let mut open: Vec<Open> = Vec::new();
+        for word in &line[from..] {
+            let old = old.next().flatten();
+            changed |= old.as_ref().is_none_or(|old| old.newest != *word);
+            open.push(Open::next(old, word, length));
         }
+        let mut ready = if end == End::Pause {
+            open.len()
+        } else {
+            done.saturating_sub(from)
+        };
+        while open.len() > ready + OPEN || open.get(ready).is_some_and(|word| word.steady >= STEADY)
+        {
+            ready += 1;
+        }
+        let settled: Vec<String> = open.drain(..ready).map(|word| word.newest).collect();
+        self.tell(&settled.concat());
+        self.settled.extend(settled);
         if end == End::Pause {
-            self.settle(&line);
             self.end_line(true);
-            return changed;
+        } else if done > 0 {
+            // The model goes on with a new line, which may have settled words already.
+            let kept = (from + ready).saturating_sub(done).min(self.settled.len());
+            let kept = self.settled.split_off(self.settled.len() - kept);
+            self.end_line(false);
+            self.settled = kept;
         }
-        let old = old.into_iter().filter(|_| done.is_empty()).map(Some);
-        self.rewritten = line
-            .iter()
-            .zip(old.chain(std::iter::repeat(None)))
-            .map(|(word, old)| {
-                let steady = old.filter(|old| same(&old.0, word)).map(|old| old.1);
-                (word.clone(), steady.map_or(0, |steady| steady + length))
-            })
-            .collect();
-        // A word that was settled does not become unsure again.
-        let old = self.settled.len().min(line.len());
-        let steady = self.rewritten[old..].iter();
-        let steady = old + steady.take_while(|word| word.1 >= STEADY).count();
-        self.settle(&line[..steady]);
-        self.unsure = line.get(self.settled.len()..).unwrap_or_default().to_vec();
-        self.unsure
-            .extend(words(&format!("x {}", new.guess)).drain(1..));
+        self.unsure = open.iter().map(|word| word.shown.clone()).collect();
+        if end != End::Pause {
+            self.unsure
+                .extend(words(&format!("x {}", new.guess)).drain(1..));
+        }
+        self.open = open;
         changed
-    }
-    /// All settled words of the line. Those that were handed over already stay as they were.
-    fn settle(&mut self, words: &[String]) {
-        self.unsure.clear();
-        if self.fresh.is_none() {
-            self.settled.clear();
-        }
-        let new = words.get(self.settled.len()..).unwrap_or_default();
-        self.tell(&new.concat());
-        self.settled.extend_from_slice(new);
     }
 
     /// Lets go of the sound of a piece.
@@ -273,7 +308,7 @@ impl Live {
         self.done.clear();
         self.settled.clear();
         self.unsure.clear();
-        self.rewritten.clear();
+        self.open.clear();
         self.wordless = 0;
     }
 
@@ -436,7 +471,7 @@ impl Live {
             self.done.drain(..kept + end);
         }
         self.heard = 0;
-        self.rewritten.clear();
+        self.open.clear();
     }
 
     /// Sorts what is left after a line ended, now that the noise floor is known.
@@ -455,6 +490,38 @@ impl Live {
             self.forget_quiet();
         }
     }
+}
+
+/// Where a line goes on after the words that are settled, although the model may write some of
+/// those differently by now. It is the place up to which the letters are most alike.
+fn after(settled: &[String], line: &[String]) -> usize {
+    const LETTER: usize = 2;
+    /// For each word more or less.
+    const WORD: usize = 3;
+    fn letters(word: &str) -> impl Iterator<Item = char> + '_ {
+        let letters = word.chars().filter(|letter| letter.is_alphanumeric());
+        letters.flat_map(char::to_lowercase)
+    }
+    let old: Vec<char> = settled.iter().flat_map(|word| letters(word)).collect();
+    // How many letters differ between the line so far and each beginning of the settled words.
+    let mut row: Vec<usize> = (0..=old.len()).collect();
+    let mut best = (old.len() * LETTER + settled.len() * WORD, 0);
+    for (at, word) in line.iter().enumerate() {
+        for letter in letters(word) {
+            let mut corner = row[0];
+            row[0] += 1;
+            for (index, old) in old.iter().enumerate() {
+                let changed = corner + usize::from(*old != letter);
+                corner = row[index + 1];
+                row[index + 1] = changed.min(corner + 1).min(row[index] + 1);
+            }
+        }
+        let differs = row[old.len()] * LETTER + settled.len().abs_diff(at + 1) * WORD;
+        if differs <= best.0 {
+            best = (differs, at + 1);
+        }
+    }
+    best.1
 }
 
 /// Speech stands out from the quietest sound of the last seconds.
@@ -816,20 +883,74 @@ mod tests {
             next(400, answer("", "recognise beach,", "")),
             both("recognise", " beach,")
         );
-        // The last word was wrong, and a settled one stays settled when it changes.
+        // The last word was wrong, which shows once the model stays with it.
         assert_eq!(
-            next(80, answer("", "Wreck a nice", "beach")),
-            both("Wreck", " a nice beach")
+            next(80, answer("", "recognise peach", "")),
+            both("recognise", " beach,")
+        );
+        assert_eq!(
+            next(80, answer("", "Recognised peach and", "")),
+            both("recognise", " peach and")
+        );
+        assert_eq!(
+            next(80, answer("", "recognise beach and", "")),
+            both("recognise", " peach and")
         );
         // The model begins a new line, with nothing lost and nothing twice.
         assert_eq!(
-            next(80, answer("Wreck a nice beach", "to", "")),
-            both("Wreck a nice beach", " to")
+            next(80, answer("recognise a peach", "And to", "")),
+            both("recognise a peach", " And to")
         );
         live.push(&quiet(700));
         assert!(live.take_piece().unwrap().1);
-        live.wrote(&answer("", "today.", ""));
-        assert_eq!(live.caption().settled, "Wreck a nice beach today.\n");
+        live.wrote(&answer("", "And today.", ""));
+        assert_eq!(live.caption().settled, "recognise a peach And today.\n");
+    }
+
+    /// What the model wrote about a video, where settled words went back and forth for seconds.
+    #[test]
+    fn settled_words_never_change_and_only_the_newest_stay_open() {
+        let mut live = Live::new(true);
+        let mut settled = String::new();
+        for line in [
+            "the import duty,",
+            "the import duty, even",
+            "the import duty, even the car",
+            "the import-unity, even the car that",
+            "the import-ut, even the car that delivered it",
+            "the import duty, even a car that delivered it to my",
+            "The import-ut, even the car that delivered it to my door.",
+            "the import-unity, even the car that delivered it to my door. How",
+        ] {
+            live.push(&speech(200));
+            live.take_piece().unwrap();
+            live.wrote(&answer("", line, ""));
+            let caption = live.caption();
+            assert!(caption.settled.starts_with(&settled), "{caption:?}");
+            assert!(words(&caption.unsure).len() <= OPEN, "{caption:?}");
+            settled = caption.settled;
+        }
+        live.push(&quiet(700));
+        live.take_piece().unwrap();
+        let line = "The import-unity, even the car that delivered it to my door. How?";
+        live.wrote(&answer("", line, ""));
+        assert_eq!(
+            live.caption().settled,
+            "the import duty, even the car that delivered it to my door. How?\n"
+        );
+    }
+
+    #[test]
+    fn the_line_goes_on_where_the_settled_words_end() {
+        let place = |settled: &str, line: &str| after(&words(settled), &words(line));
+        assert_eq!(place("", "one two"), 0);
+        assert_eq!(place("the import duty,", "the import-unity, even the"), 2);
+        assert_eq!(place("I", "Ice screen for you"), 1);
+        assert_eq!(
+            place("twisted strategy a", "twisted strategy are Chinese"),
+            3
+        );
+        assert_eq!(place("and so on", "and"), 1);
     }
 
     #[test]

@@ -8,6 +8,7 @@ use anyhow::Result;
 use smalltalkai::config::AppConfig;
 use smalltalkai::subtitles::live::Caption;
 use smalltalkai::subtitles::panel::Look;
+use smalltalkai::subtitles::rows::Rows;
 use smalltalkai::subtitles::window::render;
 use smalltalkai::subtitles::Words;
 
@@ -25,6 +26,7 @@ pub struct Captions {
     panel: Panel,
     follow: Follow,
     caption: Caption,
+    rows: Rows,
     look: Look,
     moving: bool,
     pixels: Vec<u32>,
@@ -41,11 +43,11 @@ fn look(config: &AppConfig, words: Words) -> Look {
         ..Look::new(subtitles, "")
     }
 }
-/// The words at the lower edge of the panel, so they do not jump when a line is added.
-fn paint(caption: &Caption, look: &Look, into: &mut Vec<u32>) -> bool {
+/// All lines have their place at the lower edge of the panel, so no word jumps when one is added.
+fn paint(rows: &mut Rows, caption: &Caption, look: &Look, into: &mut Vec<u32>) -> bool {
     into.clear();
     into.resize((WIDE * HIGH) as usize, 0);
-    let Some((wide, high, pixels)) = render(caption, look, WIDE as i32, false) else {
+    let Some((wide, high, pixels)) = render(rows, caption, look, WIDE as i32, false) else {
         return false;
     };
     let skipped = high.saturating_sub(HIGH);
@@ -73,6 +75,7 @@ impl Captions {
             panel: Panel::new(vr, card, overlay, (WIDE, HIGH), 10)?,
             follow: Follow::default(),
             caption: Caption::default(),
+            rows: Rows::default(),
             look: look(config, words),
             moving: false,
             pixels: Vec::new(),
@@ -101,7 +104,7 @@ impl Captions {
         self.redraw(vr, card)
     }
     fn redraw(&mut self, vr: &OpenVr, card: &Card) -> Result<()> {
-        if !self.caption.is_empty() && paint(&self.caption, &self.look, &mut self.pixels) {
+        if paint(&mut self.rows, &self.caption, &self.look, &mut self.pixels) {
             self.panel.draw(vr, card, &self.pixels, (0, HIGH))?;
         } else {
             self.panel.show(vr, false)?;
@@ -123,7 +126,7 @@ impl Captions {
             self.follow = Follow::default();
         }
         let far = config.vr.subtitles_distance as f32 / 100.0;
-        // The last line stays at this height, and more lines grow upwards from it.
+        // The last line is at this height, and the others are above it.
         let half =
             WIDTH * config.vr.subtitles_size as f32 / 100.0 * HIGH as f32 / WIDE as f32 / 2.0;
         let height = config.vr.subtitles_height as f32
@@ -147,7 +150,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_new_line_does_not_move_the_last_one() {
+    fn a_new_line_does_not_move_the_first_one() {
         let look = look(&AppConfig::default(), Words::Others);
         let rows = |text: &str| {
             let caption = Caption {
@@ -155,7 +158,7 @@ mod tests {
                 unsure: String::new(),
             };
             let mut pixels = Vec::new();
-            assert!(paint(&caption, &look, &mut pixels));
+            assert!(paint(&mut Rows::default(), &caption, &look, &mut pixels));
             let drawn: Vec<usize> = pixels
                 .chunks(WIDE as usize)
                 .enumerate()
@@ -167,10 +170,10 @@ mod tests {
         let one = rows("hello there");
         let two = rows(&"hello there ".repeat(6));
         assert!(
-            two.0 + 30 < one.0,
+            one.1 + 30 < two.1,
             "there is no second line: {one:?} {two:?}"
         );
-        assert!(one.1.abs_diff(two.1) <= 12, "{one:?} {two:?}");
-        assert!(one.1 as u32 > HIGH - 60);
+        assert!(one.0.abs_diff(two.0) <= 12, "{one:?} {two:?}");
+        assert!(two.1 as u32 > HIGH - 60);
     }
 }

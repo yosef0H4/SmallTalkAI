@@ -1,5 +1,6 @@
 package ai.smalltalk.android
 
+import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Canvas
@@ -19,7 +20,9 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.view.WindowManager.LayoutParams
+import android.view.animation.DecelerateInterpolator
 import org.json.JSONObject
+import kotlin.math.ceil
 
 /** The words over other apps. One finger moves them and two resize them. Once locked, touches go to the app below. */
 @SuppressLint("ViewConstructor", "ClickableViewAccessibility")
@@ -49,6 +52,15 @@ class SubtitlesWindow(context: Context, private val strings: Strings, private va
     private var text: StaticLayout? = null
     private var first = 0
     private var added = false
+    /** The height with all lines. The first line has its place from the start, so the next ones do not move it. */
+    private var full = 0
+    /** How much of a line the text still has to go up. */
+    private var below = 0f
+    private val slide = ValueAnimator.ofFloat(1f, 0f).apply {
+        duration = 200
+        interpolator = DecelerateInterpolator(1.5f)
+        addUpdateListener { below = it.animatedValue as Float; invalidate() }
+    }
 
     private val place = LayoutParams(0, 0, LayoutParams.TYPE_APPLICATION_OVERLAY, THROUGH, PixelFormat.TRANSLUCENT).apply {
         title = "SmallTalkAI subtitles"
@@ -104,25 +116,29 @@ class SubtitlesWindow(context: Context, private val strings: Strings, private va
     /** Lays out the newest lines and puts the window where the settings say, or away when there is nothing to show. */
     fun place() {
         if (look.length() == 0) return
-        val words = SpannableStringBuilder(if (unsure.isEmpty()) settled.trimEnd() else settled).append(unsure)
-        if (words.isEmpty()) words.append(status.ifEmpty { if (held) strings.t("android.subtitles.move") else "" })
-        else if (unsure.isNotEmpty()) words.setSpan(ForegroundColorSpan(look.getJSONArray("inks").getInt(1) or OPAQUE), words.length - unsure.length, words.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-        if (words.isEmpty()) return hide()
         val (wide, high) = screen()
         val width = (wide * look.getDouble("width") / 100).toInt().coerceIn(dp(120), maxOf(wide, dp(120)))
         val room = width - 2 * SIDE
+        val most = look.getInt("lines")
+        // Also without words, so that the next ones start from the beginning.
+        val (up, sure, open) = Native.subtitlesLines(settled, unsure, room, most) { ceil(ink.measureText(it)).toInt() }.split('\u0001')
+        val words = SpannableStringBuilder(sure).append(open)
+        if (words.isEmpty()) words.append(status.ifEmpty { if (held) strings.t("android.subtitles.move") else "" })
+        else if (open.isNotEmpty()) words.setSpan(ForegroundColorSpan(look.getJSONArray("inks").getInt(1) or OPAQUE), sure.length, words.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        if (words.isEmpty()) return hide()
+        if (resizing) slide.end() else if (up != "0") slide.start()
         fun lay(words: CharSequence, paint: TextPaint) =
             StaticLayout.Builder.obtain(words, 0, words.length, paint, room).setAlignment(Layout.Alignment.ALIGN_NORMAL).build()
         val laid = lay(words, ink)
         text = laid
         edge = if (look.getString("edge") == "outline") lay(words.toString(), outline) else null
-        first = maxOf(0, laid.lineCount - look.getInt("lines"))
-        val full = if (resizing) (look.getInt("lines") * ink.fontSpacing).toInt() else 0
-        val height = maxOf(laid.height - laid.getLineTop(first), full) + 2 * TOP
+        first = maxOf(0, laid.lineCount - most)
+        full = maxOf(laid.height - laid.getLineTop(first), (most * ink.fontSpacing).toInt()) + 2 * TOP
+        val height = if (resizing) full else laid.height - laid.getLineTop(first) + 2 * TOP
         place.width = width
         place.height = height
         place.x = (wide * look.getDouble("x") / 100 - width / 2).toInt().coerceIn(0, maxOf(0, wide - width))
-        place.y = (high * look.getDouble("y") / 100 - height).toInt().coerceIn(0, maxOf(0, high - height))
+        place.y = (high * look.getDouble("y") / 100 - full).toInt().coerceIn(0, maxOf(0, high - full))
         if (added) windows.updateViewLayout(this, place) else {
             windows.addView(this, place)
             added = true
@@ -131,6 +147,7 @@ class SubtitlesWindow(context: Context, private val strings: Strings, private va
     }
 
     private fun hide() {
+        slide.end()
         if (added) windows.removeView(this)
         added = false
     }
@@ -162,8 +179,10 @@ class SubtitlesWindow(context: Context, private val strings: Strings, private va
         val laid = text ?: return
         canvas.save()
         canvas.clipRect(0, 0, width, height)
-        canvas.translate(SIDE.toFloat(), (height - TOP - laid.height).toFloat())
-        canvas.clipRect(-SIDE, laid.getLineTop(first), width, laid.height + TOP)
+        val leaves = if (below > 0f && first > 0) 1 else 0
+        val top = laid.getLineTop(first)
+        canvas.translate(SIDE.toFloat(), TOP - top + below * (top - laid.getLineTop(first - leaves)))
+        canvas.clipRect(-SIDE, laid.getLineTop(first - leaves), width, laid.height + TOP)
         edge?.draw(canvas)
         laid.draw(canvas)
         canvas.restore()
@@ -182,7 +201,7 @@ class SubtitlesWindow(context: Context, private val strings: Strings, private va
             Math.abs(event.getRawX(one) - event.getRawX(two)), Math.abs(event.getRawY(one) - event.getRawY(two)))
     }
     private fun take(at: FloatArray) {
-        grab = Grab(at[0], at[1], at[2], at[3], place.width, look.getInt("lines"), place.x + place.width / 2f, (place.y + place.height).toFloat())
+        grab = Grab(at[0], at[1], at[2], at[3], place.width, look.getInt("lines"), place.x + place.width / 2f, (place.y + full).toFloat())
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -224,7 +243,7 @@ class SubtitlesWindow(context: Context, private val strings: Strings, private va
                 if (pressed) { if (onLock && event.actionMasked == MotionEvent.ACTION_UP) lock() } else {
                     val (wide, high) = screen()
                     fun percent(part: Double, of: Int) = Math.round(part * 1000.0 / of) / 10.0
-                    moved(JSONObject().put("x", percent(place.x + place.width / 2.0, wide)).put("y", percent((place.y + place.height).toDouble(), high))
+                    moved(JSONObject().put("x", percent(place.x + place.width / 2.0, wide)).put("y", percent((place.y + full).toDouble(), high))
                         .put("width", percent(place.width.toDouble(), wide).coerceIn(10.0, 100.0)).put("lines", look.getInt("lines")))
                 }
             }

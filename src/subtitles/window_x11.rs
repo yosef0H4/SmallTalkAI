@@ -9,7 +9,11 @@ use smithay_client_toolkit::reexports::calloop::{
     EventLoop, Interest, Mode, PostAction,
 };
 use std::os::fd::AsFd;
+use std::time::Duration;
 use x11rb::protocol::Event as X11;
+
+/// Between two pictures while the text goes up.
+const STEP: Duration = Duration::from_millis(16);
 
 #[derive(Default)]
 struct News {
@@ -39,7 +43,8 @@ pub(super) fn run(look: Look, commands: Channel<Command>, touched: &dyn Fn(Touch
     let mut stage = Stage::new(look, (0, 0));
     let mut news = News::default();
     while !news.exit {
-        events.dispatch(None, &mut news)?;
+        events.dispatch(stage.slides().then_some(STEP), &mut news)?;
+        let slides = stage.slides();
         let mut changed = !news.commands.is_empty();
         news.commands
             .drain(..)
@@ -50,6 +55,12 @@ pub(super) fn run(look: Look, commands: Channel<Command>, touched: &dyn Fn(Touch
             if !std::mem::take(&mut changed) {
                 break;
             }
+            stage.screen = layer.monitor()?.size;
+            stage.draw();
+            present(&mut layer, &mut stage)?;
+        }
+        if slides {
+            stage.slide();
             present(&mut layer, &mut stage)?;
         }
     }
@@ -82,8 +93,6 @@ fn pointer(layer: &Layer, stage: &mut Stage, touched: &dyn Fn(Touched)) -> Resul
 
 fn present(layer: &mut Layer, stage: &mut Stage) -> Result<()> {
     let monitor = layer.monitor()?;
-    stage.screen = monitor.size;
-    stage.draw();
     let buttons = stage.buttons();
     let origin = stage.origin;
     let Some(image) = &mut stage.image else {

@@ -7,6 +7,7 @@ pub mod live;
 #[cfg(any(windows, target_os = "linux"))]
 pub mod panel;
 pub mod pieces;
+pub mod rows;
 #[cfg(any(windows, target_os = "linux"))]
 mod service;
 #[cfg(any(windows, target_os = "linux"))]
@@ -107,7 +108,7 @@ pub fn choice(
 
 #[cfg(all(test, any(windows, target_os = "linux")))]
 mod tests {
-    use super::{live::Caption, panel::Look, window};
+    use super::{live::Caption, panel::Look, rows::Rows, window};
     use crate::config::SubtitleEdge as Edge;
 
     /// Set SUBTITLES_PICTURES to a folder to look at the result.
@@ -139,7 +140,8 @@ mod tests {
         ] {
             look.edge = edge;
             look.box_opacity = box_opacity;
-            let (width, height, pixels) = window::render(caption, &look, 760, unlocked).unwrap();
+            let (width, height, pixels) =
+                window::render(&mut Rows::default(), caption, &look, 760, unlocked).unwrap();
             assert_eq!(pixels.len(), (width * height) as usize);
             assert!(
                 pixels.iter().any(|pixel| pixel >> 24 == 255),
@@ -163,6 +165,8 @@ mod tests {
                 .save(std::path::Path::new(&folder).join(format!("{name}.png")))
                 .unwrap();
         }
-        assert!(window::render(&caption("", ""), &look, 760, false).is_none());
+        assert!(
+            window::render(&mut Rows::default(), &caption("", ""), &look, 760, false).is_none()
+        );
     }
 }

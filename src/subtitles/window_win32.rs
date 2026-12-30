@@ -3,9 +3,10 @@
 //! the subtitles. Both never take the keyboard, and sleep until something changes.
 use super::live::Caption;
 use super::panel::{
-    explains, finish, height_of, padding, shown, text_width, wrap, Grab, Handles, Line, Look, Part,
-    Place, Touched, BUTTON, SETTLED_MASK, UNSURE_MASK,
+    explains, finish, height_of, padding, shown, text_width, Grab, Handles, Look, Part, Place,
+    Touched, BUTTON, SETTLED_MASK, UNSURE_MASK,
 };
+use super::rows::{Rows, Slide};
 use crate::capture::overlay::{Bitmap, Event};
 use anyhow::{Context, Result};
 use std::cell::Cell;
@@ -15,6 +16,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use windows_sys::core::w;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
+use windows_sys::Win32::Graphics::Dwm::DwmFlush;
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::INFINITE;
@@ -198,6 +200,11 @@ struct Painter {
     bitmap: Bitmap,
     font: Font,
     line_height: i32,
+    rows: Rows,
+    slide: Slide,
+    /// How high the picture is, and how much of that is above the box, for a line that leaves it.
+    height: i32,
+    above: i32,
 }
 impl Painter {
     fn new(height: i32) -> Option<Self> {
@@ -205,6 +212,10 @@ impl Painter {
             bitmap: Bitmap::new()?,
             font: Font::new(height),
             line_height: 1,
+            rows: Rows::default(),
+            slide: Slide::default(),
+            height: 0,
+            above: 0,
         })
     }
     fn select(&mut self, height: i32) {
@@ -224,7 +235,7 @@ impl Painter {
         };
         size.cx
     }
-    /// Draws at `width` and returns the height it needed.
+    /// Draws at `width`.
     fn paint(
         &mut self,
         caption: &Caption,
@@ -232,7 +243,7 @@ impl Painter {
         dpi: u32,
         width: i32,
         held: bool,
-    ) -> Option<i32> {
+    ) -> Option<()> {
         self.select((look.text_size * dpi / 72) as i32);
         let mut metrics = TEXTMETRICW::default();
         unsafe { GetTextMetricsW(self.bitmap.dc, &mut metrics) };
@@ -240,11 +251,19 @@ impl Painter {
         let (pad_x, pad_y) = padding(line_height);
         self.line_height = line_height;
         let room = text_width(width, line_height);
-        let lines: Vec<Line> = wrap(caption, room, look.lines, |text| self.width(text));
-        let count = if held { look.lines } else { lines.len() }.max(1) as i32;
-        let height = count * line_height + 2 * pad_y;
-        // The words stay where they are when the pointer makes room for all lines.
-        let first = count - lines.len() as i32;
+        let mut rows = std::mem::take(&mut self.rows);
+        let up = rows.update(caption, room, look.lines, |text| self.width(text));
+        if held {
+            self.slide.stop();
+        } else if up > 0 && moves() {
+            self.slide.start();
+        }
+        let above = usize::from(self.slide.runs());
+        let lines = rows.newest(look.lines + above, |text| self.width(text));
+        self.rows = rows;
+        let above = lines.len().saturating_sub(look.lines) as i32 * line_height;
+        let count = if held { look.lines } else { lines.len() }.max(1);
+        let height = height_of(count, line_height);
         if !self.bitmap.reserve(width, height) {
             return None;
         }
@@ -255,7 +274,7 @@ impl Painter {
             canvas.stride
         };
         for (index, line) in lines.iter().enumerate() {
-            let y = pad_y + (first + index as i32) * line_height;
+            let y = pad_y + index as i32 * line_height;
             for run in &line.runs {
                 let text: Vec<u16> = run.text.encode_utf16().collect();
                 let mask = if run.unsure {
@@ -292,8 +311,22 @@ impl Painter {
             line_height,
             held,
         );
-        Some(height)
+        (self.height, self.above) = (height, above);
+        Some(())
     }
+}
+/// Whether the user lets windows move.
+fn moves() -> bool {
+    let mut moves = 1;
+    unsafe {
+        SystemParametersInfoW(
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            std::ptr::from_mut(&mut moves).cast(),
+            0,
+        );
+    }
+    moves != 0
 }
 
 #[derive(Clone, Copy)]
@@ -353,8 +386,8 @@ fn create_window(extra: u32) -> Result<HWND> {
     Ok(window)
 }
 
-/// Shows a picture above everything, also above what became topmost later, such as a game.
-fn put(window: HWND, bitmap: &Bitmap, at: (i32, i32), size: (i32, i32)) {
+/// Shows the part of a picture that begins at `from`.
+fn draw(window: HWND, bitmap: &Bitmap, at: (i32, i32), size: (i32, i32), from: i32) {
     let position = POINT { x: at.0, y: at.1 };
     let size = SIZE {
         cx: size.0,
@@ -374,11 +407,16 @@ fn put(window: HWND, bitmap: &Bitmap, at: (i32, i32), size: (i32, i32)) {
             &position,
             &size,
             bitmap.dc,
-            &POINT::default(),
+            &POINT { x: 0, y: from },
             0,
             &blend,
             ULW_ALPHA,
         );
+    }
+}
+/// Puts a window above everything, also above what became topmost later, such as a game.
+fn raise(window: HWND) {
+    unsafe {
         SetWindowPos(
             window,
             HWND_TOPMOST,
@@ -410,9 +448,10 @@ struct Shown {
     screen: Screen,
     painter: Option<Painter>,
     visible: bool,
-    /// Left edge, lower edge and width, and the height, in pixels of the screen.
+    /// Left edge, lower edge and width of the room for all lines, in pixels of the screen.
     at: (i32, i32, i32),
-    height: i32,
+    /// Upper left corner of the box, and its size. It has only the lines that there are.
+    area: ((i32, i32), (i32, i32)),
 }
 impl Shown {
     fn create(look: Look) -> Result<Self> {
@@ -438,14 +477,17 @@ impl Shown {
             painter: None,
             visible: false,
             at: (0, 0, 0),
-            height: 0,
+            area: ((0, 0), (0, 0)),
         })
     }
 
     fn run(mut self, commands: &Receiver<Command>, wake: &Event, touched: impl Fn(Touched)) {
         loop {
             // The words let the pointer through, so nobody tells when it is on them.
-            let wait = if self.visible && !self.look.locked {
+            let slides = self.painter.as_ref().is_some_and(|one| one.above > 0);
+            let wait = if slides {
+                0
+            } else if self.visible && !self.look.locked {
                 LOOK_AGAIN
             } else {
                 INFINITE
@@ -480,13 +522,7 @@ impl Shown {
                             part,
                             from: self.on_screen(at),
                             at: self.at,
-                            // Pulling starts with room for every line.
-                            height: match (part, &self.painter) {
-                                (Part::Resize, Some(one)) => {
-                                    height_of(self.look.lines, one.line_height)
-                                }
-                                _ => self.height,
-                            },
+                            height: self.full(),
                         })
                     }
                     None => {}
@@ -505,12 +541,34 @@ impl Shown {
                 self.screen = Screen::main();
                 changed = true;
             }
+            // At the end once more, without the line that left.
+            changed |= slides && self.painter.as_ref().is_some_and(|one| !one.slide.runs());
             let held = self.is_held();
             changed |= std::mem::replace(&mut self.held, held) != held;
             if changed {
                 self.present();
+            } else if slides {
+                self.slide();
+            }
+            if slides {
+                // Until the screen showed it.
+                unsafe { DwmFlush() };
             }
         }
+    }
+    /// How high the box is with all lines.
+    fn full(&self) -> i32 {
+        let line_height = self.painter.as_ref().map_or(1, |one| one.line_height);
+        height_of(self.look.lines, line_height)
+    }
+    fn slide(&mut self) {
+        let Some(painter) = &mut self.painter else {
+            return;
+        };
+        let (at, size) = self.area;
+        let from = painter.above - painter.slide.left(painter.above);
+        let at = (at.0 + self.screen.area.left, at.1 + self.screen.area.top);
+        draw(self.window, &painter.bitmap, at, size, from);
     }
 
     fn on_screen(&self, at: (i32, i32)) -> (i32, i32) {
@@ -535,12 +593,12 @@ impl Shown {
             return false;
         }
         let (x, y) = self.on_screen(at);
-        let (left, bottom, width) = self.at;
+        let ((left, top), (width, height)) = self.area;
         // The buttons are around the words, so the pointer needs a way to them.
         let near = self.side();
         self.visible
             && (left - near..left + width + near).contains(&x)
-            && (bottom - self.height - near..bottom + near).contains(&y)
+            && (top - near..top + height + near).contains(&y)
     }
 
     /// Follows the pointer with the button that is held.
@@ -591,23 +649,20 @@ impl Shown {
             return;
         };
         let resized = self.grab.is_some_and(|grab| grab.part == Part::Resize);
-        let Some(height) = painter.paint(&caption, &self.look, self.screen.dpi, width, resized)
-        else {
+        let painted = painter.paint(&caption, &self.look, self.screen.dpi, width, resized);
+        let height = painter.height - painter.above;
+        if painted.is_none() {
             self.painter = None;
             return;
-        };
-        let top = (bottom - height).max(0);
-        self.height = height;
-        let area = self.screen.area;
-        put(
-            self.window,
-            &painter.bitmap,
-            (left + area.left, top + area.top),
-            (width, height),
-        );
+        }
+        // The first line has its place from the start, so the next ones do not move it.
+        let top = (bottom - self.full()).max(0);
+        self.area = ((left, top), (width, height));
+        self.slide();
+        raise(self.window);
         self.visible = true;
         if self.held {
-            self.show_buttons((left, top), (width, height));
+            self.show_buttons(self.area.0, self.area.1);
         } else {
             unsafe { ShowWindow(self.buttons, SW_HIDE) };
         }
@@ -628,12 +683,9 @@ impl Shown {
         canvas.pixels.fill(0);
         handles.draw(canvas.pixels, canvas.stride);
         let area = self.screen.area;
-        put(
-            self.buttons,
-            &bitmap,
-            (at.0 + bounds.0 + area.left, at.1 + bounds.1 + area.top),
-            size,
-        );
+        let at = (at.0 + bounds.0 + area.left, at.1 + bounds.1 + area.top);
+        draw(self.buttons, &bitmap, at, size, 0);
+        raise(self.buttons);
     }
 }
 impl Drop for Shown {
@@ -645,8 +697,10 @@ impl Drop for Shown {
     }
 }
 
-/// Draws without a window: width, height and `0xAARRGGBB` premultiplied pixels.
+/// Draws without a window: width, height and `0xAARRGGBB` premultiplied pixels. It is as high as
+/// all lines, and nothing is where there are none yet.
 pub fn render(
+    rows: &mut Rows,
     caption: &Caption,
     look: &Look,
     width: i32,
@@ -654,16 +708,54 @@ pub fn render(
 ) -> Option<(u32, u32, Vec<u32>)> {
     let caption = shown(caption, look, held)?;
     let mut painter = Painter::new(16)?;
-    let height = painter.paint(&caption, look, 96, width, held)?;
+    std::mem::swap(rows, &mut painter.rows);
+    let painted = painter.paint(&caption, look, 96, width, held);
+    std::mem::swap(rows, &mut painter.rows);
+    painted?;
+    let (height, above) = (painter.height, painter.above);
+    let full = height_of(look.lines, painter.line_height);
     let stride = painter.bitmap.width as usize;
     let canvas = painter.bitmap.canvas();
-    let pixels = canvas.pixels.chunks(stride).take(height as usize);
-    Some((
-        width as u32,
-        height as u32,
-        pixels
-            .flat_map(|row| &row[..width as usize])
-            .copied()
-            .collect(),
-    ))
+    let lines = canvas.pixels.chunks(stride).take(height as usize);
+    let lines = lines.skip(above as usize);
+    let mut pixels: Vec<u32> = lines
+        .flat_map(|row| &row[..width as usize])
+        .copied()
+        .collect();
+    pixels.resize((width * full) as usize, 0);
+    Some((width as u32, full as u32, pixels))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_line_that_left_is_gone_after_the_slide() {
+        let look = Look {
+            lines: 2,
+            ..Look::new(&Default::default(), "")
+        };
+        let paint = |painter: &mut Painter, settled: &str| {
+            let caption = Caption {
+                settled: settled.into(),
+                unsure: String::new(),
+            };
+            painter.paint(&caption, &look, 96, 600, false).unwrap();
+            let size = 600 * painter.height as usize;
+            painter.bitmap.canvas().pixels[..size].to_vec()
+        };
+        let mut painter = Painter::new(16).unwrap();
+        paint(&mut painter, "going\ntwo");
+        paint(&mut painter, "going\ntwo\nthree");
+        if !moves() {
+            return assert_eq!(painter.above, 0);
+        }
+        assert_eq!(painter.above, painter.line_height);
+        std::thread::sleep(Duration::from_millis(250));
+        let after = paint(&mut painter, "going\ntwo\nthree");
+        assert_eq!(painter.above, 0);
+        let still = paint(&mut Painter::new(16).unwrap(), "two\nthree");
+        assert!(after == still);
+    }
 }

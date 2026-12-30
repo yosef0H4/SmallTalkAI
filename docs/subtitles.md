@@ -60,9 +60,26 @@ are those that Cohere Transcribe 2 gives:
 
 Earlybird's engine is part of the speech worker (`src/infer/earlybird.rs`) and uses one core. On the RTX 5080
 a step of 80 ms took 22 ms, about what one core needs (17 to 29 ms), so there is no version for graphics cards.
-It answers with the whole line each time (`src/infer/rewritten.rs`). A word counts as settled once it has been the
-same for 0.4 seconds; live talking says only settled words, as it cannot take them back. A line that goes on
-is cut at a short silence, since the work grows with its length.
+It answers with the whole line each time (`src/infer/rewritten.rs`). A line that goes on is cut at a short silence,
+since the work grows with its length.
+
+A word is settled once it has been the same for 0.4 seconds, or once four newer ones follow it. From then on it never
+changes, even when the model changes its mind, and live talking says it. A word that is still open changes
+only when the model writes the same twice in a row. With 4.5 minutes of a video and two audiobooks
+that left 8.8% wrong words, and 9.1% when everything could change, compared with Cohere Transcribe 2.
+
+## Lines
+
+`src/subtitles/rows.rs` decides for every platform which words are in which line. A line keeps beginning
+where it began, also when its words are taken back, so the text only ever scrolls up. The first line has its place at the top of
+the room for all lines, so a second one does not move it. The text goes up smoothly in 0.2 seconds, except
+in a headset or when animations are turned off in Windows or on the phone.
+
+This follows [Google's research on live captions](https://research.google/blog/modeling-and-improving-text-stability-in-live-captions):
+its readers preferred words that stay to words that are corrected, and 123 people found captions with steady lines
+and smooth scrolling easier to read and less tiring.
+
+## Speed
 
 Parakeet's library starts a thread for every core, and they stay busy between two pieces of sound:
 5.5 cores for the same speed. So its worker sets `OMP_WAIT_POLICY=PASSIVE` and keeps to two cores. On

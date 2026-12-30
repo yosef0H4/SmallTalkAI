@@ -11,7 +11,7 @@ use smithay_client_toolkit::reexports::calloop::{
 };
 use smithay_client_toolkit::reexports::calloop_wayland_source::WaylandSource;
 use smithay_client_toolkit::{
-    compositor::{CompositorHandler, CompositorState, Region},
+    compositor::{CompositorHandler, CompositorState, FrameCallbackData, Region},
     delegate_dispatch2, delegate_registry,
     output::{OutputHandler, OutputState},
     registry::{ProvidesRegistryState, RegistryState},
@@ -206,6 +206,12 @@ impl Shown {
             canvas[..length].copy_from_slice(&data[..length]);
         }
         layer.wl_surface().damage_buffer(0, 0, width, height);
+        if self.stage.slides() {
+            // The compositor tells when it is time for the next picture.
+            layer
+                .wl_surface()
+                .frame(&self.qh, FrameCallbackData(layer.wl_surface().clone()));
+        }
         let _ = buffer.attach_to(layer.wl_surface());
         layer.commit();
     }
@@ -342,7 +348,12 @@ impl CompositorHandler for Shown {
         _: wl_output::Transform,
     ) {
     }
-    fn frame(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: u32) {}
+    fn frame(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: u32) {
+        if self.stage.slides() {
+            self.stage.slide();
+            self.attach();
+        }
+    }
     fn surface_enter(
         &mut self,
         _: &Connection,

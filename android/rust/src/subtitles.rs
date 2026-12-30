@@ -1,9 +1,10 @@
 //! The shared subtitle engine (src/subtitles/live.rs) for the phone's subtitles process.
 use crate::{new_string, Engine, ENGINE};
-use jni::objects::{JClass, JShortArray};
+use jni::objects::{JClass, JObject, JShortArray, JString, JValue};
 use jni::sys::{jboolean, jint, jstring};
 use jni::JNIEnv;
 use smalltalkai::subtitles::live::{Caption, Live};
+use smalltalkai::subtitles::rows::Rows;
 use std::sync::{Mutex, PoisonError};
 use std::time::Instant;
 
@@ -93,6 +94,42 @@ pub extern "system" fn Java_ai_smalltalk_android_Native_subtitlesText(
         Some(text) => new_string(&mut env, &text),
         None => std::ptr::null_mut(),
     }
+}
+
+static ROWS: Mutex<Option<Rows>> = Mutex::new(None);
+
+/// Puts the words into lines no wider than `room`. `letters` measures a text. Answers by how many
+/// lines the text goes up, the settled words and the others, with "\u{1}" between them. One line
+/// more than `most` is there, for the one that leaves.
+#[no_mangle]
+pub extern "system" fn Java_ai_smalltalk_android_Native_subtitlesLines(
+    mut env: JNIEnv,
+    _class: JClass,
+    settled: JString,
+    unsure: JString,
+    room: jint,
+    most: jint,
+    letters: JObject,
+) -> jstring {
+    let mut text = |text: &JString| env.get_string(text).map(String::from).unwrap_or_default();
+    let caption = Caption {
+        settled: text(&settled),
+        unsure: text(&unsure),
+    };
+    let most = most.max(1) as usize;
+    let mut rows = ROWS.lock().unwrap_or_else(PoisonError::into_inner);
+    let rows = rows.get_or_insert_default();
+    let up = rows.update(&caption, room, most, |text| {
+        let measured = env.with_local_frame(4, |env| {
+            let text = env.new_string(text)?;
+            let text = [JValue::Object(&text)];
+            env.call_method(&letters, "wide", "(Ljava/lang/String;)I", &text)?
+                .i()
+        });
+        measured.unwrap_or(0)
+    });
+    let [settled, unsure] = rows.broken(most + 1);
+    new_string(&mut env, &format!("{up}\u{1}{settled}\u{1}{unsure}"))
 }
 
 /// Whether the model was too slow since the last call.

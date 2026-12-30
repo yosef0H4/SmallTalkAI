@@ -59,6 +59,10 @@ object Native {
     /** New text as settled words, "\u0001" and words that may still change; "\u0002" and an error; or null. */
     external fun subtitlesText(): String?
     external fun subtitlesBehind(): Boolean
+    /** Measures a text for [subtitlesLines]. */
+    fun interface Letters { fun wide(text: String): Int }
+    /** The words in lines: by how many the text goes up, the settled words and the others, with "\u0001" between them. */
+    external fun subtitlesLines(settled: String, unsure: String, room: Int, most: Int, letters: Letters): String
 }
 
 /** The text at [key], or nothing when it is missing or null. */

@@ -1,6 +1,6 @@
 Name:           smalltalkai
 Version:        0.3.1
-Release:        78%{?dist}
+Release:        79%{?dist}
 %global __provides_exclude_from ^/usr/lib/smalltalkai/.*\.so.*$
 # These dependencies ship inside each bundled runtime.
 %global __requires_exclude ^lib(onnxruntime|sherpa-onnx-c-api|ggml|ggml-base|ggml-cpu|ggml-vulkan|openblas|blas|gfortran|quadmath)[.]so([.][0-9]+)?[(]

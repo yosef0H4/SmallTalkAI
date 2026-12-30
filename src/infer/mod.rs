@@ -1,7 +1,11 @@
 pub mod chunks;
 pub mod crispasr;
+pub mod earlybird;
+mod earlybird_network;
 pub mod parakeet_native;
 pub mod protocol;
+pub mod rewritten;
+mod sums;
 pub(crate) use reader_core::processor;
 
 /// The builds of an engine's library `lib<name>-….so` that suit this phone's cores, best first.

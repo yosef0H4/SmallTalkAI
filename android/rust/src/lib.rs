@@ -16,6 +16,7 @@ use smalltalkai::infer::chunks::{
     transcribe_pcm_chunks, transcribe_remaining, warm_up,
 };
 use smalltalkai::infer::crispasr::CrispAsr;
+use smalltalkai::infer::earlybird::Earlybird;
 use smalltalkai::infer::parakeet_native::ParakeetNative;
 use smalltalkai::transcript::Transcript;
 use std::path::Path;
@@ -28,12 +29,14 @@ rune::android_main!(smalltalkai_settings::start);
 enum Engine {
     CrispAsr(CrispAsr),
     Parakeet(ParakeetNative),
+    Earlybird(Box<Earlybird>),
 }
 impl Engine {
     fn transcribe(&self, samples: &[i16]) -> anyhow::Result<String> {
         match self {
             Self::CrispAsr(engine) => engine.transcribe_pcm16_16k(samples),
             Self::Parakeet(engine) => engine.transcribe_pcm16_16k(samples),
+            Self::Earlybird(engine) => Ok(engine.transcribe_pcm16_16k(samples)),
         }
     }
 }
@@ -204,7 +207,10 @@ pub extern "system" fn Java_ai_smalltalk_android_Native_load(
         CrispAsr::load(runtime_path, model_path, use_gpu != 0, &language, threads)
             .map(Engine::CrispAsr)
     };
-    let loaded = if parakeet != 0 {
+    let loaded = if smalltalkai::models::is_earlybird(model_path) {
+        reader_core::processor::stay_on_fast_cores();
+        Earlybird::load(model_path).map(|engine| Engine::Earlybird(Box::new(engine)))
+    } else if parakeet != 0 {
         // Without this, Parakeet starts eight threads. They wait for the slowest core and for
         // each other, and live text then falls far behind. The library reads it when it loads.
         let threads = threads.unwrap_or_else(|| reader_core::processor::fast_cores().min(4));
@@ -312,6 +318,7 @@ fn transcribe_timed(engine: &Engine, samples: &[i16], one_shot: bool) -> anyhow:
         let part = match engine {
             Engine::CrispAsr(engine) => engine.transcribe(&pcm, true)?,
             Engine::Parakeet(engine) => engine.transcribe_timed(&pcm)?,
+            Engine::Earlybird(engine) => engine.transcribe_timed(&pcm),
         };
         let seconds = |at: usize| at as f64 / 16_000.0;
         whole.append(part, seconds(start), seconds(start + count));
@@ -366,7 +373,7 @@ pub extern "system" fn Java_ai_smalltalk_android_Native_transcribe(
     if timed != 0 {
         let ready = match engine {
             Engine::CrispAsr(engine) => engine.set_language(&language),
-            Engine::Parakeet(_) => Ok(()),
+            Engine::Parakeet(_) | Engine::Earlybird(_) => Ok(()),
         };
         let said = ready.and_then(|()| transcribe_timed(engine, &samples, one_shot != 0));
         return new_string(

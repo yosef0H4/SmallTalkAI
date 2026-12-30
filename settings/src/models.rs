@@ -8,7 +8,7 @@ use crate::words::{self, fold, language, matches, own_name, t, with};
 use rune::{El, Tx};
 use serde_json::{json, Map, Value};
 use smalltalkai::places::{self, Place};
-use smalltalkai::subtitles::{LARGER, RECOMMENDED};
+use smalltalkai::subtitles::{GUESSES, LARGER, RECOMMENDED};
 use std::sync::LazyLock;
 
 const NVIDIA: u64 = 0x10DE;
@@ -117,7 +117,9 @@ impl<'a> Family<'a> {
     fn recommended(&self) -> bool {
         self.models.iter().any(|model| {
             if self.subtitles {
-                model["id"] == RECOMMENDED || model["id"] == LARGER
+                [RECOMMENDED, GUESSES, LARGER]
+                    .iter()
+                    .any(|id| model["id"] == **id)
             } else {
                 model["recommended"] == true
             }
@@ -196,6 +198,7 @@ fn engine_name(engine: &str) -> &'static str {
         "parakeet" => "Parakeet",
         "paddleocr" => "PaddleOCR",
         "phonon" => "Phonon",
+        "earlybird" => "Earlybird",
         _ => "Sherpa ONNX",
     }
 }

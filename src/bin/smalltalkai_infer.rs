@@ -3,6 +3,7 @@ use clap::Parser;
 use smalltalkai::config::{InferenceDevice, LogLevel};
 use smalltalkai::infer::chunks::{transcribe_pcm_chunks, warm_up, SAMPLE_RATE};
 use smalltalkai::infer::crispasr::CrispAsr;
+use smalltalkai::infer::earlybird::Earlybird;
 use smalltalkai::infer::parakeet_native::ParakeetNative;
 use smalltalkai::infer::protocol::{read_frame, write_frame, Frame, MessageType};
 use smalltalkai::transcript::Transcript;
@@ -132,6 +133,7 @@ fn main() -> Result<()> {
                         Some(Engine::Parakeet(engine)) => {
                             engine.stream_pcm16_16k(&samples, ends, &args.language)?
                         }
+                        Some(Engine::Earlybird(engine)) => engine.stream_pcm16_16k(&samples, ends),
                         _ => anyhow::bail!("this model cannot stream"),
                     };
                     tracing::debug!(
@@ -207,6 +209,7 @@ fn apply_inference_device(device: &InferenceDevice) {
 enum Engine {
     Parakeet(ParakeetNative),
     CrispAsr(CrispAsr),
+    Earlybird(Box<Earlybird>),
 }
 
 impl Engine {
@@ -214,6 +217,7 @@ impl Engine {
         match self {
             Self::Parakeet(engine) => engine.transcribe_pcm16_16k(samples),
             Self::CrispAsr(engine) => engine.transcribe_pcm16_16k(samples),
+            Self::Earlybird(engine) => Ok(engine.transcribe_pcm16_16k(samples)),
         }
     }
 
@@ -223,6 +227,7 @@ impl Engine {
         match self {
             Self::Parakeet(engine) => engine.transcribe_timed(&pcm),
             Self::CrispAsr(engine) => engine.transcribe(&pcm, true),
+            Self::Earlybird(engine) => Ok(engine.transcribe_timed(&pcm)),
         }
     }
 }
@@ -230,6 +235,12 @@ impl Engine {
 fn ensure_engine(engine: &mut Option<Engine>, args: &Args) -> Result<()> {
     if engine.is_none() {
         tracing::info!(runtime = %args.runtime_dir.display(), model = %args.model_path.display(), "model load begin");
+        if smalltalkai::models::is_earlybird(&args.model_path) {
+            let loaded = Earlybird::load(&args.model_path)?;
+            *engine = Some(Engine::Earlybird(Box::new(loaded)));
+            tracing::info!(model = %args.model_path.display(), "model load end");
+            return Ok(());
+        }
         // Whoever started this chose the engine for the model already.
         let crispasr = smalltalkai::infer::crispasr::library_path(&args.runtime_dir).is_file();
         *engine = Some(match crispasr {

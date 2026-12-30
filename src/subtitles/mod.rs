@@ -71,6 +71,9 @@ impl Words {
 pub const RECOMMENDED: &str = "realtime_eou_120m-v1-q4_k.gguf";
 /// Also word by word, with many languages, and four times larger.
 pub const LARGER: &str = "nemotron-3.5-asr-streaming-0.6b-q4_k.gguf";
+/// English only. It writes a word while it is still being said and guesses the next, and
+/// corrects itself more than the others.
+pub const GUESSES: &str = "earlybird-29m-q4.safetensors";
 /// Models up to this size keep up on two threads.
 const SMALL_MODEL: u64 = 400 * 1024 * 1024;
 
@@ -88,7 +91,11 @@ pub fn choice(
     let size = std::fs::metadata(&path)
         .context("the model is missing")?
         .len();
-    let device = subtitles.device;
+    // Whatever the last model ran on.
+    let device = match crate::models::is_earlybird(&path) {
+        true => InferenceDevice::Cpu,
+        false => subtitles.device,
+    };
     let threads = if cfg!(target_os = "android") {
         // Its cores are slower, and live text cannot wait.
         Some(crate::infer::processor::fast_cores().min(4))

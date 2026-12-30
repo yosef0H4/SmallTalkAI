@@ -83,7 +83,7 @@ kept, and the new one gets a number.
 
 Not every model knows when a word was said. Moonshine and Qwen3-ASR, among others, give only
 the text: then the JSON file has no times, and captions cannot be saved. Cohere Transcribe 2, Parakeet,
-Whisper, Canary, Phonon-2, GigaAM and Nemotron give times. An online service is asked for them, and asked
+Earlybird, Whisper, Canary, Phonon-2, GigaAM and Nemotron give times. An online service is asked for them, and asked
 again without when it refuses.
 
 A long recording is cut at quiet places into pieces of up to 35 seconds. `--language` is for this

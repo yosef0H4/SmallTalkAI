@@ -55,6 +55,10 @@ The English Q8 model comes from
 The Windows Vulkan runtime is the official `mudler/parakeet.cpp` v0.5.0
 shared-library release.
 
+[Earlybird 29M](https://huggingface.co/sahilmahendrakar/Earlybird-29M) by Sahil Mahendrakar is downloaded when
+the user asks for it, MIT. It is Moonshine Streaming Tiny by Useful Sensors (Moonshine AI), MIT, trained further. The app's
+engine for it follows the `earlybird.py` published with the model.
+
 Optional voices are downloaded from their makers when the user asks for them, with their license:
 
 - [Phonon 31M English](https://huggingface.co/gradium/phonon-31m-en) and the

@@ -34,9 +34,12 @@ and so do calls. Choose the microphone for those.
 ## Model
 
 Any voice typing model works. The CPU is the starting choice for every model; the GPU is there
-for those who want it. Two are marked with a star, and both write each word as it is spoken:
+for those who want it. Three are marked with a star, and all write each word as it is spoken:
 
 - Parakeet Realtime EOU (129 MB), the first choice: English, no punctuation.
+- Earlybird 29M (18 MB): English, with punctuation. The soonest. It writes a word while it is still being
+  said, often guesses the next one, and corrects itself on the way. Weaker when other people talk in the
+  background. It always runs on the processor.
 - Nemotron 3.5 Streaming (718 MB): many languages, with punctuation. Best on a GPU.
 
 Measured on an i5-12600KF and an RTX 5080 with 28 seconds of clear speech (`tests/subtitles_live.rs`
@@ -47,6 +50,20 @@ with `SUBTITLES_REAL_TIME`). "Shows after" counts from the start of a word:
 | Parakeet Realtime, CPU | 0.37 s | 0.6 of a core | 154 MB |
 | Parakeet Realtime, GPU | 0.33 s | 0.1 of a core | 109 MB |
 
+Both small models with 22 seconds of audiobook speech, on the same processor. The start and end of each word
+are those that Cohere Transcribe 2 gives:
+
+| Model | Shows after the start | After the end | Processor time | Memory |
+| --- | --- | --- | --- | --- |
+| Earlybird | 0.19 s | 0.07 s before it | 5.6 s | 44 MB |
+| Parakeet Realtime | 0.46 s | 0.21 s | 10.9 s | 140 MB |
+
+Earlybird's engine is part of the speech worker (`src/infer/earlybird.rs`) and uses one core. On the RTX 5080
+a step of 80 ms took 22 ms, about what one core needs (17 to 29 ms), so there is no version for graphics cards.
+It answers with the whole line each time (`src/infer/rewritten.rs`). A word counts as settled once it has been the
+same for 0.4 seconds; live talking says only settled words, as it cannot take them back. A line that goes on
+is cut at a short silence, since the work grows with its length.
+
 Parakeet's library starts a thread for every core, and they stay busy between two pieces of sound:
 5.5 cores for the same speed. So its worker sets `OMP_WAIT_POLICY=PASSIVE` and keeps to two cores. On
 Linux it is also twice as fast this way: 0.44 instead of 0.92 seconds for each second of sound.
@@ -55,7 +72,7 @@ On a phone the library would start eight threads, wait for the slowest core and 
 app gives it up to four (`PARAKEET_THREADS`) and keeps them on the fast cores.
 
 `models::streams` lists the models that hear each piece of sound once, 40 ms or longer, and answer
-with the new words.
+with the new words or the line.
 
 Models that were not made for live text work too. For them `src/subtitles/live.rs` lets the model hear the
 current line again and again. A word is settled once two passes in a row agree on it, and a pause

@@ -66,6 +66,17 @@
       }
     },
     {
+      "id": "earlybird-cpu",
+      "feature": "stt",
+      "engine": "earlybird",
+      "backend": "cpu",
+      "label": "Earlybird · CPU",
+      "asset": "crispasr-cpu",
+      "platform_assets": {
+        "windows": "crispasr-cpu-windows"
+      }
+    },
+    {
       "id": "sherpa-cpu",
       "feature": "tts",
       "engine": "sherpa",

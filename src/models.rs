@@ -58,13 +58,24 @@ static CRISPASR_MODELS: LazyLock<Vec<CrispAsrModel>> = LazyLock::new(|| {
         .expect("validated CrispASR model catalog")
 });
 
+static EARLYBIRD_MODELS: LazyLock<Vec<CrispAsrModel>> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("../assets/catalog/earlybird-models.json"))
+        .expect("validated Earlybird model catalog")
+});
+const EARLYBIRD: &str = ".safetensors";
+
+/// Whether the engine of this app itself runs the model.
+pub fn is_earlybird(model: &Path) -> bool {
+    name_of(model).ends_with(EARLYBIRD)
+}
+
 /// The files that a model needs beside its own.
 pub fn parts(model: &Path) -> Vec<PathBuf> {
     let filename = model
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or_default();
-    let needed = match crispasr_model(filename) {
+    let needed = match with_languages(filename) {
         Some(model) => model.tokenizer.is_some(),
         None => crate::own_models::speech(model).is_some_and(|speech| speech.tokenizer),
     };
@@ -73,6 +84,12 @@ pub fn parts(model: &Path) -> Vec<PathBuf> {
     } else {
         Vec::new()
     }
+}
+
+/// A model of an engine other than Parakeet.
+fn with_languages(filename: &str) -> Option<&'static CrispAsrModel> {
+    let own = EARLYBIRD_MODELS.iter().find(|model| model.file == filename);
+    own.or_else(|| crispasr_model(filename))
 }
 
 fn crispasr_model(filename: &str) -> Option<&'static CrispAsrModel> {
@@ -84,6 +101,7 @@ fn crispasr_model(filename: &str) -> Option<&'static CrispAsrModel> {
 
 pub(crate) fn is_model_filename(filename: &str) -> bool {
     filename.ends_with(".gguf")
+        || filename.ends_with(EARLYBIRD)
         || (filename.ends_with(".bin") && !filename.ends_with(".tokenizer.bin"))
 }
 
@@ -97,6 +115,7 @@ pub fn streams(model: &Path) -> bool {
     ["realtime_eou", "nemotron-3.5-asr-streaming"]
         .iter()
         .any(|family| filename.starts_with(family))
+        || is_earlybird(model)
         || (!catalogued(filename)
             && crate::own_models::speech(model).is_some_and(|speech| speech.streams))
 }
@@ -108,12 +127,15 @@ fn name_of(model: &Path) -> &str {
         .unwrap_or_default()
 }
 fn catalogued(filename: &str) -> bool {
-    crispasr_model(filename).is_some() || PARAKEET_MODELS.iter().any(|model| model.file == filename)
+    with_languages(filename).is_some() || PARAKEET_MODELS.iter().any(|model| model.file == filename)
 }
 
 /// The engine that runs a model: the one in the settings, the catalog's, or what the file says.
 pub fn model_engine(speech: &crate::config::SpeechConfig, model: &Path) -> &'static str {
     let filename = name_of(model);
+    if is_earlybird(model) {
+        return "earlybird";
+    }
     let chosen = speech.model_engines.get(filename);
     if let Some(engine) = crate::own_models::ENGINES
         .into_iter()
@@ -169,7 +191,7 @@ pub fn transcription_language(
 pub fn pinned_model_sha256(filename: &str) -> Option<&'static str> {
     match filename {
         ENGLISH_PARAKEET_MODEL => Some(ENGLISH_Q8_SHA256),
-        _ => crispasr_model(filename)
+        _ => with_languages(filename)
             .or_else(|| PARAKEET_MODELS.iter().find(|model| model.file == filename))
             .map(|model| model.sha256.as_str()),
     }
@@ -208,6 +230,7 @@ pub fn catalog() -> Vec<ModelSpec> {
         .iter()
         .chain(COHERE_MODELS.iter())
         .chain(CRISPASR_MODELS.iter())
+        .chain(EARLYBIRD_MODELS.iter())
         .map(|model| ModelSpec {
             family: model.family.clone(),
             quant: model.quant.clone(),
@@ -470,7 +493,7 @@ where
     let dir = config.model_dir_path();
     fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
     let target = dir.join(&spec.file);
-    if let Some(tokenizer) = crispasr_model(filename).and_then(|model| model.tokenizer.as_ref()) {
+    if let Some(tokenizer) = with_languages(filename).and_then(|model| model.tokenizer.as_ref()) {
         download_from_url(
             &tokenizer.url,
             &tokenizer_path(&target),
@@ -834,6 +857,30 @@ mod tests {
     #[test]
     fn only_approved_names_are_downloadable() {
         assert!(find_by_file("..\\evil.gguf").is_none());
+    }
+
+    #[test]
+    fn earlybird_runs_on_its_own_engine_and_needs_its_words() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut config = AppConfig::default();
+        config.speech.model_dir = temp.path().display().to_string();
+        let file = crate::subtitles::GUESSES;
+        let model = temp.path().join(file);
+        fs::write(&model, b"fixture").unwrap();
+        assert!(installed_model_files(&config).is_empty());
+        fs::write(tokenizer_path(&model), b"fixture").unwrap();
+        assert_eq!(installed_model_files(&config), [file]);
+        assert!(streams(&model));
+        // Whatever the settings say about it.
+        let engines = &mut config.speech.model_engines;
+        engines.insert(file.into(), "crispasr".into());
+        let engine = model_engine(&config.speech, &model);
+        let runtimes = reader_core::routing::registry().runtimes;
+        let mut own = runtimes.iter().filter(|runtime| runtime.engine == engine);
+        assert_eq!(own.next().unwrap().backend, "cpu");
+        assert!(own.next().is_none());
+        assert_eq!(pinned_model_sha256(file).unwrap().len(), 64);
+        assert_eq!(transcription_language(&config.speech, "ar", &model), "auto");
     }
 
     #[test]

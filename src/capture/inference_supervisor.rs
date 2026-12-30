@@ -54,6 +54,11 @@ impl WorkerConfig {
         let own_device = (speech.selection_mode == ModelSelectionMode::FollowKeyboard)
             .then(|| speech.language_devices.get(language).copied())
             .flatten();
+        // Its engine only knows the processor, whatever the last model ran on.
+        let inference_device = match crate::models::is_earlybird(&model_path) {
+            true => InferenceDevice::Cpu,
+            false => own_device.unwrap_or(speech.inference_device),
+        };
         let executable = std::env::current_exe()
             .context("resolving current executable")?
             .with_file_name(format!("smalltalkai-infer{}", std::env::consts::EXE_SUFFIX));
@@ -71,7 +76,7 @@ impl WorkerConfig {
             model_path,
             log_path: AppConfig::infer_log_path(),
             log_level: config.diagnostics.log_level.clone(),
-            inference_device: own_device.unwrap_or(speech.inference_device),
+            inference_device,
             speech_language: language.to_owned(),
             idle_timeout: Duration::from_secs(speech.idle_worker_timeout_secs),
             shutdown_grace: Duration::from_millis(speech.worker_shutdown_grace_ms),

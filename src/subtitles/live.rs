@@ -1,11 +1,13 @@
 //! Turns a running sound into subtitles with any dictation model, on every platform.
 //!
-//! A streaming model gets each piece of sound once and answers with the new words. Any other
+//! A streaming model gets each piece of sound once and answers with the new words, or writes its
+//! line again and guesses the next words; there, a word is settled once it stays the same. Any other
 //! model hears the current line again and again; a word is settled once two passes in a row
 //! agree on it. A pause ends the line. Time is counted in samples, so a slow model gets fewer
 //! passes. If it still falls behind, old sound is skipped so that the text stays with what is
 //! being said now. Nothing runs while nobody speaks.
 use crate::infer::chunks::{pcm_energy, SAMPLE_RATE};
+use crate::infer::rewritten::{same, Rewritten};
 use std::time::Duration;
 
 const fn ms(milliseconds: usize) -> usize {
@@ -20,6 +22,8 @@ const FIRST_PASS: usize = ms(700);
 const NEXT_PASS: usize = ms(300);
 /// A streaming model gets sound in pieces of at least this length.
 const PIECE: usize = ms(40);
+/// A word that a model has not changed for this long while it wrote its line again.
+const STEADY: usize = ms(400);
 const PAUSE: usize = ms(600);
 /// A line without a pause is cut near here, where it is quietest.
 const LONGEST: usize = ms(8_000);
@@ -82,6 +86,8 @@ pub struct Live {
     done: String,
     settled: Vec<String>,
     unsure: Vec<String>,
+    /// The words of a line that is written again and again, and how long each has been the same.
+    rewritten: Vec<(String, usize)>,
     behind: bool,
     /// For live talking: the words that settled since they were last taken, and whether a line
     /// ended with them. None when nobody takes them.
@@ -152,11 +158,17 @@ impl Live {
         Some((self.pcm[..self.sorted].to_vec(), ends))
     }
 
-    /// Takes the words that the last piece added. A line break after them: the speaker finished.
+    /// Takes the answer to the last piece: the words it added, or the line as [`Rewritten`]. A
+    /// line break after added words: the speaker finished.
     pub fn wrote(&mut self, text: &str) {
         let Some((length, end)) = self.pass.take() else {
             return;
         };
+        if let Some(new) = Rewritten::parse(text) {
+            let changed = self.rewrite(&new, length, end);
+            self.took(length, end, changed);
+            return;
+        }
         let finished = text.ends_with('\n');
         let text = &*text.replace('\n', "");
         if let Some((_, ended)) = self.fresh.as_mut().filter(|_| finished) {
@@ -171,10 +183,60 @@ impl Live {
             self.settled.push(text.to_owned());
         }
         self.end_line(end == End::Pause);
+        self.took(length, end, !text.trim().is_empty());
+    }
+
+    /// Shows what a model now thinks of the line. Returns whether that is something else.
+    fn rewrite(&mut self, new: &Rewritten, length: usize, end: End) -> bool {
+        let old = std::mem::take(&mut self.rewritten);
+        let line = words(&new.line);
+        let done = words(&new.done);
+        let changed = !old.iter().map(|word| &word.0).eq(done.iter().chain(&line));
+        if !done.is_empty() {
+            self.settle(&done);
+            self.end_line(false);
+        }
+        if end == End::Pause {
+            self.settle(&line);
+            self.end_line(true);
+            return changed;
+        }
+        let old = old.into_iter().filter(|_| done.is_empty()).map(Some);
+        self.rewritten = line
+            .iter()
+            .zip(old.chain(std::iter::repeat(None)))
+            .map(|(word, old)| {
+                let steady = old.filter(|old| same(&old.0, word)).map(|old| old.1);
+                (word.clone(), steady.map_or(0, |steady| steady + length))
+            })
+            .collect();
+        // A word that was settled does not become unsure again.
+        let old = self.settled.len().min(line.len());
+        let steady = self.rewritten[old..].iter();
+        let steady = old + steady.take_while(|word| word.1 >= STEADY).count();
+        self.settle(&line[..steady]);
+        self.unsure = line.get(self.settled.len()..).unwrap_or_default().to_vec();
+        self.unsure
+            .extend(words(&format!("x {}", new.guess)).drain(1..));
+        changed
+    }
+    /// All settled words of the line. Those that were handed over already stay as they were.
+    fn settle(&mut self, words: &[String]) {
+        self.unsure.clear();
+        if self.fresh.is_none() {
+            self.settled.clear();
+        }
+        let new = words.get(self.settled.len()..).unwrap_or_default();
+        self.tell(&new.concat());
+        self.settled.extend_from_slice(new);
+    }
+
+    /// Lets go of the sound of a piece.
+    fn took(&mut self, length: usize, end: End, words: bool) {
         self.pcm.drain(..length);
         self.sorted = self.sorted.saturating_sub(length);
         self.wordless += length;
-        if !text.trim().is_empty() {
+        if words {
             self.wordless = 0;
         } else if self.wordless >= CLEAR_AFTER {
             self.clear();
@@ -211,6 +273,7 @@ impl Live {
         self.done.clear();
         self.settled.clear();
         self.unsure.clear();
+        self.rewritten.clear();
         self.wordless = 0;
     }
 
@@ -373,6 +436,7 @@ impl Live {
             self.done.drain(..kept + end);
         }
         self.heard = 0;
+        self.rewritten.clear();
     }
 
     /// Sorts what is left after a line ended, now that the noise floor is known.
@@ -447,15 +511,6 @@ pub(super) fn words(text: &str) -> Vec<String> {
 }
 pub(super) fn is_unspaced(character: char) -> bool {
     matches!(character as u32, 0x0E00..=0x0EFF | 0x1000..=0x109F | 0x1780..=0x17FF | 0x3040..=0x30FF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF)
-}
-fn same(left: &str, right: &str) -> bool {
-    let plain = |word: &str| {
-        word.chars()
-            .filter(|character| character.is_alphanumeric())
-            .flat_map(char::to_lowercase)
-            .collect::<String>()
-    };
-    plain(left) == plain(right)
 }
 fn tidy(text: &str) -> String {
     text.trim_start().replace("\n ", "\n")
@@ -735,6 +790,74 @@ mod tests {
         assert!(live.take_piece().is_none());
         live.push(&quiet(5_000));
         assert!(live.caption().is_empty() && !live.pending());
+    }
+
+    fn answer(done: &str, line: &str, guess: &str) -> String {
+        let (done, line, guess) = (done.into(), line.into(), guess.into());
+        Rewritten { done, line, guess }.to_text()
+    }
+
+    #[test]
+    fn a_line_that_is_written_again_corrects_itself_and_shows_the_guess() {
+        let mut live = Live::new(true);
+        let mut next = |sound: usize, text: String| {
+            live.push(&speech(sound));
+            live.take_piece().unwrap();
+            live.wrote(&text);
+            let caption = live.caption();
+            (caption.settled, caption.unsure)
+        };
+        let both = |settled: &str, unsure: &str| (settled.to_owned(), unsure.to_owned());
+        assert_eq!(
+            next(200, answer("", "Recognise", "speech")),
+            both("", "Recognise speech")
+        );
+        assert_eq!(
+            next(400, answer("", "recognise beach,", "")),
+            both("recognise", " beach,")
+        );
+        // The last word was wrong, and a settled one stays settled when it changes.
+        assert_eq!(
+            next(80, answer("", "Wreck a nice", "beach")),
+            both("Wreck", " a nice beach")
+        );
+        // The model begins a new line, with nothing lost and nothing twice.
+        assert_eq!(
+            next(80, answer("Wreck a nice beach", "to", "")),
+            both("Wreck a nice beach", " to")
+        );
+        live.push(&quiet(700));
+        assert!(live.take_piece().unwrap().1);
+        live.wrote(&answer("", "today.", ""));
+        assert_eq!(live.caption().settled, "Wreck a nice beach today.\n");
+    }
+
+    #[test]
+    fn live_talking_says_a_rewritten_word_once_and_only_when_it_is_steady() {
+        let mut live = Live::telling(true);
+        let mut next = |sound: Vec<i16>, text: String| {
+            live.push(&sound);
+            live.take_piece().unwrap();
+            live.wrote(&text);
+            live.take_fresh()
+        };
+        assert_eq!(
+            next(speech(200), answer("", "I scream", "now")),
+            (String::new(), false)
+        );
+        assert_eq!(
+            next(speech(400), answer("", "I screen for", "")),
+            (" I".into(), false)
+        );
+        assert_eq!(
+            next(speech(400), answer("", "Ice screen for you", "")),
+            (" screen for".into(), false)
+        );
+        // What was said stays said.
+        assert_eq!(
+            next(quiet(700), answer("", "Ice cream for you.", "")),
+            (" you.".into(), true)
+        );
     }
 
     #[test]

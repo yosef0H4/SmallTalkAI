@@ -1,0 +1,15 @@
+[
+  {
+    "file": "earlybird-29m-q4.safetensors",
+    "family": "Earlybird 29M",
+    "quant": "q4",
+    "size_mb": 18,
+    "languages": ["English (en)"],
+    "url": "https://huggingface.co/sahilmahendrakar/Earlybird-29M/resolve/b24d6bd6b92ab2a0ef31e438b775662d495c0860/earlybird.safetensors",
+    "sha256": "ef56c731f5270515e27f2fbd32a95b86b47b34874a58fccd1800d4f154695be2",
+    "tokenizer": {
+      "url": "https://huggingface.co/sahilmahendrakar/Earlybird-29M/resolve/b24d6bd6b92ab2a0ef31e438b775662d495c0860/tokenizer.json",
+      "sha256": "3f8d7c0b5de24149c35ed0a56d88af2ab2a2a0b6c25a90448efa802b074ab987"
+    }
+  }
+]

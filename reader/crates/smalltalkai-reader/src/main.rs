@@ -53,6 +53,7 @@ use reader_core::config::data_dir;
 use reader_core::config::SelectionCopyShortcut;
 use reader_core::config::{config_path, AppConfig, ConfigStore, PlaybackSettings, SpeechProvider};
 use reader_core::generation::{GenerationGate, WorkerIncarnation};
+use reader_core::one_time::ReadOptions;
 use reader_core::processing::ProcessingMode;
 use reader_core::resample::Resampler;
 use reader_core::text::{chunk_progress, plan_speech, SpeechUnit, MAX_TEXT_BYTES};
@@ -128,11 +129,13 @@ enum MediaRequest {
     Render {
         input: String,
         output: String,
-        processing_mode: Option<ProcessingMode>,
+        #[serde(flatten)]
+        options: ReadOptions,
     },
     Play {
         input: String,
-        processing_mode: Option<ProcessingMode>,
+        #[serde(flatten)]
+        options: ReadOptions,
     },
     Ocr {
         path: String,
@@ -145,7 +148,8 @@ enum LocalRequest {
     ReadStart {
         id: String,
         source: String,
-        processing_mode: Option<ProcessingMode>,
+        #[serde(flatten)]
+        options: ReadOptions,
     },
     ReadChunk {
         id: String,
@@ -169,7 +173,8 @@ enum LocalRequest {
     RenderFile {
         input: String,
         output: String,
-        processing_mode: Option<ProcessingMode>,
+        #[serde(flatten)]
+        options: ReadOptions,
     },
     OcrFile {
         path: String,
@@ -253,7 +258,7 @@ impl LocalReply {
 }
 #[derive(Debug)]
 struct Draft {
-    processing_mode: Option<ProcessingMode>,
+    options: ReadOptions,
     source: String,
     text: String,
     created: Instant,
@@ -269,6 +274,8 @@ struct Session {
     preparation: Arc<chunk_stream::Progress>,
     /// Where the sound of this text is kept, when it is said often.
     kept: Option<reader_core::phrases::Phrase>,
+    /// Also for going on after a pause, and for another sentence.
+    options: ReadOptions,
 }
 
 #[derive(Clone)]
@@ -840,10 +847,14 @@ impl App {
             repeat::RepeatPayload::Unavailable { reason } => {
                 bail!("the latest reader action cannot be repeated: {reason}")
             }
-            repeat::RepeatPayload::Text { source, text } => {
+            repeat::RepeatPayload::Text {
+                source,
+                text,
+                options,
+            } => {
                 let generation = self.begin_read_intent_with_pending(true)?;
                 self.show_hud();
-                self.start_text_at(source, text, generation)
+                self.start_text_with(source, text, generation, options)
             }
             repeat::RepeatPayload::Region { action, target } => {
                 if action == repeat::RegionAction::Copy {
@@ -1070,7 +1081,8 @@ impl App {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .clone()
                 .context("paused reading session expired")?;
-            let config = self.inner.store.load()?.routed(
+            let saved = self.inner.store.load()?.with(&session.options);
+            let config = saved.routed(
                 reader_core::routing::Feature::Tts,
                 self.inner.route_language.lock().unwrap().as_deref(),
             )?;
@@ -1190,7 +1202,8 @@ impl App {
             "next" => current.saturating_add(1).min(max),
             _ => current.saturating_sub(1),
         };
-        let config = self.inner.store.load()?.routed(
+        let saved = self.inner.store.load()?.with(&session.options);
+        let config = saved.routed(
             reader_core::routing::Feature::Tts,
             self.inner.route_language.lock().unwrap().as_deref(),
         )?;
@@ -1451,7 +1464,7 @@ impl App {
                 text,
                 session_id,
             } => {
-                use reader_core::routing::{Feature, Selection, SelectionMode};
+                use reader_core::routing::{Feature, RemoteRoute};
                 anyhow::ensure!(
                     !text.trim().is_empty() && text.chars().count() <= 400,
                     "Invalid preview text"
@@ -1460,16 +1473,11 @@ impl App {
                     binding.runtime.is_some() && binding.model.is_some(),
                     "Choose a local voice model and runtime"
                 );
-                binding.remote = None;
-                let mut config = self.inner.store.load()?;
-                config.speech.route_defaults = None;
-                config.speech.provider = reader_core::SpeechProvider::LocalKokoro;
-                config.speech.fallback_to_local = false;
-                config.speech.selection = Selection {
-                    mode: SelectionMode::SingleModel,
-                    single: *binding,
+                binding.remote = Some(RemoteRoute::default());
+                let config = self.inner.store.load()?.with(&ReadOptions {
+                    voice: Some(binding),
                     ..Default::default()
-                };
+                });
                 let config = config.routed(Feature::Tts, Some(&language))?;
                 let generation = self.begin_read_intent()?;
                 self.play_text(&text, config, generation, session_id)
@@ -1480,7 +1488,7 @@ impl App {
             LocalRequest::ReadStart {
                 id,
                 source,
-                processing_mode,
+                options,
             } => {
                 let generation = self.begin_read_intent_with_pending(true)?;
                 let lifecycle = self
@@ -1502,7 +1510,7 @@ impl App {
                     id.clone(),
                     Draft {
                         source,
-                        processing_mode,
+                        options,
                         text: String::new(),
                         created: Instant::now(),
                         generation,
@@ -1577,11 +1585,11 @@ impl App {
                     .remove(&id)
                     .context("reading request expired")?;
                 self.inner.draft_timer.cancel();
-                match self.start_text_at_with_mode(
+                match self.start_text_with(
                     draft.source.clone(),
                     draft.text.clone(),
                     draft.generation,
-                    draft.processing_mode,
+                    draft.options.clone(),
                 ) {
                     Ok(message) => {
                         self.complete_repeat_action(
@@ -1589,6 +1597,7 @@ impl App {
                             repeat::RepeatPayload::Text {
                                 source: draft.source,
                                 text: draft.text,
+                                options: draft.options,
                             },
                         );
                         Ok(LocalReply::ok(message))
@@ -1607,13 +1616,10 @@ impl App {
             LocalRequest::RenderFile {
                 input,
                 output,
-                processing_mode,
+                options,
             } => {
                 let abort_epoch = self.inner.server_unload_epoch.load(Ordering::Acquire);
-                let (text, mut config) = self.file_speech_route(&input)?;
-                if let Some(mode) = processing_mode {
-                    config.speech.processing_mode = mode;
-                }
+                let (text, config) = self.file_speech_route(&input, &options)?;
                 {
                     let _intent = self
                         .inner
@@ -1940,16 +1946,13 @@ fn run_media_request(store: ConfigStore) -> Result<()> {
         MediaRequest::Render {
             input,
             output,
-            processing_mode,
+            options,
         } => app.handle(LocalRequest::RenderFile {
             input,
             output,
-            processing_mode,
+            options,
         }),
-        MediaRequest::Play {
-            input,
-            processing_mode,
-        } => app.play_file(&input, processing_mode),
+        MediaRequest::Play { input, options } => app.play_file(&input, &options),
         MediaRequest::Ocr { path } => app.handle(LocalRequest::OcrFile { path }),
     };
     let speech_cleanup = app.inner.tts.shutdown();

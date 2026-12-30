@@ -16,6 +16,7 @@ pub mod localization;
 pub mod logging;
 pub(crate) mod mesm;
 pub mod models;
+pub mod names;
 pub mod own_models;
 #[cfg(target_os = "android")]
 pub mod phone;
@@ -26,6 +27,7 @@ pub mod settings;
 pub mod shortcuts;
 pub mod subtitles;
 pub mod transcript;
+pub mod voice_wish;
 #[cfg(any(windows, target_os = "linux"))]
 pub mod vr;
 pub mod words;

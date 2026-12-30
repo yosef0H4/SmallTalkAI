@@ -65,6 +65,8 @@ smalltalkai-ctl media transcribe recording.mp4 [--save text,json,srt,vtt] [--out
                                                [--no-files] [--language english|arabic] [--json]
 smalltalkai-linux media speak "Text to read" [--output speech.wav]
 smalltalkai-linux media speak --file text.txt [--output speech.wav | --background]
+smalltalkai-linux media speak "مرحبا" --language ar
+smalltalkai-linux media speak "Hello" --model phonon [--on cpu]
 cat text.txt | smalltalkai-linux media speak [--output speech.wav]
 smalltalkai-linux media ocr scan.png [--json]
 ```
@@ -97,6 +99,21 @@ bounded before allocating more. Without `--output`, the command plays through
 your saved output device and waits for playback to finish. With `--output`, it
 publishes a complete WAV file and preserves any existing file at the
 destination.
+
+### Which voice reads
+
+`media speak` uses what is chosen in the app: the model, its voice and where it runs. Nothing about
+models needs to be said. These options are for one text and change no settings. They work with
+`--output` and `--background` too:
+
+| Option | What it does |
+| --- | --- |
+| `--language ar` | The language is not detected. With a model for each language, the one for Arabic reads. |
+| `--model NAME` | This downloaded model reads. It keeps the voice and speed that were chosen for it. |
+| `--on PLACE` | The model runs there, as with `assets use` below. |
+
+A language can be a code or its English name. When the model does not have the language, nothing is
+read, and the error names the downloaded models that do. Phonon, for example, has only English.
 
 Windows PowerShell 5.1 uses ASCII by default when piping text to an executable.
 Use a UTF-8 file with `--file`, or set
@@ -155,7 +172,8 @@ in file names or text remain data.
 Both `smalltalkai-ctl` and `smalltalkai-linux` have these commands. They start no audio or model.
 
 ```text
-smalltalkai-ctl assets list --for subtitles     also stt, tts, say or ocr
+smalltalkai-ctl assets list --for subtitles     also stt, tts, say, live-talk or ocr
+smalltalkai-ctl assets list --for tts --installed   only the downloaded ones
 smalltalkai-ctl assets install realtime_eou_120m-v1-q4_k.gguf
 smalltalkai-ctl assets install kokoro
 smalltalkai-ctl assets use kokoro --for tts     like choosing it in the app
@@ -165,6 +183,12 @@ smalltalkai-ctl assets remove kokoro
 
 `assets list` without `--for` prints everything there is to install, with engines, dependencies and
 folders. Installing changes no settings.
+
+In the list, `id` is what commands and the settings file use. `name` is what the model is called where
+it was published, and `from` is that place: `phonon` is `phonon-31m-en` from
+`huggingface.co/gradium/phonon-31m-en`. Commands take the name too. When a name fits no model exactly,
+or several, nothing is chosen and the error lists the similar ones. `in_use` marks the chosen model,
+and `used_for` the languages it is chosen for.
 
 `assets use` works like choosing a model in the app: it also picks the engine that the model needs.
 `--for` takes the same names as `assets list`. With `--on` you choose where the model runs. The list
@@ -180,7 +204,7 @@ shows the places under `can_run_on`:
 
 With several graphics cards, the list shows an ID for each, which `--on` takes too. Without `--on`, a
 model stays where the last one ran. When a model cannot run in a place, there is a warning and it
-runs elsewhere: Phonon, for example, runs only on the processor. `--language ar` changes the model of
+runs elsewhere: Phonon, for example, runs only on the processor. `--language ar` chooses the model of
 one language, when each language has its own.
 
 The same in the settings file, by model ID:

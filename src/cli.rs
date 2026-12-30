@@ -6,8 +6,10 @@ pub use one_shot::run_media;
 use crate::config::SpeechLanguage;
 use crate::infer::chunks::{next_chunk_end, pcm_energy, SAMPLE_RATE};
 use crate::transcript::{Format, Transcript};
+use crate::voice_wish::VoiceWish;
 use anyhow::{bail, Context, Result};
 use clap::Subcommand;
+use reader_core::one_time::ReadOptions;
 use reader_core::processing::ProcessingMode;
 use serde::Serialize;
 use std::fs::File;
@@ -28,7 +30,7 @@ pub trait Backend {
         &mut self,
         text: &str,
         output: Option<&Path>,
-        mode: Option<ProcessingMode>,
+        options: &ReadOptions,
     ) -> Result<()>;
     fn ocr_image(&mut self, image: &Path) -> Result<String>;
 }
@@ -57,7 +59,7 @@ pub enum MediaCommand {
         #[arg(long)]
         json: bool,
     },
-    /// Speak text, or save synthesized audio as a WAV file.
+    /// Speak text, or save synthesized audio as a WAV file. The voice is the one of the settings.
     Speak {
         /// Text to speak (omit when using --file or --stdin).
         text: Option<String>,
@@ -73,6 +75,8 @@ pub enum MediaCommand {
         /// Play in the background and return after handing off the text.
         #[arg(long, conflicts_with = "output")]
         background: bool,
+        #[command(flatten)]
+        voice: VoiceWish,
         /// Override the saved mode (chunked or one-shot).
         #[arg(long)]
         processing_mode: Option<ProcessingMode>,
@@ -140,11 +144,13 @@ pub fn dispatch_media<B: Backend>(command: MediaCommand, backend: &mut B) -> Res
             file,
             stdin,
             output,
+            voice,
             processing_mode,
             ..
         } => {
+            let options = read_options(&voice, processing_mode)?;
             let text = speech_input(text, file, stdin)?;
-            backend.speak_text(&text, output.as_deref(), processing_mode)
+            backend.speak_text(&text, output.as_deref(), &options)
         }
         MediaCommand::Ocr { image, json } => {
             anyhow::ensure!(
@@ -156,6 +162,20 @@ pub fn dispatch_media<B: Backend>(command: MediaCommand, backend: &mut B) -> Res
             print_text(&text, json)
         }
     }
+}
+
+/// Warnings are printed here.
+fn read_options(wish: &VoiceWish, processing_mode: Option<ProcessingMode>) -> Result<ReadOptions> {
+    let voice = wish.voice()?.map(|voice| {
+        for warning in &voice.warnings {
+            eprintln!("warning: {warning}");
+        }
+        Box::new(voice.binding)
+    });
+    Ok(ReadOptions {
+        processing_mode,
+        voice,
+    })
 }
 
 fn speech_input(text: Option<String>, file: Option<PathBuf>, stdin: bool) -> Result<String> {
@@ -309,7 +329,7 @@ mod tests {
             &mut self,
             _text: &str,
             _output: Option<&Path>,
-            _mode: Option<ProcessingMode>,
+            _options: &ReadOptions,
         ) -> Result<()> {
             Ok(())
         }

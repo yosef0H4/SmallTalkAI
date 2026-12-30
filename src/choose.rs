@@ -1,6 +1,7 @@
 //! Starts using a model: which engine it gets and where it runs. For Settings and the command line.
 use crate::admin::Feature;
 use crate::config::{AppConfig, InferenceDevice, ModelSelectionMode};
+use crate::names;
 use crate::places::{self, Place};
 use anyhow::{Context, Result};
 use reader_core::routing::{self, SelectionMode};
@@ -45,6 +46,23 @@ fn own_selection(config: &mut AppConfig, feature: Feature) -> Option<&mut routin
     }
 }
 
+/// The code and the English name of a language, from a code or that name.
+pub fn language(text: &str) -> Result<(String, String)> {
+    use crate::capture::input_language::normalize_language;
+    let wanted = text.trim();
+    let found = normalize_language(wanted).or_else(|| {
+        let mut all = isolang::languages();
+        let named = all.find(|one| one.to_name().eq_ignore_ascii_case(wanted))?;
+        normalize_language(named.to_639_3())
+    });
+    let found = found.with_context(|| {
+        format!("\"{wanted}\" is not a language; write a code such as en or ar")
+    })?;
+    // "Modern Greek (1453-)"
+    let name = found.name.split(" (").next().unwrap_or_default();
+    Ok((found.id, name.to_owned()))
+}
+
 /// Whether each language has a model of its own.
 fn several(config: &AppConfig, feature: Feature) -> bool {
     match selection(config, feature) {
@@ -56,33 +74,158 @@ fn several(config: &AppConfig, feature: Feature) -> bool {
     }
 }
 
+/// The language and the model of each that has its own.
+pub fn per_language(config: &AppConfig, feature: Feature) -> Vec<(String, String)> {
+    if !several(config, feature) {
+        return Vec::new();
+    }
+    if let Some(selection) = selection(config, feature) {
+        let all = selection.languages.iter();
+        return all
+            .filter_map(|(code, one)| Some((code.clone(), one.model.clone()?)))
+            .collect();
+    }
+    let all = config.speech.language_models.iter();
+    all.filter_map(|(code, model)| Some((code.clone(), model.clone()?)))
+        .collect()
+}
+
 /// The engines and cards of this computer, for one feature.
 pub struct Computer {
     modules: Value,
-    dawn: Value,
+    /// Looked for when it is needed, which takes a second or two.
+    dawn: std::sync::OnceLock<Value>,
     kind: &'static str,
 }
 impl Computer {
     pub fn new(modules: Value, feature: Feature) -> Self {
-        let kind = kind(feature);
-        let dawn = if kind == "stt" {
-            Value::Null
-        } else {
-            json!(crate::modules::scan_webgpu_adapters())
-        };
         Self {
             modules,
-            dawn,
-            kind,
+            dawn: Default::default(),
+            kind: kind(feature),
         }
     }
+    #[cfg(test)]
+    pub(crate) fn without_cards(modules: Value, feature: Feature) -> Self {
+        Self {
+            dawn: Value::Null.into(),
+            ..Self::new(modules, feature)
+        }
+    }
+    fn dawn(&self) -> &Value {
+        self.dawn.get_or_init(|| match self.kind {
+            "stt" => Value::Null,
+            _ => json!(crate::modules::scan_webgpu_adapters()),
+        })
+    }
+    fn models(&self) -> impl Iterator<Item = &Value> {
+        let models = self.modules["models"].as_array().into_iter().flatten();
+        models.filter(|model| model["feature"] == self.kind)
+    }
+    /// The model with this ID or published name.
+    pub fn find(&self, wanted: &str) -> Result<&Value> {
+        names::find(&self.models().collect::<Vec<_>>(), wanted)
+    }
+    /// The same, when it can be used at once.
+    pub fn downloaded(&self, wanted: &str) -> Result<&Value> {
+        let model = self.find(wanted)?;
+        anyhow::ensure!(
+            model["installed"] == true,
+            "{} is not downloaded; \"assets install {}\" gets it",
+            names::shown(model),
+            model["id"].as_str().unwrap_or_default()
+        );
+        Ok(model)
+    }
+    /// Which models have a language: those that are here, else those to download.
+    pub fn advice(&self, code: &str, name: &str, each_its_own: bool) -> String {
+        let knows = |model: &&Value| {
+            let all = model["languages"].as_array();
+            all.is_some_and(|all| all.iter().any(|one| one == code))
+        };
+        let (here, others): (Vec<_>, Vec<_>) = self
+            .models()
+            .filter(knows)
+            .partition(|model| model["installed"] == true);
+        let list = |models: &[&Value]| {
+            let names = models.iter().take(5).map(|model| names::shown(model));
+            names.collect::<Vec<_>>().join(", ")
+        };
+        let first = |models: &[&Value]| models[0]["id"].as_str().unwrap_or_default().to_owned();
+        if !here.is_empty() && each_its_own {
+            format!(
+                "Downloaded models with {name}: {}. Add \"--model {}\" for this once, or choose it with \"assets use {1} --for {} --language {code}\"",
+                list(&here),
+                first(&here),
+                self.kind
+            )
+        } else if !here.is_empty() {
+            format!("Downloaded models with {name}: {}", list(&here))
+        } else if !others.is_empty() {
+            format!(
+                "No downloaded model has {name}. To download: {}. \"assets install {}\" gets one",
+                list(&others),
+                first(&others)
+            )
+        } else {
+            format!("No model has {name}")
+        }
+    }
+    pub fn check_language(&self, model: &Value, code: &str, name: &str) -> Result<()> {
+        let known: Vec<&str> = model["languages"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        // Those of a model that was added by hand may not be known.
+        if known.is_empty() || known.contains(&code) {
+            return Ok(());
+        }
+        let only = known
+            .iter()
+            .map(|code| language(code).map(|(_, name)| name));
+        let only = match only.collect::<Result<Vec<_>>>() {
+            Ok(names) if names.len() <= 4 => format!(", only {}", names.join(", ")),
+            _ => String::new(),
+        };
+        anyhow::bail!(
+            "{} has no {name}{only}. {}",
+            names::shown(model),
+            self.advice(code, name, false)
+        )
+    }
+    /// Where a model runs when `wish` is asked for. Where that is impossible, a warning says so.
+    pub fn place(
+        &self,
+        model: &Value,
+        wish: Option<&str>,
+        warnings: &mut Vec<String>,
+    ) -> Result<Place> {
+        let engine = model["engine"].as_str().unwrap_or_default();
+        let mut places = self.places(engine);
+        let id = model["id"].as_str().unwrap_or_default();
+        let usual = usual(&places).with_context(|| {
+            format!("{id} needs the engine {engine}, which is not downloaded; \"assets list\" names it under \"runtimes\"")
+        })?;
+        let wished = wish.and_then(|wish| places::wished(&places, wish));
+        if let (Some(wish), None) = (wish, wished) {
+            let why = why_not(self, engine, id, &wish.trim().to_lowercase());
+            warnings.push(format!("{why}. It runs on {}", usual.name));
+        }
+        let place = wished.unwrap_or(usual);
+        let at = places
+            .iter()
+            .position(|one| one == place)
+            .context("no place")?;
+        Ok(places.swap_remove(at))
+    }
     fn model(&self, id: &str) -> Option<&Value> {
-        let mut models = self.modules["models"].as_array()?.iter();
-        models.find(|model| model["feature"] == self.kind && model["id"] == id)
+        self.models().find(|model| model["id"] == id)
     }
     fn places(&self, engine: &str) -> Vec<Place> {
         let phone = cfg!(target_os = "android");
-        places::places(&self.modules, &self.dawn, self.kind, engine, phone)
+        places::places(&self.modules, self.dawn(), self.kind, engine, phone)
     }
     /// What to type for each place, and its name.
     pub fn names(&self, engine: &str) -> Value {
@@ -147,6 +290,18 @@ impl Computer {
     }
 }
 
+/// Makes a voice or picture model run in a place.
+pub(crate) fn run_at(one: &mut routing::Binding, place: &Place) -> Result<()> {
+    one.runtime = Some(place.runtime.clone());
+    one.device = if place.id == "cpu" {
+        routing::Device::Cpu
+    } else {
+        routing::Device::Gpu
+    };
+    one.webgpu_adapter = place.webgpu.map(u32::try_from).transpose()?;
+    Ok(())
+}
+
 /// Saves where a model runs, as the "Runs on" list of the app does.
 fn put(feature: Feature, language: Option<&str>, place: &Place) -> Result<()> {
     let device = if place.id == "cpu" {
@@ -166,12 +321,7 @@ fn put(feature: Feature, language: Option<&str>, place: &Place) -> Result<()> {
                 Some(code) => selection.languages.entry(code.to_owned()).or_default(),
                 None => &mut selection.single,
             };
-            one.runtime = Some(place.runtime.clone());
-            one.device = match device {
-                InferenceDevice::Cpu => routing::Device::Cpu,
-                InferenceDevice::Gpu => routing::Device::Gpu,
-            };
-            one.webgpu_adapter = place.webgpu.map(u32::try_from).transpose()?;
+            run_at(one, place)?;
         } else if let Some(code) = language {
             let (speech, code) = (&mut config.speech, code.to_owned());
             speech
@@ -198,6 +348,8 @@ fn put(feature: Feature, language: Option<&str>, place: &Place) -> Result<()> {
 #[derive(Debug, Serialize)]
 pub struct Used {
     using: String,
+    /// What it is called where it was published.
+    name: String,
     /// Empty when the engine of the model is not known.
     runs_on: String,
     can_run_on: Value,
@@ -228,30 +380,22 @@ fn why_not(computer: &Computer, engine: &str, model: &str, wish: &str) -> String
 /// warning tells so. With `language`, only the model of that language changes.
 pub fn use_model(
     feature: Feature,
-    id: &str,
-    language: Option<&str>,
+    model: &str,
+    code: Option<&str>,
     wish: Option<&str>,
 ) -> Result<Used> {
     crate::modules::fit_computer()?;
     let before = AppConfig::load()?;
     let computer = Computer::new(crate::modules::inventory(&before), feature);
-    let model = computer
-        .model(id)
-        .context("there is no such model for this; \"assets list --for ...\" names them")?;
-    anyhow::ensure!(
-        model["installed"] == true,
-        "{id} is not downloaded; \"assets install {id}\" gets it"
-    );
+    let model = computer.downloaded(model)?;
+    let id = model["id"].as_str().unwrap_or_default();
     let engine = model["engine"].as_str().unwrap_or_default();
-    let places = computer.places(engine);
-    anyhow::ensure!(
-        !places.is_empty(),
-        "{id} needs the engine {engine}, which is not downloaded; \"assets list\" names it under \"runtimes\""
-    );
     let mut warnings = Vec::new();
-    let language = language.map(routing::primary);
-    let language = language.as_deref();
-    if let Some(code) = language {
+    let place = computer.place(model, wish, &mut warnings)?;
+    let places = computer.places(engine);
+    let named = code.map(language).transpose()?;
+    let language = named.as_ref().map(|(code, _)| code.as_str());
+    if let Some((code, name)) = &named {
         anyhow::ensure!(
             several(&before, feature),
             "one model is used for every language here. Set \"{}\" in the settings file first",
@@ -264,12 +408,8 @@ pub fn use_model(
                 _ => anyhow::bail!("this always uses one model; leave out --language"),
             }
         );
-        let known = model["languages"].as_array();
-        anyhow::ensure!(
-            known.is_none_or(|all| all.is_empty() || all.iter().any(|one| one == code)),
-            "{id} does not know the language {code}"
-        );
-    } else if several(&before, feature) {
+        computer.check_language(model, code, name)?;
+    } else if !per_language(&before, feature).is_empty() {
         warnings.push(format!(
             "each language had its own model; now {id} is used for all of them. \
              --language changes only one"
@@ -289,14 +429,8 @@ pub fn use_model(
         None => select(feature, id)?,
     }
     let gpu = |place: &Place| place.id != "cpu";
-    if let Some(wish) = wish {
-        let place = places::wished(&places, wish).or_else(|| {
-            let why = why_not(&computer, engine, id, &wish.trim().to_lowercase());
-            let other = usual(&places)?;
-            warnings.push(format!("{why}. It runs on {}", other.name));
-            Some(other)
-        });
-        put(feature, language, place.context("no place")?)?;
+    if wish.is_some() {
+        put(feature, language, &place)?;
     }
     let now = computer.now(&AppConfig::load()?, feature, language);
     let now = now.map(|(mut places, at)| places.swap_remove(at));
@@ -310,6 +444,7 @@ pub fn use_model(
     }
     Ok(Used {
         using: id.to_owned(),
+        name: names::published(model).name,
         runs_on: now.map_or_else(String::new, |now| places::word(&places, &now)),
         can_run_on: computer.names(engine),
         warnings,

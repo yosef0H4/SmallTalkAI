@@ -8,16 +8,16 @@ impl App {
         text: String,
         generation: u64,
     ) -> Result<String> {
-        self.start_text_at_with_mode(source, text, generation, None)
+        self.start_text_with(source, text, generation, Default::default())
     }
-    pub(crate) fn start_text_at_with_mode(
+    pub(crate) fn start_text_with(
         &self,
         source: String,
         text: String,
         generation: u64,
-        mode: Option<ProcessingMode>,
+        options: ReadOptions,
     ) -> Result<String> {
-        let (config, session, sentence) = self.plan_text(source, &text, generation, mode)?;
+        let (config, session, sentence) = self.plan_text(source, &text, generation, options)?;
         self.show_hud();
         let app = self.clone();
         std::thread::spawn(move || app.run_session(config, session, sentence));
@@ -29,13 +29,10 @@ impl App {
         source: String,
         text: &str,
         generation: u64,
-        mode: Option<ProcessingMode>,
+        options: ReadOptions,
     ) -> Result<(AppConfig, Session, usize)> {
         self.show_read_phase(generation, "detecting_language");
-        let mut saved = self.inner.store.load()?;
-        if let Some(mode) = mode {
-            saved.speech.processing_mode = mode;
-        }
+        let saved = self.inner.store.load()?.with(&options);
         let config =
             saved.routed_text(text, self.inner.route_language.lock().unwrap().as_deref())?;
         if saved.speech.selection.mode == reader_core::routing::SelectionMode::AutoDetect {
@@ -99,6 +96,7 @@ impl App {
         let sentence = units.first().map(|u| u.sentence_index).unwrap_or(0);
         let session = Session {
             kept: None,
+            options,
             job_id: job_id.clone(),
             generation,
             source: source.clone(),
@@ -494,13 +492,17 @@ impl App {
             },
         );
     }
-    pub(crate) fn file_speech_route(&self, input: &str) -> Result<(String, AppConfig)> {
+    pub(crate) fn file_speech_route(
+        &self,
+        input: &str,
+        options: &ReadOptions,
+    ) -> Result<(String, AppConfig)> {
         anyhow::ensure!(
             std::fs::metadata(input)?.len() <= MAX_TEXT_BYTES as u64,
             "Text file exceeds limit"
         );
         let text = std::fs::read_to_string(input)?;
-        let saved = self.inner.store.load()?;
+        let saved = self.inner.store.load()?.with(options);
         let language =
             if saved.speech.selection.mode == reader_core::routing::SelectionMode::FollowKeyboard {
                 query_keyboard_language().ok()
@@ -510,15 +512,8 @@ impl App {
         let config = saved.routed_text(&text, language.as_deref())?;
         Ok((text, config))
     }
-    pub(crate) fn play_file(
-        &self,
-        input: &str,
-        processing_mode: Option<ProcessingMode>,
-    ) -> Result<LocalReply> {
-        let (text, mut config) = self.file_speech_route(input)?;
-        if let Some(mode) = processing_mode {
-            config.speech.processing_mode = mode;
-        }
+    pub(crate) fn play_file(&self, input: &str, options: &ReadOptions) -> Result<LocalReply> {
+        let (text, config) = self.file_speech_route(input, options)?;
         self.play_text(&text, config, self.inner.generation.current(), None)
     }
     pub(crate) fn play_text(

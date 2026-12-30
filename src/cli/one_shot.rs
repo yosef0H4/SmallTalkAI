@@ -1,6 +1,7 @@
 use super::{dispatch_media, Backend, MediaCommand};
 use crate::transcript::Transcript;
 use anyhow::{ensure, Context, Result};
+use reader_core::one_time::ReadOptions;
 use reader_core::processing::ProcessingMode;
 use serde_json::{json, Value};
 use std::fs;
@@ -23,13 +24,15 @@ pub fn run_media(command: MediaCommand) -> Result<()> {
         file,
         stdin,
         background: true,
+        voice,
         processing_mode,
         ..
     } = command
     {
+        let options = super::read_options(&voice, processing_mode)?;
         let text = super::speech_input(text, file, stdin)?;
         // The desktop Reader survives the lifetime of the caller's shell.
-        crate::reader::read_in_background(&text, processing_mode)?;
+        crate::reader::read_in_background(&text, &options)?;
         println!("Speech queued for background playback");
         return Ok(());
     }
@@ -241,17 +244,15 @@ impl Backend for OneShotBackend {
         &mut self,
         text: &str,
         output: Option<&Path>,
-        mode: Option<ProcessingMode>,
+        options: &ReadOptions,
     ) -> Result<()> {
         let input = self.workspace.join("speech.txt");
         fs::write(&input, text)?;
-        if output.is_some() {
-            self.reader(
-                json!({"op":"render","input":input,"output":self.workspace.join(SPEECH_OUTPUT),"processing_mode":mode}),
-            )?;
-        } else {
-            self.reader(json!({"op":"play","input":input,"processing_mode":mode}))?;
-        }
+        let mut request = json!(options);
+        request["input"] = json!(input);
+        request["op"] = json!(if output.is_some() { "render" } else { "play" });
+        request["output"] = json!(output.map(|_| self.workspace.join(SPEECH_OUTPUT)));
+        self.reader(request)?;
         Ok(())
     }
 

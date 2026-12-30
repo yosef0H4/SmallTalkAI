@@ -16,6 +16,7 @@ pub enum RepeatPayload {
     Text {
         source: String,
         text: String,
+        options: reader_core::one_time::ReadOptions,
     },
     Region {
         action: RegionAction,
@@ -130,6 +131,7 @@ mod tests {
             RepeatPayload::Text {
                 source: "old".into(),
                 text: "old private text".into(),
+                options: Default::default(),
             },
         );
         state.complete(
@@ -137,6 +139,7 @@ mod tests {
             RepeatPayload::Text {
                 source: "clipboard".into(),
                 text: "current text".into(),
+                options: Default::default(),
             },
         );
         let (_, payload) = state.repeat(3).unwrap();
@@ -166,6 +169,7 @@ mod tests {
             RepeatPayload::Text {
                 source: "clipboard".into(),
                 text: "hello".into(),
+                options: Default::default(),
             },
         );
         let _second = state.begin("selection", 900);

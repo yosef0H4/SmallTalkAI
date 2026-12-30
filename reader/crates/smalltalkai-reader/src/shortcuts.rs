@@ -523,6 +523,7 @@ pub(crate) fn read_selection_hotkey_at(app: &App, generation: u64) -> Result<()>
             repeat::RepeatPayload::Text {
                 source: "selection".into(),
                 text: text.clone(),
+                options: Default::default(),
             },
         );
         Ok(())
@@ -563,6 +564,7 @@ pub(crate) fn read_selection_hotkey_at(app: &App, generation: u64) -> Result<()>
             repeat::RepeatPayload::Text {
                 source: "selection".into(),
                 text,
+                options: Default::default(),
             },
         );
         Ok(())

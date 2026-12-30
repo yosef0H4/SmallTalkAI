@@ -93,6 +93,9 @@ pub enum AssetCommand {
         /// Only the models for this, in short.
         #[arg(long = "for", value_enum)]
         feature: Option<Feature>,
+        /// Only those that are downloaded.
+        #[arg(long, requires = "feature")]
+        installed: bool,
     },
     /// Wait for verified installation, including dependencies. Ctrl+C cancels safely.
     Install {
@@ -539,8 +542,9 @@ fn assets(command: AssetCommand) -> Result<()> {
         AssetCommand::StageBundled { directory } => crate::assets::stage_bundled(&directory),
         AssetCommand::List {
             feature: Some(feature),
-        } => print(&models_for(feature)?),
-        AssetCommand::List { feature: None } => {
+            installed,
+        } => print(&models_for(feature, installed)?),
+        AssetCommand::List { feature: None, .. } => {
             let config = crate::config::AppConfig::load()?;
             let root = crate::assets::root();
             let catalog: Vec<_> = crate::assets::catalog()
@@ -568,6 +572,7 @@ fn assets(command: AssetCommand) -> Result<()> {
             }))
         }
         AssetCommand::Install { id } => {
+            let id = by_name(&id)?;
             if crate::models::is_model_filename(&id) {
                 let cancellation = Arc::new(crate::models::DownloadCancellation::default());
                 let signal = cancellation.clone();
@@ -641,6 +646,7 @@ fn assets(command: AssetCommand) -> Result<()> {
             print(&serde_json::to_value(used)?)
         }
         AssetCommand::Remove { id } => {
+            let id = by_name(&id)?;
             if crate::own_models::is_folder(&id) {
                 crate::own_models::remove(&id)?;
             } else if crate::models::is_model_filename(&id) {
@@ -651,6 +657,22 @@ fn assets(command: AssetCommand) -> Result<()> {
             print(&json!({"removed": id}))
         }
     }
+}
+
+/// The ID of what is meant. Engines have no other name, and neither do files that are not known.
+fn by_name(wanted: &str) -> Result<String> {
+    let known = crate::assets::catalog().iter().any(|one| one.id == wanted);
+    if known || wanted == crate::assets::NVIDIA_RUNTIME {
+        return Ok(wanted.to_owned());
+    }
+    let inventory = crate::modules::inventory(&crate::config::AppConfig::load()?);
+    let models: Vec<&Value> = inventory["models"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .collect();
+    let model = crate::names::find(&models, wanted)?;
+    Ok(model["id"].as_str().unwrap_or_default().to_owned())
 }
 
 /// What to do with something that was just installed.
@@ -666,7 +688,7 @@ fn hint(id: &str) -> String {
 }
 
 /// What somebody needs to choose a model for `feature`.
-fn models_for(feature: Feature) -> Result<Value> {
+fn models_for(feature: Feature, only_installed: bool) -> Result<Value> {
     use reader_core::routing::SelectionMode;
     let config = crate::config::AppConfig::load()?;
     let subtitles = feature.words().is_some();
@@ -693,6 +715,7 @@ fn models_for(feature: Feature) -> Result<Value> {
         }
     };
     let speech = &config.speech;
+    let per_language = crate::choose::per_language(&config, feature);
     let used: Vec<String> = match feature {
         _ if subtitles => {
             let words = feature.words().expect("it listens");
@@ -721,10 +744,13 @@ fn models_for(feature: Feature) -> Result<Value> {
     let models = inventory["models"].as_array().into_iter().flatten();
     Ok(models
         .filter(|model| model["feature"] == kind)
+        .filter(|model| !only_installed || model["installed"] == true)
         .map(|model| {
             let id = model["id"].as_str().unwrap_or_default();
+            let published = crate::names::published(model);
             let mut short = json!({
                 "id": id,
+                "name": published.name,
                 "size_mb": model["size_mb"],
                 "installed": model["installed"],
                 "in_use": used.iter().any(|used| used == id),
@@ -736,6 +762,16 @@ fn models_for(feature: Feature) -> Result<Value> {
                 "languages": model["languages"],
                 "can_run_on": here.names(model["engine"].as_str().unwrap_or_default()),
             });
+            if let Some(from) = published.from {
+                short["from"] = json!(from);
+            }
+            let mut codes = per_language
+                .iter()
+                .filter(|(_, used)| used == id)
+                .peekable();
+            if codes.peek().is_some() {
+                short["used_for"] = codes.map(|(code, _)| json!(code)).collect();
+            }
             if short["in_use"] == true && now.is_some() {
                 short["runs_on"] = json!(now);
             }

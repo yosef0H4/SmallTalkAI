@@ -598,10 +598,15 @@ pub fn resolve(
     let model_ready = model.is_some_and(|m| asset_installed(&m.asset, assets));
     anyhow::ensure!(
         runtime_ready && model_ready,
-        "{}: runtime {} · model {}. Open Settings.",
+        "{}: runtime {} · model {}{}. Open Settings.",
         feature.id().to_uppercase(),
         if runtime_ready { "✓" } else { "missing" },
-        if model_ready { "✓" } else { "missing" }
+        if model_ready { "✓" } else { "missing" },
+        match language {
+            Some(code) if selection.mode != SelectionMode::SingleModel =>
+                format!(" for the language \"{code}\""),
+            _ => String::new(),
+        }
     );
     let runtime = runtime.unwrap().clone();
     let model = model.unwrap().clone();
@@ -791,7 +796,8 @@ impl crate::AppConfig {
                 anyhow::ensure!(
                     model.languages.is_empty()
                         || model.languages.contains(&primary(&config.speech.language)),
-                    "Selected TTS model does not support {}",
+                    "{} has no voice for the language \"{}\"; choose another model for it",
+                    model.label,
                     config.speech.language
                 );
             }

@@ -936,6 +936,7 @@ impl App {
         let units = plan_speech(&prepared.text, prepared.processing_mode)?;
         let session = Session {
             kept: None,
+            options: Default::default(),
             job_id: Uuid::new_v4().to_string(),
             generation: app_generation,
             source: "read-along".into(),

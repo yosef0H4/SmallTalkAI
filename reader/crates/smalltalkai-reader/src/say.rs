@@ -289,7 +289,10 @@ impl Talker {
                 }
             };
             self.line().generation = Some(generation);
-            match self.app.plan_text("say".into(), &text, generation, None) {
+            match self
+                .app
+                .plan_text("say".into(), &text, generation, Default::default())
+            {
                 Ok((config, mut session, sentence)) => {
                     // Without a place for it, it is still said.
                     session.kept = keep

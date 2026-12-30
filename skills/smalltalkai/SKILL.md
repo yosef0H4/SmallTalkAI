@@ -34,23 +34,26 @@ Subtitles are under `subtitles`, voice typing under `speech`, `output` and `clea
 
 ## Models
 
-- **See.** `assets list --for subtitles`, or `stt` (voice typing), `tts` (reading aloud), `ocr` (text in images). Prefer an installed one, then a recommended one in the user's language. Say how large a download is.
+The user chooses models in the app. Reading, transcribing and the rest use them by themselves, so skip this section unless the user asks for a model or a command says that none is chosen. Then: list, install, use.
+
+- **See.** `assets list --for tts` (reading aloud), or `stt` (voice typing), `subtitles`, `ocr` (text in images). `--installed` leaves out what is not downloaded. Commands take the `id`; `name` is what the model is really called and `from` is where it was published. Several can be alike, so tell the user the `name`, and ask when more than one fits. Prefer an installed one, then a recommended one in the user's language. Say how large a download is.
 - **Download.** `assets install <id>`. It returns when the model is ready, which can take minutes.
 - **Use.** `assets use <id> --for tts`, with the same names after `--for` as in the list, also `say` and `live-talk`. It chooses the engine. The answer says where the model runs, and its warnings belong in your reply.
 - **Processor or graphics card.** `can_run_on` in the list says where each model can run, such as `cuda`, `vulkan`, `dawn` or `cpu`. Add `--on <place>` only when the user has a wish. Where that is impossible, the model runs elsewhere and a warning says so. Phonon runs only on the processor.
-- **One language.** When each language has its own model, add `--language ar`. Without it, the model is used for every language.
+- **One language.** When each language has its own model (`used_for` in the list), add `--language ar`. Without it, the model is used for every language.
 - **A file the user has.** `assets add <path> --for stt` (also `tts` or `ocr`) checks it, copies it and prints its ID. Speech takes a `.gguf` or a Whisper `.bin`; voices take a sherpa-onnx folder or archive; images take a folder with PaddleOCR `det`, `rec` and letter list. The app finds the right engine from the file. Only if it is wrong, write `"parakeet"` or `"crispasr"` under `speech.model_engines.<file name>`.
 - **Remove.** `assets remove <id>`, only when asked.
 
 ## Sound and pictures
 
-Use the user's saved provider, model, voice, and output device. Speak only when requested.
+Speak only when requested. The saved model, voice and device are used without any option.
 
 - **Spoken result.** Lead with the outcome. Use a few short sentences and say the next action only if there is one. Turn tables into their main takeaway. Skip Markdown, raw URLs, file paths, commands, and log dumps unless the user asks to hear them.
 - **Read aloud.** Use the supplied text. Preserve it for verbatim reading and audio export.
 - **Play.** Pass short text as one argument to `media speak <text> --background`, or use `media speak --file <path> --background` with a UTF-8 file. Pass paths as separate arguments. If piping text to `--stdin` from PowerShell, first set `$OutputEncoding = [System.Text.UTF8Encoding]::new($false)` in that shell so Windows PowerShell 5.1 preserves non-ASCII characters.
+- **Another language or model, only if the user asks.** `--language ar` uses the model the user chose for Arabic. `--model <id>` uses another downloaded one, and `--on <place>` runs it elsewhere. They are for this text only and change no settings. If the model does not have the language, the error names those that do: tell the user instead of switching.
 - **After submission.** Continue without waiting for playback. Describe success as a handoff. If submission fails, include the error in your written reply. Launch or retry playback only if the user asks for it.
 - **Export.** Run `media speak --file <path> --output <wav-path>` and wait for the file.
 - **Transcribe.** `media transcribe <path>` takes a recording or a video, prints the text and saves two files next to it: the text, and JSON with the time of every sentence and word. `--save text,json,srt,vtt` chooses the files (`srt` and `vtt` are captions), `--output-dir <folder>` the place, `--no-files` saves none, and `--json` prints it all. Some models, such as Moonshine and Qwen3-ASR, give no times: for captions, use Cohere Transcribe 2, Parakeet or Whisper. If it says that the sound could not be read, FFmpeg may help.
 - **Text in a picture.** `media ocr <image-path> --json`.
-- Report missing model or runtime assignments so the user can choose them in Settings.
+- If no model is chosen, say so and offer to install and choose one as above.

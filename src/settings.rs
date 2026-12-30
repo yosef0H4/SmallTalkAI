@@ -408,7 +408,7 @@ fn handle(operation: &str, body: Value, state: &Backend) -> Result<Value> {
             crate::reader::ConfiguredBackend::default().speak_text(
                 payload["text"].as_str().context("Missing text")?,
                 Some(&path),
-                None,
+                &Default::default(),
             )?;
             Ok(json!({"path":path}))
         }

@@ -33,8 +33,6 @@ enum CommandKind {
     ReadText {
         #[arg(long)]
         text: Option<String>,
-        #[arg(long, hide = true)]
-        existing: bool,
         #[arg(long)]
         processing_mode: Option<reader_core::processing::ProcessingMode>,
     },
@@ -146,19 +144,18 @@ fn action(action: &str, start_daemon: bool) -> Result<()> {
 fn read_text(
     source: &str,
     text: &str,
-    start_daemon: bool,
     processing_mode: Option<reader_core::processing::ProcessingMode>,
 ) -> Result<()> {
-    if let Some(reply) = local_client::read_text(&data_dir(), source, text, processing_mode)? {
+    let options = reader_core::one_time::ReadOptions {
+        processing_mode,
+        ..Default::default()
+    };
+    if let Some(reply) = local_client::read_text(&data_dir(), source, text, &options)? {
         return show_reply(reply);
     }
-    anyhow::ensure!(
-        start_daemon,
-        "background playback needs a running SmallTalkAI Reader; use Read aloud in the app first, or omit --background for terminal playback"
-    );
     ensure_daemon()?;
     show_reply(
-        local_client::read_text(&data_dir(), source, text, processing_mode)?
+        local_client::read_text(&data_dir(), source, text, &options)?
             .context("connecting to the resident controller")?,
     )
 }
@@ -289,7 +286,7 @@ fn dispatch(command: CommandKind, json: bool) -> Result<()> {
     match command {
         CommandKind::Ensure => ensure_daemon(),
         CommandKind::ReadSelection => action("read-selection", true),
-        CommandKind::ReadClipboard => read_text("clipboard", &clipboard(false)?, true, None),
+        CommandKind::ReadClipboard => read_text("clipboard", &clipboard(false)?, None),
         CommandKind::ListenClipboard => action("toggle-clipboard-listening", true),
         CommandKind::ClipboardChanged => {
             let _ = send(
@@ -332,18 +329,17 @@ fn read_input(command: CommandKind) -> Result<()> {
     match command {
         CommandKind::ReadText {
             text,
-            existing,
             processing_mode,
         } => {
             let mut value = text.unwrap_or_default();
             if value.is_empty() {
                 std::io::stdin().read_to_string(&mut value)?;
             }
-            read_text("command", &value, !existing, processing_mode)
+            read_text("command", &value, processing_mode)
         }
         CommandKind::ReadFile { path } => {
             let text = std::fs::read_to_string(path).context("reading UTF-8 text file")?;
-            read_text("file", &text, true, None)
+            read_text("file", &text, None)
         }
         _ => unreachable!("dispatch only sends text inputs here"),
     }
@@ -418,7 +414,6 @@ fn run_utility(command: CommandKind) -> Result<()> {
         CommandKind::TestSpeech => read_text(
             "test",
             "SmallTalkAI Reader is ready. This is a short local voice check.",
-            true,
             None,
         ),
         CommandKind::TestOcr { image } => {

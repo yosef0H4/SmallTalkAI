@@ -3,7 +3,7 @@
 //! The service sends them itself, so a reading shortcut starts no process while
 //! the Reader is already running.
 
-use crate::processing::ProcessingMode;
+use crate::one_time::ReadOptions;
 use crate::text::MAX_TEXT_BYTES;
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -16,7 +16,8 @@ pub enum Request<'a> {
     ReadStart {
         id: &'a str,
         source: &'a str,
-        processing_mode: Option<ProcessingMode>,
+        #[serde(flatten)]
+        options: &'a ReadOptions,
     },
     ReadChunk {
         id: &'a str,
@@ -66,7 +67,7 @@ pub fn read_text(
     profile: &Path,
     source: &str,
     text: &str,
-    processing_mode: Option<ProcessingMode>,
+    options: &ReadOptions,
 ) -> Result<Option<Reply>> {
     if text.len() > MAX_TEXT_BYTES {
         bail!("reading text is limited to 1 MiB")
@@ -75,7 +76,7 @@ pub fn read_text(
     let start = Request::ReadStart {
         id: &id,
         source,
-        processing_mode,
+        options,
     };
     if request(profile, &start)?.is_none() {
         return Ok(None);
@@ -172,8 +173,10 @@ mod tests {
         let profile = tempfile::tempdir().unwrap();
         let action = Request::Action { action: "stop" };
         assert!(request(profile.path(), &action).unwrap().is_none());
-        assert!(read_text(profile.path(), "command", "hello", None)
-            .unwrap()
-            .is_none());
+        assert!(
+            read_text(profile.path(), "command", "hello", &ReadOptions::default())
+                .unwrap()
+                .is_none()
+        );
     }
 }

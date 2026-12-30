@@ -197,6 +197,12 @@ static PARAKEET_MODELS: LazyLock<Vec<CrispAsrModel>> = LazyLock::new(|| {
         .expect("validated Parakeet model catalog")
 });
 
+/// Where a speech model of the catalog comes from.
+pub fn download_url(file: &str) -> Option<String> {
+    let mut models = catalog().into_iter();
+    models.find(|model| model.file == file)?.download_url
+}
+
 pub fn catalog() -> Vec<ModelSpec> {
     PARAKEET_MODELS
         .iter()

@@ -331,6 +331,7 @@ fn failed_new_read_does_not_publish_the_previous_session_as_live() {
     let old = app.inner.generation.advance();
     *app.inner.session.lock().unwrap() = Some(super::Session {
         kept: None,
+        options: Default::default(),
         job_id: "old".into(),
         generation: old,
         source: "read-along".into(),

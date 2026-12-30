@@ -215,6 +215,7 @@ impl LiveTalker {
         let units = plan_speech(text, config.speech.processing_mode)?;
         let session = Session {
             kept: None,
+            options: Default::default(),
             job_id: Uuid::new_v4().to_string(),
             generation,
             source: "live_talk".into(),

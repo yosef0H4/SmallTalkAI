@@ -2,7 +2,7 @@
 use anyhow::{Context, Result};
 #[cfg(windows)]
 pub use reader_core::local_client::clipboard_text;
-use reader_core::AppConfig;
+use reader_core::{one_time::ReadOptions, AppConfig};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -84,27 +84,13 @@ fn command_input(args: &[&str], input: Option<&[u8]>) -> Result<String> {
     command_in_profile(args, input, &data_dir(), false)
 }
 
-pub fn read_in_background(
-    text: &str,
-    mode: Option<reader_core::processing::ProcessingMode>,
-) -> Result<String> {
-    read_text(text, mode, true)
-}
-
-fn read_text(
-    text: &str,
-    mode: Option<reader_core::processing::ProcessingMode>,
-    existing: bool,
-) -> Result<String> {
-    let mut args = vec!["read-text"];
-    if existing {
-        args.push("--existing");
-    }
-    let value = mode.map(|mode| mode.to_string());
-    if let Some(value) = value.as_deref() {
-        args.extend(["--processing-mode", value]);
-    }
-    command_input(&args, Some(text.as_bytes()))
+/// Hands a text to the Reader that is running.
+pub fn read_in_background(text: &str, options: &ReadOptions) -> Result<()> {
+    reader_core::local_client::read_text(&data_dir(), "command", text, options)?.context(
+        "background playback needs a running SmallTalkAI Reader; use Read aloud in the app \
+         first, or omit --background for terminal playback",
+    )?;
+    Ok(())
 }
 
 pub fn preview_voice(
@@ -134,13 +120,13 @@ fn ask_running_reader(
         }
         ["read-text"] => {
             let text = std::str::from_utf8(input.unwrap_or_default())?;
-            let reply = read_text(profile, "command", text, None)?;
+            let reply = read_text(profile, "command", text, &ReadOptions::default())?;
             return Ok(reply.map(|reply| reply.message));
         }
         #[cfg(windows)]
         ["read-clipboard"] => {
             let text = clipboard_text()?;
-            let reply = read_text(profile, "clipboard", &text, None)?;
+            let reply = read_text(profile, "clipboard", &text, &ReadOptions::default())?;
             return Ok(reply.map(|reply| reply.message));
         }
         ["stop"] => {
@@ -1264,7 +1250,7 @@ impl crate::cli::Backend for ConfiguredBackend {
         &mut self,
         text: &str,
         output: Option<&std::path::Path>,
-        mode: Option<reader_core::processing::ProcessingMode>,
+        options: &ReadOptions,
     ) -> Result<()> {
         if let Some(output) = output {
             let directory = data_dir().join("cli");
@@ -1281,13 +1267,16 @@ impl crate::cli::Backend for ConfiguredBackend {
             } else {
                 std::env::current_dir()?.join(output)
             };
-            let result = local_request(
-                json!({"op":"render_file","input":input,"output":output,"processing_mode":mode}),
-            );
+            let mut request = json!(options);
+            request["op"] = json!("render_file");
+            request["input"] = json!(input);
+            request["output"] = json!(output);
+            let result = local_request(request);
             let _ = std::fs::remove_file(input);
             result?;
         } else {
-            read_text(text, mode, false)?;
+            command(&["ensure"])?;
+            read_in_background(text, options)?;
         }
         Ok(())
     }

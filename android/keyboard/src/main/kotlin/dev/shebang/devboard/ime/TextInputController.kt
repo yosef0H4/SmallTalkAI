@@ -33,7 +33,8 @@ import java.util.concurrent.Executor
  * next glide adds a word instead. A cursor at a word's edge (where a tap between words lands) targets
  * nothing, so a glide there adds a word, with spaces around it as needed. Typing letters is ordinary typing.
  * After the keyboard's own edits nothing is targeted, so gliding on never replaces anything by surprise.
- * Nothing else in the field is rewritten.
+ * Nothing else in the field is rewritten: a space the user typed is never taken away, nor one added between
+ * characters the user typed. Only a space the keyboard wrote itself moves behind punctuation ([swapWithSpace]).
  *
  * Words are learned once they are final: typed words when committed, a glide when the next thing happens
  * (backspace right after it, or a swap from the strip, happen first). Everything field-aware goes through
@@ -87,8 +88,6 @@ class TextInputController(
         fun correction(stroke: FloatArray?, word: Int, dictionary: Dictionary)
         /** Where a word typed right was tapped: triples (letter, du, dv) from [TapModel.observation]. */
         fun learnTaps(observations: FloatArray) = Unit
-        /** The user kept [word] joined at a full stop ("n.m"): a personal word from now on, not split there. */
-        fun keepJoined(word: String) = Unit
         /** How a glided word of [letters] letters ended up ([GlideOutcomes] outcome), once it is final. */
         fun glideOutcome(outcome: Int, letters: Int, reach: Float, durationMs: Long) = Unit
         /** A deleted glided word of [letters] letters was replaced by the next word written: how ([GlideOutcomes] REPLACED_ constant). */
@@ -354,14 +353,16 @@ class TextInputController(
     @Volatile private var suggestGeneration = 0
     private var lastSpaceTime = 0L
     private var lastActionWasSpace = false
+    /** That space came from the keyboard (after a picked word or a glide), not from the user's space key. */
+    private var lastSpaceIsOurs = false
     /**
-     * Punctuation just took the place of the space after a word ([swapWithSpace]): a letter typed next gets
-     * that space back in front of it, so "the" space "." "next" reads "the. next".
+     * Punctuation just took the place of the space the keyboard wrote after a word ([swapWithSpace]): a letter
+     * typed next gets that space back in front of it, so "the" picked, then ".next", reads "the. next".
      */
     private var spaceAfterPunctuation = false
 
     /**
-     * The word being typed got back the space a full stop took ([swapWithSpace]): "use" space "." "net" reads
+     * The word being typed got back the space a full stop took ([swapWithSpace]): "use" picked, "." "net" reads
      * "use. net" so far. If the full stop and the word make a dotted name the word lists know (".net", ".env"),
      * the word ends as typed, "use .net".
      */
@@ -392,8 +393,7 @@ class TextInputController(
     private var lastGlide: GlideCommit? = null
 
     /**
-     * The last word, typed or glided, went in as a new sentence after a full stop typed straight onto the word
-     * before: the text as it stands ("test. Neat", "First. Last") and as it was joined ("test.neat",
+     * The last word glided went in as a new sentence after a full stop typed straight onto the word before: the text as it stands ("test. Neat", "First. Last") and as it was joined ("test.neat",
      * "First.last"), put back if a full stop or an @ follows straight after ([rejoinSplit]), also when the user
      * switched to the symbols for it ([finishComposing] keeps it). The next edit drops it.
      */
@@ -733,45 +733,11 @@ class TextInputController(
             }
             // Sentence punctuation ends a word as space does; anything else (a digit, a symbol) just follows it.
             endWord(ic, text, correct = text.length == 1 && text[0] in SENTENCE_PUNCTUATION, deferOk = true)
-            oweSpaceAfter(ic, text)
             return
         }
         if (pairing && text.length == 1 && typePaired(ic, text[0])) return
-        if (spaceBefore && swapWithSpace(ic, text)) return
+        if (spaceBefore && lastSpaceIsOurs && swapWithSpace(ic, text)) return
         typeOutsideWord(ic, text)
-        oweSpaceAfter(ic, text)
-    }
-
-    /**
-     * Punctuation that just went onto the end of a word ("hello" then ",") owes the space after it: it goes in
-     * front of the next letter typed (a glide adds its own), and a space typed instead is the only one. A full
-     * stop owes nothing yet: it may be part of a name ("node.js"), so the word after it decides
-     * ([fullStopSplit]). Not in code mode, nor in web-address, email and exact fields.
-     */
-    private fun oweSpaceAfter(ic: InputConnection, text: String) {
-        if (text.length != 1 || text[0] !in OWES_SPACE || codeMode || !field.allowsComposing || field.exact || field.isEmail || field.isUrl) return
-        val before = ic.getTextBeforeCursor(2, 0) ?: return
-        if (before.length < 2 || before.last() != text[0] || !before[0].isLetterOrDigit()) return
-        spaceAfterPunctuation = true
-        rememberSpaceTail(ic)
-    }
-
-    /**
-     * The word before a full stop typed straight onto [typed], the word just finished ("hello" of "hello.world"),
-     * when that full stop ends a sentence, or null: the word before is a word the keyboard knows, in a word list or the user's personal
-     * words ("hello", not "n" of "n.m" or "www"; of single letters only "a" and "I" count), and the two joined
-     * are not a known name ([knownJoined]: "node.js", "example.com", or one the user kept joined).
-     */
-    private fun fullStopSplit(ic: InputConnection, typed: String): String? {
-        if (typed.isEmpty() || !typed[0].isLetter() || codeMode || !field.allowsComposing || field.exact || field.isEmail || field.isUrl) return null
-        val before = ic.getTextBeforeCursor(typed.length + MAX_WORD + 1, 0)?.toString() ?: return null
-        if (!before.endsWith(typed)) return null
-        val rest = before.dropLast(typed.length)
-        if (!rest.endsWith(".")) return null
-        val prev = rest.dropLast(1).takeLastWhile { !it.isWhitespace() }
-        if (prev.isEmpty() || !prev.all { it.isLetter() || it == '\'' || it == '’' }) return null
-        if (!knownWord(prev)) return null
-        return if (knownJoined(prev, typed)) null else prev
     }
 
     /** Whether [w] is a word: in a word list or the user's personal words; of single letters only "a" and "I". */
@@ -782,27 +748,6 @@ class TextInputController(
         val dictionary = predictionModel?.first ?: return false
         return dictionary.indexOfLower(lower) >= 0
     }
-
-    /**
-     * Whether [prev] "." [typed] is a name a dictionary knows: written so in a word list or the user's personal
-     * words ("node.js", "e.g." for "e.g"), or with a known ending or lead-in ("example.com", "notes.txt",
-     * "www.example": the lists hold ".com", ".txt" and "www.").
-     */
-    private fun knownJoined(prev: String, typed: String): Boolean {
-        val joined = "$prev.$typed".lowercase()
-        if (knowsPersonalWord(joined)) return true
-        val dictionary = predictionModel?.first ?: return false
-        for (i in dictionary.prefixRange(joined)) {
-            val w = dictionary.lower[i]
-            if (w == joined || w.startsWith("$joined.")) return true
-        }
-        // A known ending (".com") or lead-in ("www.") makes it a name too.
-        return dictionary.indexOfLower(".${typed.lowercase()}") >= 0 || dictionary.indexOfLower("${prev.lowercase()}.") >= 0
-    }
-
-    /** Whether the field starts sentences with a capital, and the keyboard is to give it one. */
-    private fun capitalisesSentences(): Boolean =
-        settings.autoCaps && field.allowsAutoCaps && (field.inputType and android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES) != 0
 
     /** A sentence just ended with a space owed after it: the next letter begins a sentence (for auto-capitals). */
     val sentenceStartOwed: Boolean
@@ -849,9 +794,9 @@ class TextInputController(
     }
 
     /**
-     * Punctuation right after the space that ended a word (the space key, autocorrect, a strip pick, a predicted
-     * word): it goes against the word instead ("the ." becomes "the."), as other keyboards do, and the space comes
-     * back before the next word typed. Not in code mode or terminals, where every character is meant; in a
+     * Punctuation right after the space the keyboard wrote behind a word (a strip pick, a predicted word, a
+     * glide): it goes against the word instead ("the ." becomes "the."), and the space comes back before the next
+     * word typed. Never after a space the user typed ("hello :" stays). Not in code mode or terminals, where every character is meant; in a
      * web-address field the space does not come back ("github" picked, then ".com", is "github.com").
      */
     private fun swapWithSpace(ic: InputConnection, text: String): Boolean {
@@ -948,6 +893,7 @@ class TextInputController(
             lastAutocorrect = null
             ic.commitText(" ", 1)
             lastActionWasSpace = true
+            lastSpaceIsOurs = false
             rememberSpaceTail(ic)
             lastSpaceTime = clock()
             return
@@ -970,6 +916,7 @@ class TextInputController(
             typeOutsideWord(ic, " ")
         }
         lastActionWasSpace = true
+        lastSpaceIsOurs = false
         rememberSpaceTail(ic)
         lastSpaceTime = now
         showPredictions(ic)
@@ -1086,11 +1033,6 @@ class TextInputController(
             ic.endBatchEdit()
             corrections.keepAsTyped(ac.typed)
             corrections.forget(ac.typed, ac.corrected)
-            // A full stop's space taken back: the joined name ("n.m") is the user's, kept joined from now on.
-            if (ac.corrected.startsWith(" ") && field.allowsLearning) {
-                val joined = ic.getTextBeforeCursor(MAX_WORD * 2, 0)?.toString()?.takeLastWhile { !it.isWhitespace() }.orEmpty()
-                if ('.' in joined) learner.keepJoined(joined.trimEnd('.'))
-            }
             return
         }
         val glide = lastGlide
@@ -1249,7 +1191,7 @@ class TextInputController(
         val ic = connection() ?: return
         if (deleteAnchor < 0) {
             dropTarget()
-            if (isComposing) endWord(ic, "", correct = false, deferOk = false, splitAtFullStop = false)
+            if (isComposing) endWord(ic, "", correct = false, deferOk = false)
             lastGlide = null
             lastAutocorrect = null
             // The last glide stays unsettled: its words may be about to go ([deleteWords]).
@@ -1312,7 +1254,7 @@ class TextInputController(
             return
         }
         // No preview (the cursor position was not known): delete the words before the cursor.
-        if (isComposing) endWord(ic, "", correct = false, deferOk = false, splitAtFullStop = false)
+        if (isComposing) endWord(ic, "", correct = false, deferOk = false)
         val before = ic.getTextBeforeCursor(DELETE_CHARS, 0)?.toString() ?: return
         val offs = wordOffsets(before)
         val len = offs[n.coerceIn(0, offs.size - 1)]
@@ -1383,9 +1325,9 @@ class TextInputController(
     }
 
     /**
-     * Commits the composing word so a KeyEvent or snippet lands after it; drops the target. A full stop typed onto
-     * the word before splits it off as a sentence ("soon. Love", then the symbols for "?"), and the split stays
-     * open ([splitOffer]): an @ or a full stop typed next from the symbols puts it back ("First.last@").
+     * Commits the composing word so a KeyEvent or snippet lands after it; drops the target. A glide split off after
+     * a full stop stays open ([splitOffer]): an @ or a full stop typed next from the symbols puts it back
+     * ("First.last@").
      */
     fun finishComposing() {
         val ic = connection() ?: return
@@ -1413,11 +1355,7 @@ class TextInputController(
      * [deferOk] the correction is worked out in the background and applied if the word and what follows still
      * stand as typed.
      */
-    /**
-     * [splitAtFullStop]: a full stop typed onto the word before may start a sentence here ([fullStopSplit]); off
-     * where the word is about to be deleted, whose length the delete has already measured (B47).
-     */
-    private fun endWord(ic: InputConnection, after: String, correct: Boolean, deferOk: Boolean, splitAtFullStop: Boolean = true) {
+    private fun endWord(ic: InputConnection, after: String, correct: Boolean, deferOk: Boolean) {
         val typed = word.toString()
         val taps = currentTaps()
         val before = currentContext(ic)
@@ -1445,17 +1383,9 @@ class TextInputController(
                 defer = false
             }
         }
-        // A full stop typed onto the word before ("hello.world"): a sentence's end unless the two joined are a known
-        // name, so the space goes in (and the capital, where the field starts sentences with one); a name like
-        // "node.js" stays as typed.
-        // A full stop typed straight onto this word too ("test.neat.") makes the two parts of a dotted name, and an
-        // @ an address's name ("first.last@").
-        val splitFrom = if (splitAtFullStop && after != "." && after != "@") fullStopSplit(ic, typed) else null
-        val lead = if (splitFrom != null) " " else ""
         // The pronoun I, but not the "i" of a name joined by punctuation ("n.m.i").
-        val pronounCased = !field.noAutocorrect && (lead.isNotEmpty() || !gluedToPrevious(ic, typed))
+        val pronounCased = !field.noAutocorrect && !gluedToPrevious(ic, typed)
         if (pronounCased) commit = pronounCase(commit)
-        if (lead.isNotEmpty() && capitalisesSentences()) commit = commit.replaceFirstChar { it.uppercaseChar() }
         // The strip's third word beside the correction, kept with it before the suggestions are cleared.
         val other = otherSuggestion(typed, commit, if (candidatesFor == typed) candidates else emptyList())
         if (field.exact && commit == typed) {
@@ -1466,17 +1396,16 @@ class TextInputController(
             if (after.isNotEmpty()) ic.commitText(typed + after, 1) else ic.finishComposingText()
         } else {
             ic.beginBatchEdit()
-            ic.commitText(lead + commit, 1)
+            ic.commitText(commit, 1)
             if (after.isNotEmpty()) ic.commitText(after, 1)
             ic.endBatchEdit()
         }
         word.setLength(0)
         clearCandidates()
-        splitOffer = if (splitFrom != null && after.isEmpty()) "$splitFrom. $commit" to "$splitFrom.$typed" else null
-        if (lead.isNotEmpty() || commit != (if (pronounCased) pronounCase(typed) else typed)) {
-            // Backspace right after puts back what was typed, the full stop's space included.
-            lastAutocorrect = Autocorrected(typed, lead + commit, after)
-            corrections.remember(ic, typed, lead + commit, after.length, other)
+        if (commit != (if (pronounCased) pronounCase(typed) else typed)) {
+            // Backspace right after puts back what was typed.
+            lastAutocorrect = Autocorrected(typed, commit, after)
+            corrections.remember(ic, typed, commit, after.length, other)
         }
         glides.replacedBy(commit)
         if (!defer) {
@@ -1796,6 +1725,7 @@ class TextInputController(
                 return
             }
             lastActionWasSpace = true
+            lastSpaceIsOurs = true
             rememberSpaceTail(ic)
             lastSpaceTime = clock()
             showPredictions(ic)
@@ -1861,6 +1791,7 @@ class TextInputController(
             word.setLength(0)
             clearCandidates()
             lastActionWasSpace = spaced
+            lastSpaceIsOurs = spaced
             if (!spaced) return
             rememberSpaceTail(ic)
             lastSpaceTime = clock()
@@ -1900,6 +1831,7 @@ class TextInputController(
         clearCandidates()
         if (gone.after.isNotEmpty()) {
             lastActionWasSpace = true
+            lastSpaceIsOurs = true
             rememberSpaceTail(ic)
             lastSpaceTime = clock()
             showPredictions(ic)
@@ -2112,6 +2044,7 @@ class TextInputController(
         lastOwnTail = ownText
         // A phrase glide that lifted in the space bar ended its word with a space, as the space key does.
         lastActionWasSpace = trailingSpace
+        lastSpaceIsOurs = trailingSpace
         glides.add(fresh)
         val alternatives = result.alternatives.map { caseNew(dictionary.words[it], fresh.size == 1 && capitalize) }
         // What the strip offers for a one-word glide, to tell later whether a deleted word's fix was there.
@@ -2261,10 +2194,8 @@ class TextInputController(
         private const val QUOTES = "\"'`"
         /** Text read back to find the paragraph's open quotes. */
         private const val PARAGRAPH_CHARS = 2000
-        /** Punctuation that takes the place of the space after a word ([swapWithSpace]). Quotes are left out: one may open a quotation. */
+        /** Punctuation that takes the place of the space the keyboard wrote after a word ([swapWithSpace]). Quotes are left out: one may open a quotation. */
         private const val SWAPS_WITH_SPACE = ".,!?;:)،؛؟"
-        /** Punctuation that, typed onto the end of a word, owes the space after it ([oweSpaceAfter]); a full stop decides later. */
-        private const val OWES_SPACE = ",!?;:،؛؟"
         /** Punctuation that ends a sentence. */
         private const val SENTENCE_ENDS = ".!?؟"
         /** Characters that join the parts of an address ("first.last@mail.example"): after one, an address may be under way. */

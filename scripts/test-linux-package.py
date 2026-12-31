@@ -117,15 +117,18 @@ def main():
             (home / 'data/smalltalkai/models/write-test').write_text('user-writable')
             # A stopped portal shell must return an error, never report success
             # or launch a real desktop settings application in this isolated test.
-            api.refused('platform-action', 'not running', action='configure_shortcuts')
+            for action in ('configure_shortcuts', 'refresh_shortcuts'):
+                api.refused('platform-action', 'not running', action=action)
             # Exercise the real Settings -> shell request/result transport with
             # a fake portal responder. No session bus, keyboard or host UI is used.
             shell_data = home / 'data/smalltalkai'
             (shell_data / 'linux-daemon.pid').write_text(str(os.getpid()))
             request_file = shell_data / 'linux-configure-shortcuts.request'
             result_file = shell_data / 'linux-configure-shortcuts.result'
-            for reply, works in [('portal shortcut configuration opened', True),
-                                 ('error: isolated portal failure', False)]:
+            for action, asked, reply, works in [
+                    ('configure_shortcuts', 'configure', 'portal shortcut configuration opened', True),
+                    ('refresh_shortcuts', 'refresh', 'shortcuts read from the desktop', True),
+                    ('configure_shortcuts', 'configure', 'error: isolated portal failure', False)]:
                 failures = []
                 def respond():
                     deadline = time.monotonic() + 10
@@ -134,15 +137,20 @@ def main():
                     if not request_file.exists():
                         failures.append('shell never requested portal configuration')
                         return
+                    # The name of the file can be there a moment before what is in it.
+                    while not (what := request_file.read_text()) and time.monotonic() < deadline:
+                        time.sleep(0.02)
+                    if what.strip() != asked:
+                        failures.append(f'{action} asked for {what!r}')
                     request_file.unlink()
                     result_file.write_text(reply)
                 responder = threading.Thread(target=respond)
                 responder.start()
                 try:
                     if works:
-                        api('platform-action', action='configure_shortcuts')
+                        api('platform-action', action=action)
                     else:
-                        api.refused('platform-action', 'isolated portal failure', action='configure_shortcuts')
+                        api.refused('platform-action', 'isolated portal failure', action=action)
                 finally:
                     responder.join(timeout=12)
                 assert not failures and not responder.is_alive(), failures

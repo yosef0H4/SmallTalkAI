@@ -19,8 +19,6 @@ class PickThenPunctuationTest {
     }
     private val dictionary = packs
     private val lm = packsLm
-    /** Names the user kept joined at a full stop. */
-    private val kept = mutableSetOf<String>()
     private val ic = FakeInputConnection()
     private var strip: List<String> = emptyList()
     private val controller = TextInputController(
@@ -35,11 +33,9 @@ class PickThenPunctuationTest {
             override fun learnWord(word: String, previous: String?, sentenceStart: Boolean) = Unit
             override fun learnGlide(observations: FloatArray) = Unit
             override fun correction(stroke: FloatArray?, word: Int, dictionary: dev.shebang.devboard.dict.Dictionary) = Unit
-            override fun keepJoined(word: String) { kept += word.lowercase() }
         },
         postToMain = { it.run() },
     ).also {
-        it.knowsPersonalWord = { w -> w in kept }
         it.startInput(FieldInfo.from(InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_AUTO_CORRECT, 0))
         it.suggester = Suggester(dictionary, null, FloatArray(dictionary.size) { i -> kotlin.math.exp(-lm.unigramCost(i).toDouble()).toFloat() }, lm)
         it.predictionModel = dictionary to lm
@@ -141,25 +137,6 @@ class PickThenPunctuationTest {
     }
 
     @Test
-    fun punctuationTypedStraightOntoAWordOwesTheSpaceToTheNextLetter() {
-        assertEquals(listOf("hi, t", "yes! s", "fine? n", "note: t", "so; i"), listOf("hi,t", "yes!s", "fine?n", "note:t", "so;i").map {
-            reset()
-            type(it)
-            ic.toString()
-        })
-    }
-
-    @Test
-    fun aFullStopTypedOntoAWordIsASentenceEndWhenTheNextWordIsAnEverydayOne() {
-        type("hello.world ")
-        assertEquals("hello. world ", ic.toString())
-        // Where sentences begin with a capital, it gets one.
-        reset(InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_AUTO_CORRECT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES)
-        type("hello.world ")
-        assertEquals("hello. World ", ic.toString())
-    }
-
-    @Test
     fun aGlideAfterPredictionsKeepsItsAlternatives() {
         // B41: the predictions offered after the space were found stale by the glide's own cursor report, and
         // clearing them wiped the glide's alternatives, so the word could not be swapped.
@@ -196,6 +173,40 @@ class PickThenPunctuationTest {
         controller.glideContext(dictionary, lm)
         glide("there")
         assertTrue(ic.toString(), ic.toString().startsWith("hello wo") && ic.toString().trimEnd().endsWith("rld"))
+    }
+
+    @Test
+    fun aSpaceTheUserTypedStaysBeforePunctuation() {
+        for (mark in ".,!?;:)،؛؟") {
+            reset()
+            type("Hello $mark")
+            assertEquals("Hello $mark", ic.toString())
+            // Nor is a space added after it.
+            type("d")
+            assertEquals("Hello ${mark}d", ic.toString())
+        }
+        // The same when the app reports the cursor after each key, and after a word autocorrect changed.
+        reset()
+        for (c in "teh :") {
+            type(c.toString())
+            report()
+        }
+        assertEquals("the :", ic.toString())
+        // A space typed after a picked word's own space is the user's too.
+        reset()
+        type("hel")
+        controller.pickCandidate("hello")
+        type(" :")
+        assertTrue(ic.toString(), ic.toString().endsWith(" :"))
+    }
+
+    @Test
+    fun noSpaceIsAddedBetweenCharactersTheUserTyped() {
+        for (text in listOf("hi,t", "yes!s", "fine?n", "note:t", "so;i", "hello.world ", "see you.tomorrow ")) {
+            reset(InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_AUTO_CORRECT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES)
+            type(text)
+            assertEquals(text, ic.toString())
+        }
     }
 
     @Test
@@ -254,13 +265,6 @@ class PickThenPunctuationTest {
     }
 
     @Test
-    fun backspaceRightAfterTakesTheFullStopsSpaceBack() {
-        type("hello.world ")
-        controller.backspace()
-        assertEquals("hello.world", ic.toString())
-    }
-
-    @Test
     fun abbreviationsWithFullStopsAreNeverAutocorrectedTo() {
         type("pm ")
         assertEquals("pm ", ic.toString())
@@ -277,19 +281,6 @@ class PickThenPunctuationTest {
             // ("www" takes the computer terms' capitals, as "usb" does.)
             assertEquals("$name ", ic.toString().lowercase())
         }
-    }
-
-    @Test
-    fun aJoinNoListKnowsIsSplitUntilKeptJoinedOnce() {
-        type("hello.world ")
-        assertEquals("hello. world ", ic.toString())
-        // Backspace right after takes the space back, and the name is the user's from now on.
-        controller.backspace()
-        assertEquals("hello.world", ic.toString())
-        assertEquals(setOf("hello.world"), kept)
-        reset()
-        type("hello.world ")
-        assertEquals("hello.world ", ic.toString())
     }
 
     @Test
@@ -348,22 +339,6 @@ class PickThenPunctuationTest {
     }
 
     @Test
-    fun leavingTheLettersStillEndsASentenceUnlessAnAtOrFullStopFollows() {
-        // Switching to the symbols for a question mark: the full stop still ended a sentence.
-        reset(InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_AUTO_CORRECT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES)
-        type("soon.Love")
-        controller.finishComposing()
-        type("?")
-        assertEquals("soon. Love?", ic.toString())
-        // A full stop from the symbols makes a dotted name, as it does typed straight on ("test.neat.").
-        reset()
-        type("test.neat")
-        controller.finishComposing()
-        type(".")
-        assertEquals("test.neat.", ic.toString())
-    }
-
-    @Test
     fun aGlideAfterAnAbbreviationStillGetsItsSpace() {
         for (abbreviation in listOf("e.g.", "a.m.", "Ph.D.")) {
             reset()
@@ -386,12 +361,8 @@ class PickThenPunctuationTest {
 
     @Test
     fun aSentenceEndWithItsSpaceOwedStartsASentence() {
+        // Typed straight on, nothing is owed.
         type("hello!")
-        assertEquals(true, controller.sentenceStartOwed)
-        type("w")
-        assertEquals(false, controller.sentenceStartOwed)
-        reset()
-        type("well,")
         assertEquals(false, controller.sentenceStartOwed)
         // After a picked word, the full stop takes its space and owes it: a sentence starts next.
         reset()

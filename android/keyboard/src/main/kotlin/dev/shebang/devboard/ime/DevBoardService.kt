@@ -475,11 +475,6 @@ abstract class DevBoardService : InputMethodService(), KeyboardView.Listener, Te
         }
     }
 
-    override fun keepJoined(word: String) {
-        if (!settings.learnWords) return
-        background.execute { personal.add(word) }
-    }
-
     override fun learnTaps(observations: FloatArray) {
         if (!settings.adaptTaps) return
         background.execute { tapAdaptation.learn(observations) }

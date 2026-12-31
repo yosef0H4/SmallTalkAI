@@ -148,6 +148,60 @@ fn sentences_have_shortcuts_of_their_own() {
     set_keys(&mut s, &bye, "None");
     assert_eq!(s.get("reading.shortcuts.phrases"), &json!({}));
 }
+/// The app and the desktop call each shortcut what the list here says.
+#[test]
+fn shortcuts_have_the_names_the_app_uses() {
+    let mut s = App::new(None, None);
+    for one in SHORTCUTS {
+        s.set(one.path, json!("Ctrl+Alt+F9"));
+        let config: smalltalkai::config::AppConfig =
+            serde_json::from_value(s.config.clone()).unwrap();
+        let reader = &config.reading.shortcuts;
+        let mut all = smalltalkai::shortcuts::configured(&config, Some(reader));
+        let found = all.find(|(_, keys)| *keys == "Ctrl+Alt+F9").unwrap().0;
+        assert_eq!(found, one.id, "{}", one.path);
+        s.set(one.path, json!("None"));
+    }
+}
+/// Where the desktop keeps the keys they are only shown, as the desktop has them.
+#[test]
+fn keys_the_desktop_keeps_are_not_changed_here() {
+    crate::platform::LOOK_AS.with(|name| name.set(Some("linux")));
+    let mut s = App::new(None, None);
+    s.dialog = None;
+    let mut tx = Tx::default();
+    let record = "general.record_hotkey";
+    s.set("reading.say.phrases", json!(["Yes.", "Bye."]));
+    s.set("general.linux_hotkey_backend", json!("portal"));
+    s.set(record, json!("Meta+Shift+Z"));
+    let yes = smalltalkai::shortcuts::phrase_id("Yes.");
+    s.state = json!({
+        "linux_hotkeys": {"requested": "portal", "status": "active", "desktop_keys": true},
+        "shortcut_state": {"record": "Meta+F9", yes: "Meta+1"},
+    });
+    assert_eq!(keys_now(&s, record), "Meta + F9");
+    assert_eq!(keys_now(&s, "general.cancel_hotkey"), t("win.none"));
+    assert_eq!(keys_now(&s, &phrase_path("Yes.")), "Meta + 1");
+    change_keys(&mut s, record, &mut tx);
+    assert!(s.dialog.is_none() && s.is("setup-keys"));
+    assert_eq!(s.str(record), "Meta+Shift+Z");
+    // A sentence without a shortcut asks for one by being saved. The desktop then asks for its keys.
+    s.busy.clear();
+    change_keys(&mut s, &phrase_path("Bye."), &mut tx);
+    assert!(s.dialog.is_none() && !s.is("setup-keys"));
+    let saved = s.get("reading.shortcuts.phrases")["Bye."].clone();
+    assert_eq!(saved, smalltalkai::shortcuts::KEPT_BY_DESKTOP);
+    assert_eq!(keys_now(&s, &phrase_path("Bye.")), t("win.none"));
+    // Hyprland and X11 take theirs from Settings.
+    s.state["linux_hotkeys"]["desktop_keys"] = json!(false);
+    assert_eq!(keys_now(&s, record), "Meta + Shift + Z");
+    change_keys(&mut s, record, &mut tx);
+    assert!(s.dialog.is_some());
+    // Something else was chosen since the app last said how it is.
+    s.set("general.linux_hotkey_backend", json!("desktop"));
+    assert!(desktop_keys(&s));
+    crate::platform::LOOK_AS.with(|name| name.set(None));
+}
 /// The list of all shortcuts has each group once, and "Reset this page" covers what a page shows.
 #[test]
 fn shortcuts_are_shown_and_reset_where_they_belong() {

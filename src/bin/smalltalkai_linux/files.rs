@@ -187,6 +187,9 @@ pub(crate) fn shortcut_request_file() -> PathBuf {
     data_dir().join("linux-configure-shortcuts.request")
 }
 
+/// What to ask the portal for: its window for the keys, or only which keys there are now.
+pub(crate) const REFRESH_REQUEST: &str = "refresh";
+
 pub(crate) fn shortcut_result_file() -> PathBuf {
     data_dir().join("linux-configure-shortcuts.result")
 }

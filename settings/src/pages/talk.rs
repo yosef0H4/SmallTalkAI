@@ -217,7 +217,7 @@ fn sentences(s: &App) -> El {
             } else {
                 "win.sentence_later"
             };
-            let keys = keys_shown(keys_of(s, &phrase_path(phrase)));
+            let keys = keys_now(s, &phrase_path(phrase));
             entry(at.to_string(), vec![phrase.clone(), keys, t(state)])
         })
         .collect();

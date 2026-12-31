@@ -43,8 +43,9 @@ Open **SmallTalkAI** from the application menu or run `smalltalkai` to start the
 service and open Settings. Opening the app again reuses the running service.
 
 On Wayland, the first launch requests desktop shortcut permission. Use
-Settings → General → **Set up shortcuts** to reopen the portal configuration.
-Previously approved shortcuts may be restored without another permission dialog.
+Settings → Shortcuts → **Set up shortcuts** to reopen the portal configuration.
+KDE and GNOME keep the keys themselves, so Settings only shows which ones they have;
+**Refresh** reads them again. Previously approved shortcuts may be restored without another permission dialog.
 Typing, paste/copy shortcuts and read-along advancement separately use the XDG
 RemoteDesktop portal. Its private restore tokens remember approved sessions
 until revoked by the compositor. The Dictation page selects actions, not injection

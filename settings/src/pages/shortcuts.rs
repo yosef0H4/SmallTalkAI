@@ -1,8 +1,11 @@
 //! Shortcuts: one list for the page that shows them all and for each page they belong to.
 use super::*;
+use smalltalkai::shortcuts::KEPT_BY_DESKTOP;
 
 /// Something that can be done with a shortcut.
 pub struct Shortcut {
+    /// What the app and the desktop call it.
+    pub id: &'static str,
     pub name: &'static str,
     /// Where its keys are saved.
     pub path: &'static str,
@@ -12,12 +15,14 @@ pub struct Shortcut {
     pub group: &'static str,
 }
 const fn shortcut(
+    id: &'static str,
     name: &'static str,
     path: &'static str,
     area: &'static str,
     group: &'static str,
 ) -> Shortcut {
     Shortcut {
+        id,
         name,
         path,
         area,
@@ -28,21 +33,21 @@ const fn shortcut(
 const ALL: &str = "win.shortcuts";
 #[rustfmt::skip]
 pub const SHORTCUTS: &[Shortcut] = &[
-    shortcut("win.key_show", "general.show_shortcuts_hotkey", ALL, ""),
-    shortcut("win.key_cancel", "general.cancel_hotkey", ALL, ""),
-    shortcut("win.key_retry", "general.retry_delivery_hotkey", ALL, ""),
-    shortcut("win.key_record", "general.record_hotkey", "win.dictation", "win.talking"),
-    shortcut("win.key_delivery", "general.toggle_delivery_hotkey", "win.dictation", "win.delivery"),
-    shortcut("win.key_cleanup", "general.toggle_cleanup_hotkey", "win.dictation", "win.cleanup"),
-    shortcut("win.key_subtitles", "general.subtitles_hotkey", "win.subtitles", "win.subtitles"),
-    shortcut("win.key_subtitles_lock", "general.subtitles_lock_hotkey", "win.subtitles", "win.subs_lock"),
-    shortcut("win.key_selection", "reading.shortcuts.read_selection", "win.read_aloud", "win.reading_now"),
-    shortcut("win.key_copies", "reading.shortcuts.listen_clipboard", "win.read_aloud", "win.reading_now"),
-    shortcut("win.key_say", "reading.shortcuts.say", "win.say", "win.say"),
-    shortcut("win.key_live_talk", "general.live_talk_hotkey", "win.live_talk", "win.live_talk"),
-    shortcut("win.copy_screen", "reading.shortcuts.copy_region", "win.screen_to_text", "win.from_screen"),
-    shortcut("win.read_screen", "reading.shortcuts.read_region", "win.screen_to_text", "win.from_screen"),
-    shortcut("win.start_along", "reading.shortcuts.read_along", "win.screen_to_text", "win.along"),
+    shortcut("shortcuts", "win.key_show", "general.show_shortcuts_hotkey", ALL, ""),
+    shortcut("cancel", "win.key_cancel", "general.cancel_hotkey", ALL, ""),
+    shortcut("retry", "win.key_retry", "general.retry_delivery_hotkey", ALL, ""),
+    shortcut("record", "win.key_record", "general.record_hotkey", "win.dictation", "win.talking"),
+    shortcut("delivery", "win.key_delivery", "general.toggle_delivery_hotkey", "win.dictation", "win.delivery"),
+    shortcut("cleanup", "win.key_cleanup", "general.toggle_cleanup_hotkey", "win.dictation", "win.cleanup"),
+    shortcut("subtitles", "win.key_subtitles", "general.subtitles_hotkey", "win.subtitles", "win.subtitles"),
+    shortcut("subtitles-lock", "win.key_subtitles_lock", "general.subtitles_lock_hotkey", "win.subtitles", "win.subs_lock"),
+    shortcut("read-selection", "win.key_selection", "reading.shortcuts.read_selection", "win.read_aloud", "win.reading_now"),
+    shortcut("listen-clipboard", "win.key_copies", "reading.shortcuts.listen_clipboard", "win.read_aloud", "win.reading_now"),
+    shortcut("say", "win.key_say", "reading.shortcuts.say", "win.say", "win.say"),
+    shortcut("live-talk", "win.key_live_talk", "general.live_talk_hotkey", "win.live_talk", "win.live_talk"),
+    shortcut("copy-region", "win.copy_screen", "reading.shortcuts.copy_region", "win.screen_to_text", "win.from_screen"),
+    shortcut("read-region", "win.read_screen", "reading.shortcuts.read_region", "win.screen_to_text", "win.from_screen"),
+    shortcut("read-along", "win.start_along", "reading.shortcuts.read_along", "win.screen_to_text", "win.along"),
 ];
 
 impl Shortcut {
@@ -92,6 +97,40 @@ pub(crate) fn set_keys(s: &mut App, path: &str, keys: &str) {
     }
     s.set(PHRASES, Value::Object(all));
 }
+/// Whether the desktop keeps the keys, as KDE and GNOME do on Wayland. Then they can only be changed
+/// there, and are only shown here.
+pub(crate) fn desktop_keys(s: &App) -> bool {
+    if crate::platform::name() != "linux" {
+        return false;
+    }
+    let chosen = s.str("general.linux_hotkey_backend");
+    let now = &s.state["linux_hotkeys"];
+    match now["desktop_keys"].as_bool() {
+        Some(kept) if now["requested"] == chosen => kept,
+        _ => chosen != "x11",
+    }
+}
+/// The keys something really has: the desktop's where it keeps them, and otherwise the saved ones.
+pub(crate) fn keys_now(s: &App, path: &str) -> String {
+    if !desktop_keys(s) {
+        return keys_shown(keys_of(s, path));
+    }
+    if s.state["linux_hotkeys"]["status"] == "needs_setup" {
+        return t("win.keys_in_desktop");
+    }
+    keys_shown(kept_keys(s, path).unwrap_or_default())
+}
+/// The keys the desktop says something has.
+fn kept_keys<'a>(s: &'a App, path: &str) -> Option<&'a str> {
+    let kept = &s.state["shortcut_state"];
+    match path.strip_prefix(PHRASE) {
+        Some(phrase) => kept[smalltalkai::shortcuts::phrase_id(phrase)].as_str(),
+        None => {
+            let mut all = SHORTCUTS.iter();
+            kept[all.find(|shortcut| shortcut.path == path)?.id].as_str()
+        }
+    }
+}
 pub(crate) fn shortcut_name(path: &str) -> Option<String> {
     if let Some(phrase) = path.strip_prefix(PHRASE) {
         return Some(phrase.to_owned());
@@ -114,7 +153,7 @@ pub(crate) fn keys_row(s: &App, label: &str, path: &'static str) -> El {
         return nothing();
     }
     let name = shortcut_name(path).unwrap_or_default();
-    let keys = keys_shown(s.str(path));
+    let keys = keys_now(s, path);
     let change = button(
         s,
         &format!("key:{path}"),
@@ -127,7 +166,7 @@ pub(crate) fn keys_row(s: &App, label: &str, path: &'static str) -> El {
 }
 
 pub(crate) fn keys_shown(keys: &str) -> String {
-    if keys.eq_ignore_ascii_case("none") || keys.is_empty() {
+    if keys.eq_ignore_ascii_case("none") || keys.is_empty() || keys == KEPT_BY_DESKTOP {
         return t("win.none");
     }
     keys.replace("CapsLock", "Caps Lock").replace('+', " + ")
@@ -147,7 +186,7 @@ pub(crate) fn shortcuts_page(s: &App) -> El {
             };
             rows.push(entry("", vec![t(heading)]));
         }
-        rows.push(entry(*path, vec![t(name), keys_shown(s.str(path))]));
+        rows.push(entry(*path, vec![t(name), keys_now(s, path)]));
     }
     let sentences: Vec<String> = phrases_with_keys(s).collect();
     if !sentences.is_empty() {
@@ -155,7 +194,7 @@ pub(crate) fn shortcuts_page(s: &App) -> El {
     }
     for path in sentences {
         let name = shortcut_name(&path).unwrap_or_default();
-        let keys = keys_shown(keys_of(s, &path));
+        let keys = keys_now(s, &path);
         rows.push(entry(path, vec![name, keys]));
     }
     let chosen = shortcut_name(s.selected("keys"));
@@ -166,6 +205,41 @@ pub(crate) fn shortcuts_page(s: &App) -> El {
     let some = chosen.is_some();
     let name = chosen.unwrap_or_else(|| t("win.choose_action"));
     let set = !keys.is_empty() && !keys.eq_ignore_ascii_case("none");
+    let chosen = if desktop_keys(s) {
+        desktop_section(s)
+    } else {
+        section(
+            s,
+            "win.chosen_action",
+            "",
+            [
+                bold(name, theme().ink),
+                line(
+                    if keys.is_empty() {
+                        String::new()
+                    } else {
+                        keys_shown(&keys)
+                    },
+                    theme().ink,
+                )
+                .h(18.0),
+                bar([
+                    button(
+                        s,
+                        "keys-change",
+                        &t("win.change"),
+                        "",
+                        some,
+                        change_shortcut,
+                    ),
+                    button(s, "keys-remove", &t("win.remove"), "", set, |s, _| {
+                        let path = s.selected("keys").to_owned();
+                        set_keys(s, &path, "None");
+                    }),
+                ]),
+            ],
+        )
+    };
     let hold_only = s
         .str("general.show_shortcuts_hotkey")
         .eq_ignore_ascii_case("capslock");
@@ -181,15 +255,6 @@ pub(crate) fn shortcuts_page(s: &App) -> El {
                 ("desktop", "win.desktop_commands"),
             ],
             true,
-        ),
-        command(
-            s,
-            "setup-keys",
-            "win.setup_shortcuts",
-            "",
-            true,
-            "platform-action",
-            "configure_shortcuts",
         ),
         caption("win.recording_mode"),
         recording_mode(s),
@@ -276,41 +341,50 @@ pub(crate) fn shortcuts_page(s: &App) -> El {
                     }
                     .shrink_by(0.0)
                     .gap(10.0)
-                    .child(section(
-                        s,
-                        "win.chosen_action",
-                        "",
-                        [
-                            bold(name, theme().ink),
-                            line(
-                                if keys.is_empty() {
-                                    String::new()
-                                } else {
-                                    keys_shown(&keys)
-                                },
-                                theme().ink,
-                            )
-                            .h(18.0),
-                            bar([
-                                button(
-                                    s,
-                                    "keys-change",
-                                    &t("win.change"),
-                                    "",
-                                    some,
-                                    change_shortcut,
-                                ),
-                                button(s, "keys-remove", &t("win.remove"), "", set, |s, _| {
-                                    let path = s.selected("keys").to_owned();
-                                    set_keys(s, &path, "None");
-                                }),
-                            ]),
-                        ],
-                    ))
+                    .child(chosen)
                     .child(section(s, "win.how", "", how)),
                 ),
         ],
     )
+}
+
+/// Where the desktop keeps the keys: its own window for them, and reading them again.
+fn desktop_section(s: &App) -> El {
+    section(
+        s,
+        "win.desktop_keys",
+        "",
+        [
+            note(t("win.desktop_keys_help")),
+            bar([
+                button(
+                    s,
+                    "setup-keys",
+                    &t("win.setup_shortcuts"),
+                    "",
+                    !s.is("setup-keys"),
+                    |s, _| open_desktop_keys(s),
+                ),
+                button(
+                    s,
+                    "refresh-keys",
+                    &t("win.refresh_shortcuts"),
+                    "",
+                    !s.is("refresh-keys"),
+                    |s, _| {
+                        let body = json!({ "action": "refresh_shortcuts" });
+                        s.act("refresh-keys", "platform-action", body, |s, _, _| {
+                            s.refresh()
+                        });
+                    },
+                ),
+            ]),
+        ],
+    )
+}
+fn open_desktop_keys(s: &mut App) {
+    let body = json!({ "action": "configure_shortcuts" });
+    s.act("setup-keys", "platform-action", body, |_, _, _| {});
 }
 
 pub(crate) fn change_shortcut(s: &mut App, tx: &mut Tx) {
@@ -320,11 +394,22 @@ pub(crate) fn change_shortcut(s: &mut App, tx: &mut Tx) {
     }
 }
 
-/// Asks for the new keys of the shortcut saved at `path`.
+/// Asks for the new keys of the shortcut saved at `path`, or has the desktop ask for them.
 pub(crate) fn change_keys(s: &mut App, path: &str, tx: &mut Tx) {
+    if desktop_keys(s) {
+        // The desktop hears about a sentence first when it gets a shortcut, and then asks by itself.
+        let new = path.starts_with(PHRASE) && keys_of(s, path).eq_ignore_ascii_case("none");
+        if new {
+            set_keys(s, path, KEPT_BY_DESKTOP);
+        }
+        if !new || s.state["linux_hotkeys"]["status"] == "needs_setup" {
+            open_desktop_keys(s);
+        }
+        return;
+    }
     let path = path.to_owned();
     let waiting = can_record_keys();
-    let typed = keys_of(s, &path).to_owned();
+    let typed = keys_of(s, &path).replace(KEPT_BY_DESKTOP, "None");
     s.edit("shortcut").replace_text(&typed);
     s.show(
         Dialog::Shortcut {

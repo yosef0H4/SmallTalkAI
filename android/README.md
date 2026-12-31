@@ -45,6 +45,7 @@ What people disagree about has a switch, and the default is what suits most of t
 
 - Corrections are on. In [a study of 37,000 people](https://www.pokristensson.com/pubs/PalinEtAlMobileHCI2019.pdf), those who only used autocorrect typed fastest, with about the same mistakes left. In [a survey of 1,501 Canadians](https://mobilesyrup.com/2023/08/08/majority-of-canadians-annoyed-by-autocorrect-survey/), about three in four found it useful and half were annoyed by it. So a word the keyboard knows is never changed, the word that Space will write is marked first, Delete takes a correction back, and a word taken back is left alone afterwards.
 - A swipe never changes the word before it.
+- Spaces belong to whoever wrote them. A space the user typed is never removed, and none is added between typed characters ("Hello :" and "hi,there" stay as typed). Only the space the keyboard adds after a picked or swiped word moves behind punctuation.
 - Dictation adds a space only where the text needs one.
 - The keys keep working while someone talks. What was said goes where the cursor is when they finish.
 - The keyboard learns from typing, like most, but one switch turns all of it off and one button deletes it.

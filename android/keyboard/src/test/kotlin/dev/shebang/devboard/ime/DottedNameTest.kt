@@ -22,8 +22,6 @@ class DottedNameTest {
     }
     private val dictionary = packs
     private val lm = packsLm
-    /** Names the user kept joined at a full stop. */
-    private val kept = mutableSetOf<String>()
     private val ic = FakeInputConnection()
     private var strip: List<String> = emptyList()
     private val controller = TextInputController(
@@ -38,11 +36,9 @@ class DottedNameTest {
             override fun learnWord(word: String, previous: String?, sentenceStart: Boolean) = Unit
             override fun learnGlide(observations: FloatArray) = Unit
             override fun correction(stroke: FloatArray?, word: Int, dictionary: dev.shebang.devboard.dict.Dictionary) = Unit
-            override fun keepJoined(word: String) { kept += word.lowercase() }
         },
         postToMain = { it.run() },
     ).also {
-        it.knowsPersonalWord = { w -> w in kept }
         it.startInput(FieldInfo.from(InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_AUTO_CORRECT, 0))
         it.suggester = Suggester(dictionary, null, FloatArray(dictionary.size) { i -> kotlin.math.exp(-lm.unigramCost(i).toDouble()).toFloat() }, lm)
         it.predictionModel = dictionary to lm
@@ -85,9 +81,10 @@ class DottedNameTest {
 
     @Test
     fun aFullStopThenAnOrdinaryWordStillEndsTheSentence() {
-        type("I went home .then")
-        controller.space()
-        assertTrue(ic.toString(), ic.toString().startsWith("I went home. "))
+        type("I went hom")
+        controller.pickCandidate("home")
+        type(".then ")
+        assertEquals("I went home. then ", ic.toString())
     }
 
     @Test
@@ -99,7 +96,9 @@ class DottedNameTest {
     @Test
     fun aCapitalTheSentenceEndGaveIsNotTheName() {
         // In a field that capitalises sentences, shift comes on after "use." and the word is typed "Net".
-        type("I use .")
+        type("I us")
+        controller.pickCandidate("use")
+        type(".")
         controller.typeText("N")
         report()
         type("et ")

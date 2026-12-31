@@ -35,7 +35,6 @@ const WITHOUT: &[(&str, &[&str])] = &[
             "win.keyboard",
             "win.floating",
             "win.shortcut_system",
-            "win.setup_shortcuts",
             "win.buffer_notices",
             "win.move_file",
             "win.trouble",

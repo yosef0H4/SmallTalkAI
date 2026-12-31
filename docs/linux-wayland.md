@@ -6,8 +6,9 @@ AutoHotkey shell with a Rust Linux shell.
 ## What changed
 
 - **No AutoHotkey on Linux.** The Linux entry point is the Rust binary `smalltalkai-linux`.
-- **Shared shortcut fields remain in JSON.** Settings displays them read-only on Linux;
-  the desktop/compositor owns the actual bindings.
+- **Shared shortcut fields remain in JSON.** On KDE, and on GNOME since 48, the
+  desktop owns the actual keys, so Settings shows those and cannot change them. On Hyprland,
+  X11 and older GNOME the app binds the keys from Settings itself.
 - **Shared Settings UI.** Run `smalltalkai-linux settings`; it launches the same
   native Settings window used on Windows.
 - **Same Parakeet backend model.** `smalltalkai-infer` loads the Parakeet C API
@@ -79,7 +80,7 @@ systemctl --user enable --now smalltalkai-linux.service
 ## Bind desktop shortcuts
 
 Wayland automatically binds shortcuts through the portal when the app starts.
-Use Settings → General → **Set up shortcuts**, or request configuration again:
+Use Settings → Shortcuts → **Set up shortcuts**, or request configuration again:
 
 ```bash
 smalltalkai configure-shortcuts
@@ -90,7 +91,12 @@ must be running; portal failures appear in Settings instead of opening an
 unrelated desktop panel. Previously approved bindings may skip the first-run
 dialog. Desktop-managed shortcuts open the detected desktop settings instead.
 If no compatible settings application is detected in that mode, the command
-prints the manual commands below.
+prints the manual commands below. The same happens with version 1 of the portal, which
+has no window for the keys.
+
+A quick sentence gets a shortcut with its **Shortcut…** button. The app then asks the
+desktop for one more shortcut, and the desktop asks for its keys. **Refresh** in Settings,
+or `smalltalkai refresh-shortcuts`, reads all keys from the desktop again.
 
 ### Hyprland and Omarchy
 

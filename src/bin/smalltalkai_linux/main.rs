@@ -123,6 +123,8 @@ enum LinuxCommand {
     Status,
     Launch,
     ConfigureShortcuts,
+    /// Ask the desktop which keys the shortcuts have now
+    RefreshShortcuts,
     CycleDelivery,
     ToggleCleanup,
     /// Turn live subtitles on or off
@@ -243,6 +245,7 @@ fn main() -> Result<()> {
         LinuxCommand::Status => status(),
         LinuxCommand::Launch => launch(),
         LinuxCommand::ConfigureShortcuts => configure_shortcuts(),
+        LinuxCommand::RefreshShortcuts => refresh_shortcuts(),
         #[cfg(target_os = "linux")]
         LinuxCommand::Shortcut { id } => run_shortcut(&id),
         LinuxCommand::CycleDelivery => toggle_linux_delivery_mode(),

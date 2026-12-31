@@ -109,6 +109,9 @@ pub(crate) fn write_hotkey_backend_state(
         "active": format!("{active:?}").to_ascii_lowercase(),
         "status": status,
         "error": error,
+        // Whether the desktop keeps the keys. Elsewhere the app binds the ones from Settings.
+        "desktop_keys": status == "needs_setup"
+            || active == LinuxHotkeyBackend::Portal && !hyprland::running(),
     });
     fs::write(
         hotkey_backend_state_file(),

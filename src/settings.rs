@@ -996,8 +996,8 @@ fn platform_action(body: Value, state: &Backend) -> Result<Value> {
             });
         }
         "open_cable_page" => open_path(Path::new("https://vb-audio.com/Cable/"))?,
-        "configure_shortcuts" => configure_shortcuts()?,
-        "sync_shortcuts" => configure_shortcuts()?,
+        "configure_shortcuts" => shortcut_command("configure-shortcuts")?,
+        "refresh_shortcuts" => shortcut_command("refresh-shortcuts")?,
         "unload_models" => {
             unload_models(state)?;
             return Ok(
@@ -1518,13 +1518,13 @@ fn open_path(_path: &Path) -> Result<()> {
 }
 
 #[cfg(target_os = "linux")]
-fn configure_shortcuts() -> Result<()> {
+fn shortcut_command(command: &str) -> Result<()> {
     let executable = std::env::current_exe()?
         .parent()
         .context("settings executable has no directory")?
         .join("smalltalkai-linux");
     let output = Command::new(executable)
-        .arg("configure-shortcuts")
+        .arg(command)
         .output()
         .context("requesting Linux shortcut configuration")?;
     anyhow::ensure!(
@@ -1535,7 +1535,7 @@ fn configure_shortcuts() -> Result<()> {
     Ok(())
 }
 #[cfg(not(target_os = "linux"))]
-fn configure_shortcuts() -> Result<()> {
+fn shortcut_command(_command: &str) -> Result<()> {
     anyhow::bail!("system shortcut configuration is only available on Linux")
 }
 

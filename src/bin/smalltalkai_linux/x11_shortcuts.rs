@@ -43,6 +43,7 @@ pub(crate) fn enable_x11_detectable_autorepeat(
 pub(crate) fn phrase_keys(config: &AppConfig) -> impl Iterator<Item = (String, String)> {
     let all = smalltalkai::shortcuts::phrases(config).into_iter();
     all.map(|(id, _, chord)| (id, chord))
+        .filter(|(_, chord)| chord != smalltalkai::shortcuts::KEPT_BY_DESKTOP)
 }
 
 #[cfg(target_os = "linux")]

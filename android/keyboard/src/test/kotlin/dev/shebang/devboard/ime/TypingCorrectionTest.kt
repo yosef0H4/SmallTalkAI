@@ -59,10 +59,10 @@ class TypingCorrectionTest {
 
     private fun idx(w: String) = dictionary.indexOfLower(w)
 
-    private fun glide(w: String) {
+    private fun glide(w: String, trailingSpace: Boolean = false) {
         controller.glideContext(dictionary, lm)
         val r = GlideResult(intArrayOf(idx(w)), listOf(null), listOf(null), listOf(GlideWord(idx(w), intArrayOf(idx(w)), floatArrayOf(0f))), intArrayOf(idx(w)), IntArray(0), -1, 5)
-        controller.commitGlide(r, dictionary, false, false)
+        controller.commitGlide(r, dictionary, false, trailingSpace)
     }
 
     @Test
@@ -115,9 +115,8 @@ class TypingCorrectionTest {
         type("at TEH ")
         assertEquals("we met Thw at TEH ", ic.toString())
         // At the start of a sentence a capital says nothing: still a slip.
-        // (The period takes the place of the space after "TEH".)
         type(". Teh ")
-        assertEquals("we met Thw at TEH. The ", ic.toString())
+        assertEquals("we met Thw at TEH . The ", ic.toString())
     }
 
     @Test
@@ -253,7 +252,7 @@ class TypingCorrectionTest {
         type("teh ")
         assertEquals("the ", ic.toString())
         type(".")
-        assertEquals("the.", ic.toString())
+        assertEquals("the .", ic.toString())
     }
 
     @Test
@@ -347,36 +346,21 @@ class TypingCorrectionTest {
     // ---- Punctuation after the space that ended a word ------------------------------------------------
 
     @Test
-    fun punctuationTakesThePlaceOfTheSpaceAfterAWord() {
-        // After autocorrect on space.
-        type("teh .")
-        assertEquals("the.", ic.toString())
-        // The space comes back before the next word.
-        type("next")
-        assertEquals("the. next", ic.toString())
-        // After a plain space, for each sentence mark.
-        for (mark in listOf(",", "!", "?", ";", ":")) {
-            clear()
-            type("hello $mark")
-            assertEquals("hello$mark", ic.toString())
-        }
-        // A closing bracket too.
-        clear()
-        type("(see this )")
-        assertEquals("(see this)", ic.toString())
-    }
-
-    @Test
     fun punctuationAfterAPickedOrGlidedWordGoesAgainstIt() {
         type("helo")
         controller.pickCandidate("hello")
         type(".")
         assertEquals("hello.", ic.toString())
         clear()
-        glide("hello")
-        type(" ,")
+        glide("hello", trailingSpace = true)
+        type(",")
         glide("world")
         assertEquals("hello, world", ic.toString())
+        // A space the user typed stays.
+        clear()
+        glide("hello")
+        type(" ,")
+        assertEquals("hello ,", ic.toString())
         // Straight after a glide there is no space to take.
         clear()
         glide("hello")
@@ -397,10 +381,10 @@ class TypingCorrectionTest {
         type("x .")
         assertEquals("x .", ic.toString())
         controller.codeMode = false
-        // Punctuation twice in a row: the second one just follows.
+        // Punctuation twice in a row.
         clear()
         type("wait ..")
-        assertEquals("wait..", ic.toString())
+        assertEquals("wait ..", ic.toString())
     }
 
     private fun clear() {

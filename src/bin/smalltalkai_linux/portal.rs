@@ -6,7 +6,8 @@ pub(crate) fn show_shortcuts() -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn configure_shortcuts() -> Result<()> {
+/// Whether the desktop's portal keeps the shortcuts.
+fn uses_portal() -> Result<bool> {
     let config = AppConfig::load()?;
     // The desktop may have no shortcuts in its portal, and then another way is in use.
     let active = fs::read_to_string(hotkey_backend_state_file())
@@ -14,37 +15,64 @@ pub(crate) fn configure_shortcuts() -> Result<()> {
         .and_then(|body| serde_json::from_str::<serde_json::Value>(&body).ok())
         .filter(|state| state["status"] == "active")
         .and_then(|state| state["active"].as_str().map(str::to_owned));
-    let uses_portal = config.general.linux_hotkey_backend == LinuxHotkeyBackend::Portal
-        && active.is_none_or(|active| active == "portal");
-    if uses_portal {
-        anyhow::ensure!(
-            pid_file().exists(),
-            "SmallTalkAI is not running; start the app before setting up shortcuts"
-        );
-        let request = shortcut_request_file();
-        let result = shortcut_result_file();
-        let _ = fs::remove_file(&result);
-        fs::write(&request, format!("{}\n", now_secs()))
-            .context("requesting portal shortcut configuration")?;
-        let deadline = std::time::Instant::now() + Duration::from_secs(8);
-        while std::time::Instant::now() < deadline {
-            if let Ok(message) = fs::read_to_string(&result) {
-                let _ = fs::remove_file(&result);
-                if let Some(error) = message.strip_prefix("error:") {
-                    bail!("Portal shortcut configuration failed: {}", error.trim());
-                }
-                println!("[{APP}] {}", message.trim());
-                return Ok(());
-            }
-            std::thread::sleep(Duration::from_millis(100));
+    Ok(
+        config.general.linux_hotkey_backend == LinuxHotkeyBackend::Portal
+            && active.is_none_or(|active| active == "portal"),
+    )
+}
+
+/// Asks the running app, which has the portal's session, and waits for its answer.
+fn ask_portal(what: &str) -> Result<String> {
+    anyhow::ensure!(
+        pid_file().exists(),
+        "SmallTalkAI is not running; start the app before setting up shortcuts"
+    );
+    let request = shortcut_request_file();
+    let result = shortcut_result_file();
+    let _ = fs::remove_file(&result);
+    fs::write(&request, format!("{what}\n")).context("requesting portal shortcut configuration")?;
+    let deadline = std::time::Instant::now() + Duration::from_secs(8);
+    while std::time::Instant::now() < deadline {
+        if let Ok(message) = fs::read_to_string(&result) {
+            let _ = fs::remove_file(&result);
+            return Ok(message.trim().to_owned());
         }
-        let _ = fs::remove_file(&request);
-        let detail = fs::read_to_string(hotkey_backend_state_file())
-            .ok()
-            .and_then(|body| serde_json::from_str::<serde_json::Value>(&body).ok())
-            .and_then(|state| state["error"].as_str().map(str::to_owned))
-            .unwrap_or_else(|| "the shortcut portal has not become ready; finish any pending permission dialog and try again".to_owned());
-        bail!("Portal shortcut configuration did not respond: {detail}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let _ = fs::remove_file(&request);
+    let detail = fs::read_to_string(hotkey_backend_state_file())
+        .ok()
+        .and_then(|body| serde_json::from_str::<serde_json::Value>(&body).ok())
+        .and_then(|state| state["error"].as_str().map(str::to_owned))
+        .unwrap_or_else(|| "the shortcut portal has not become ready; finish any pending permission dialog and try again".to_owned());
+    bail!("Portal shortcut configuration did not respond: {detail}")
+}
+
+/// Portals before version 2 cannot open a window for the keys.
+const PORTAL_TOO_OLD: &str = "error: GlobalShortcuts portal version 1 has no ConfigureShortcuts";
+
+/// Reads the keys from the desktop again. Where the app binds them itself they are always known.
+pub(crate) fn refresh_shortcuts() -> Result<()> {
+    if uses_portal()? {
+        let message = ask_portal(REFRESH_REQUEST)?;
+        if let Some(error) = message.strip_prefix("error:") {
+            bail!("Reading the shortcuts failed: {}", error.trim());
+        }
+        println!("[{APP}] {message}");
+    }
+    Ok(())
+}
+
+pub(crate) fn configure_shortcuts() -> Result<()> {
+    if uses_portal()? {
+        let message = ask_portal("configure")?;
+        if message != PORTAL_TOO_OLD {
+            if let Some(error) = message.strip_prefix("error:") {
+                bail!("Portal shortcut configuration failed: {}", error.trim());
+            }
+            println!("[{APP}] {message}");
+            return Ok(());
+        }
     }
     for (program, argument) in [
         ("kcmshell6", "kcm_keys"),
@@ -113,7 +141,8 @@ pub(crate) fn portal_trigger(chord: &str) -> Option<String> {
     Some(trigger.join("+"))
 }
 
-/// Id, name and keys of every action, and of the quick sentences that have keys.
+/// Id, name and keys of every action, and of the quick sentences that have a shortcut. One whose
+/// keys the desktop keeps has none here.
 #[cfg(target_os = "linux")]
 fn wanted_shortcuts(config: &AppConfig) -> Vec<(String, String, Option<String>)> {
     let locale = saved_ui_locale();
@@ -126,12 +155,26 @@ fn wanted_shortcuts(config: &AppConfig) -> Vec<(String, String, Option<String>)>
             .map(|(_, chord)| chord.to_owned())
     };
     let phrases = smalltalkai::shortcuts::phrases(config).into_iter();
-    let phrases = phrases.map(|(id, phrase, chord)| (id, phrase, Some(chord)));
+    let phrases =
+        phrases
+            .filter(|(_, _, chord)| !hotkey_is_none(chord))
+            .map(|(id, phrase, chord)| {
+                let known = chord != smalltalkai::shortcuts::KEPT_BY_DESKTOP;
+                (id, phrase, known.then_some(chord))
+            });
     smalltalkai::shortcuts::ACTIONS
         .iter()
         .map(|action| (action.id.to_owned(), label(action), chord(action.id)))
-        .chain(phrases.filter(|(_, _, chord)| !chord.as_deref().is_none_or(hotkey_is_none)))
+        .chain(phrases)
         .collect()
+}
+
+/// Whether there are other shortcuts than before. Their keys do not matter where the desktop keeps
+/// them.
+#[cfg(target_os = "linux")]
+pub(crate) fn shortcuts_differ(next: &AppConfig, now: &AppConfig) -> bool {
+    let ids = |config| wanted_shortcuts(config).into_iter().map(|(id, ..)| id);
+    ids(next).ne(ids(now))
 }
 
 /// The ones whose keys the app can ask a desktop for by itself.
@@ -188,7 +231,8 @@ pub(crate) fn interface_missing(error: &ashpd::Error) -> bool {
 #[cfg(target_os = "linux")]
 pub(crate) async fn portal_shortcuts_loop() -> Result<()> {
     use ashpd::desktop::global_shortcuts::{
-        BindShortcutsOptions, ConfigureShortcutsOptions, GlobalShortcuts, NewShortcut,
+        BindShortcutsOptions, ConfigureShortcutsOptions, GlobalShortcuts, ListShortcutsOptions,
+        NewShortcut, Shortcut,
     };
     use ashpd::desktop::CreateSessionOptions;
     use ashpd::zbus;
@@ -204,6 +248,11 @@ pub(crate) async fn portal_shortcuts_loop() -> Result<()> {
         Err(error) if error.to_string().contains("already associated") => {}
         Err(error) => return Err(error.into()),
     }
+    let keys_of = |shortcuts: &[Shortcut]| -> Vec<(String, String)> {
+        let all = shortcuts.iter();
+        all.map(|one| (one.id().to_owned(), one.trigger_description().to_owned()))
+            .collect()
+    };
     let portal = GlobalShortcuts::new().await?;
     // A portal that stops or crashes forgets the session without closing it. So does the
     // desktop's own part of it, which has a name of its own.
@@ -250,13 +299,7 @@ pub(crate) async fn portal_shortcuts_loop() -> Result<()> {
         write_shortcut_state(keys.apply()?)?;
         Some((keys, events))
     } else {
-        write_shortcut_state(
-            bound
-                .shortcuts()
-                .iter()
-                .map(|item| (item.id().to_owned(), item.trigger_description().to_owned()))
-                .collect(),
-        )?;
+        write_shortcut_state(keys_of(bound.shortcuts()))?;
         None
     };
     let mut settings = wait::FileWatch::new(&[&AppConfig::config_path()]);
@@ -282,19 +325,7 @@ pub(crate) async fn portal_shortcuts_loop() -> Result<()> {
         });
         let shortcut_change = FuturesUtilFutureExt::map(changed.next(), |value| {
             value
-                .map(|item| {
-                    PortalEvent::Changed(
-                        item.shortcuts()
-                            .iter()
-                            .map(|shortcut| {
-                                (
-                                    shortcut.id().to_owned(),
-                                    shortcut.trigger_description().to_owned(),
-                                )
-                            })
-                            .collect(),
-                    )
-                })
+                .map(|item| PortalEvent::Changed(keys_of(item.shortcuts())))
                 .unwrap_or(PortalEvent::Closed)
         });
         let session_closed = FuturesUtilFutureExt::map(closed.next(), |_| PortalEvent::Closed);
@@ -310,12 +341,13 @@ pub(crate) async fn portal_shortcuts_loop() -> Result<()> {
             }
             PortalEvent::Request
         };
-        // Only Hyprland takes its keys from Settings. Other desktops keep their own.
+        // Only Hyprland takes its keys from Settings. Other desktops keep their own, and only hear
+        // about sentences that get a shortcut or lose it.
         let news_of_own_keys = async {
-            let Some((_, events)) = &hyprland else {
-                return std::future::pending().await;
-            };
             let news = async {
+                let Some((_, events)) = &hyprland else {
+                    return std::future::pending().await;
+                };
                 match async_io::Async::new_nonblocking(&events.stream) {
                     Ok(stream) => drop(stream.readable().await),
                     Err(_) => drop(async_io::Timer::after(Duration::from_secs(1)).await),
@@ -370,7 +402,15 @@ pub(crate) async fn portal_shortcuts_loop() -> Result<()> {
             PortalEvent::Settings => {
                 settings.changed();
                 // A half-written file says nothing yet. The next write wakes this again.
-                if AppConfig::load().is_ok_and(|next| keys_differ(&next, &config)) {
+                let Ok(next) = AppConfig::load() else {
+                    continue;
+                };
+                if hyprland.is_some() && keys_differ(&next, &config) {
+                    return Ok(());
+                }
+                if hyprland.is_none() && shortcuts_differ(&next, &config) {
+                    // Two sessions at once would do everything twice.
+                    session.close().await?;
                     return Ok(());
                 }
             }
@@ -392,26 +432,34 @@ pub(crate) async fn portal_shortcuts_loop() -> Result<()> {
             PortalEvent::Request => {
                 requests.changed();
                 if shortcut_request_file().exists() {
+                    let what = fs::read_to_string(shortcut_request_file()).unwrap_or_default();
                     let _ = fs::remove_file(shortcut_request_file());
-                    let result = if portal.version() >= 2 {
+                    let answer = if what.trim() == REFRESH_REQUEST {
+                        // Hyprland's keys are the app's own, so they are known already.
+                        if hyprland.is_none() {
+                            let options = ListShortcutsOptions::default();
+                            let listed = portal.list_shortcuts(&session, options).await;
+                            listed
+                                .and_then(|request| request.response())
+                                .map_err(anyhow::Error::from)
+                                .and_then(|now| write_shortcut_state(keys_of(now.shortcuts())))
+                        } else {
+                            Ok(())
+                        }
+                        .map(|()| "shortcuts read from the desktop")
+                    } else if portal.version() >= 2 {
+                        let options = ConfigureShortcutsOptions::default();
                         portal
-                            .configure_shortcuts(
-                                &session,
-                                None,
-                                ConfigureShortcutsOptions::default(),
-                            )
+                            .configure_shortcuts(&session, None, options)
                             .await
-                            .map(|_| "portal shortcut configuration opened".to_owned())
-                            .map_err(|error| error.to_string())
+                            .map(|_| "portal shortcut configuration opened")
+                            .map_err(anyhow::Error::from)
                     } else {
-                        Err(
-                            "GlobalShortcuts portal version 1 does not support ConfigureShortcuts"
-                                .to_owned(),
-                        )
+                        Ok(PORTAL_TOO_OLD)
                     };
-                    let body = match result {
-                        Ok(message) => message,
-                        Err(error) => format!("error: {error}"),
+                    let body = match answer {
+                        Ok(message) => message.to_owned(),
+                        Err(error) => format!("error: {error:#}"),
                     };
                     let _ = fs::write(shortcut_result_file(), body);
                 }

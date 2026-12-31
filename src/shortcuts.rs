@@ -137,8 +137,12 @@ pub fn configured<'a>(
     })
 }
 
+/// Saved instead of keys for a quick sentence whose keys the desktop keeps: the app asks the desktop
+/// for a shortcut, and the desktop asks the person for its keys.
+pub const KEPT_BY_DESKTOP: &str = "Desktop";
+
 /// How the shortcut of a quick sentence is called. It stays the same wherever the sentence moves.
-fn phrase_id(phrase: &str) -> String {
+pub fn phrase_id(phrase: &str) -> String {
     let hash = phrase
         .bytes()
         .fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {

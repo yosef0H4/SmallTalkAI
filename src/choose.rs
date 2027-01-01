@@ -64,7 +64,7 @@ pub fn language(text: &str) -> Result<(String, String)> {
 }
 
 /// Whether each language has a model of its own.
-fn several(config: &AppConfig, feature: Feature) -> bool {
+pub(crate) fn several(config: &AppConfig, feature: Feature) -> bool {
     match selection(config, feature) {
         Some(selection) => selection.mode != SelectionMode::SingleModel,
         None => {
@@ -126,9 +126,17 @@ impl Computer {
     pub fn find(&self, wanted: &str) -> Result<&Value> {
         names::find(&self.models().collect::<Vec<_>>(), wanted)
     }
-    /// The same, when it can be used at once.
+    /// The same, when it can be used at once. Here a few words of the name are enough if only one
+    /// downloaded model has them.
     pub fn downloaded(&self, wanted: &str) -> Result<&Value> {
-        let model = self.find(wanted)?;
+        let model = self.find(wanted).or_else(|error| {
+            let here = self.models().filter(|model| model["installed"] == true);
+            let mut fit = here.filter(|model| names::has_words(model, wanted));
+            match (fit.next(), fit.next()) {
+                (Some(only), None) if !wanted.trim().is_empty() => Ok(only),
+                _ => Err(error),
+            }
+        })?;
         anyhow::ensure!(
             model["installed"] == true,
             "{} is not downloaded; \"assets install {}\" gets it",
@@ -235,10 +243,38 @@ impl Computer {
             .map(|one| (places::word(&places, one), json!(one.name)))
             .collect()
     }
+    /// Places an engine could use after a download, and the command for that.
+    pub fn after_download(&self, engine: &str) -> Value {
+        let cards = self.modules["vulkan_adapters"].as_array();
+        let nvidia = cards.is_some_and(|all| all.iter().any(places::is_nvidia));
+        let runtimes = self.modules["runtimes"].as_array().into_iter().flatten();
+        runtimes
+            .filter(|one| one["feature"] == self.kind && one["engine"] == engine)
+            .filter(|one| one["installed"] != true && (one["backend"] != "cuda" || nvidia))
+            .filter_map(|one| {
+                let word = match one["backend"].as_str()? {
+                    "webgpu" => "dawn",
+                    other => other,
+                };
+                let asset = one["action_asset"].as_str()?;
+                Some((word.to_owned(), json!(format!("assets install {asset}"))))
+            })
+            .collect()
+    }
     /// Where the model of a feature runs, as something to type.
     pub fn runs_on(&self, config: &AppConfig, feature: Feature) -> Option<String> {
         let (places, at) = self.now(config, feature, None)?;
         Some(places::word(&places, &places[at]))
+    }
+    /// Where the settings run the model of a language, or the one for everything.
+    pub fn saved_place(
+        &self,
+        config: &AppConfig,
+        feature: Feature,
+        language: Option<&str>,
+    ) -> Option<Place> {
+        let (mut places, at) = self.now(config, feature, language)?;
+        Some(places.swap_remove(at))
     }
     /// Where a model could run, and which of these it does: the one for `language`, or the one for
     /// everything. Nothing when that is not how the feature chooses.
@@ -302,47 +338,69 @@ pub(crate) fn run_at(one: &mut routing::Binding, place: &Place) -> Result<()> {
     Ok(())
 }
 
+/// How a voice or picture model is used somewhere in the settings, such as where it runs.
+pub(crate) fn binding(
+    config: &AppConfig,
+    feature: Feature,
+    model: &str,
+) -> Option<routing::Binding> {
+    let selection = selection(config, feature)?;
+    let each = selection.languages.values();
+    let each = each.filter(|_| several(config, feature));
+    each.chain([&selection.single])
+        .find(|one| one.model.as_deref() == Some(model))
+        .cloned()
+}
+
 /// Saves where a model runs, as the "Runs on" list of the app does.
-fn put(feature: Feature, language: Option<&str>, place: &Place) -> Result<()> {
+fn save_place(feature: Feature, language: Option<&str>, place: &Place) -> Result<()> {
+    AppConfig::update(|config| put(config, feature, language, place))
+}
+
+/// Writes where a model runs into these settings.
+pub(crate) fn put(
+    config: &mut AppConfig,
+    feature: Feature,
+    language: Option<&str>,
+    place: &Place,
+) -> Result<()> {
     let device = if place.id == "cpu" {
         InferenceDevice::Cpu
     } else {
         InferenceDevice::Gpu
     };
     let vulkan = (place.backend == "vulkan").then(|| place.id.clone());
-    AppConfig::update(|config| {
-        if let Some(words) = feature.words() {
-            let listener = words.of_mut(config);
-            listener.device = device;
-            listener.runtime = Some(place.runtime.clone());
-            listener.graphics_card = vulkan;
-        } else if let Some(selection) = own_selection(config, feature) {
-            let one = match language {
-                Some(code) => selection.languages.entry(code.to_owned()).or_default(),
-                None => &mut selection.single,
-            };
-            run_at(one, place)?;
-        } else if let Some(code) = language {
-            let (speech, code) = (&mut config.speech, code.to_owned());
-            speech
-                .language_runtimes
-                .insert(code.clone(), Some(place.runtime.clone()));
-            speech.language_devices.insert(code, device);
-            speech.vulkan_adapter = vulkan.or(speech.vulkan_adapter.take());
-        } else {
-            let registry = routing::registry();
-            let runtime = registry.runtimes.iter().find(|r| r.id == place.runtime);
-            let folder = runtime
-                .and_then(crate::modules::stt_runtime_path)
-                .context("the engine has no folder")?;
-            config.speech.runtime_dir = folder.to_string_lossy().into_owned();
-            config.speech.inference_device = device;
-            if vulkan.is_some() {
-                config.speech.vulkan_adapter = vulkan;
-            }
+    if let Some(words) = feature.words() {
+        let listener = words.of_mut(config);
+        listener.device = device;
+        listener.runtime = Some(place.runtime.clone());
+        listener.graphics_card = vulkan;
+    } else if let Some(selection) = own_selection(config, feature) {
+        let one = match language {
+            Some(code) => selection.languages.entry(code.to_owned()).or_default(),
+            None => &mut selection.single,
+        };
+        run_at(one, place)?;
+    } else if let Some(code) = language {
+        let (speech, code) = (&mut config.speech, code.to_owned());
+        speech
+            .language_runtimes
+            .insert(code.clone(), Some(place.runtime.clone()));
+        speech.language_devices.insert(code, device);
+        speech.vulkan_adapter = vulkan.or(speech.vulkan_adapter.take());
+    } else {
+        let registry = routing::registry();
+        let runtime = registry.runtimes.iter().find(|r| r.id == place.runtime);
+        let folder = runtime
+            .and_then(crate::modules::stt_runtime_path)
+            .context("the engine has no folder")?;
+        config.speech.runtime_dir = folder.to_string_lossy().into_owned();
+        config.speech.inference_device = device;
+        if vulkan.is_some() {
+            config.speech.vulkan_adapter = vulkan;
         }
-        Ok(())
-    })
+    }
+    Ok(())
 }
 
 #[derive(Debug, Serialize)]
@@ -415,8 +473,7 @@ pub fn use_model(
              --language changes only one"
         ));
     }
-    let was = computer.now(&before, feature, language);
-    let was = was.map(|(mut places, at)| places.swap_remove(at));
+    let was = computer.saved_place(&before, feature, language);
     match language {
         Some(code) => {
             select_for(feature, code, id)?;
@@ -424,16 +481,15 @@ pub fn use_model(
                 .as_ref()
                 .and_then(|was| places::wished(&places, &was.id));
             let place = same.or_else(|| usual(&places)).context("no place")?;
-            put(feature, language, place)?;
+            save_place(feature, language, place)?;
         }
         None => select(feature, id)?,
     }
     let gpu = |place: &Place| place.id != "cpu";
     if wish.is_some() {
-        put(feature, language, &place)?;
+        save_place(feature, language, &place)?;
     }
-    let now = computer.now(&AppConfig::load()?, feature, language);
-    let now = now.map(|(mut places, at)| places.swap_remove(at));
+    let now = computer.saved_place(&AppConfig::load()?, feature, language);
     if let (None, Some(was), Some(now)) = (wish, &was, &now) {
         if gpu(was) && !gpu(now) {
             warnings.push(format!(
@@ -538,7 +594,7 @@ pub(crate) fn select(feature: Feature, model: &str) -> Result<()> {
         let engine = computer.model(model).map(|one| &one["engine"]);
         let places = computer.places(engine.and_then(Value::as_str).unwrap_or_default());
         if let Some(card) = usual(&places).filter(|place| place.id != "cpu") {
-            put(feature, None, card)?;
+            save_place(feature, None, card)?;
         }
     }
     Ok(())

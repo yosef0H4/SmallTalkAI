@@ -199,6 +199,29 @@ pub fn install(agent: Agent, project: bool) -> Result<InstalledSkill> {
     Ok(InstalledSkill { path, executable })
 }
 
+/// Brings the skills this copy of the app installed up to date, after an update of the app. Skills
+/// of somebody else, or of another copy, stay as they are.
+pub fn refresh() -> Result<()> {
+    let home = dirs::home_dir().context("user home directory is unavailable")?;
+    let executable = cli_executable()?;
+    let content = render(&executable, true)?;
+    for &agent in Agent::value_variants() {
+        let path = agent.locations(&home).3.join("smalltalkai/SKILL.md");
+        let Ok(current) = fs::read_to_string(&path) else {
+            continue;
+        };
+        if current != content && installed_by(&current, &executable) {
+            install(agent, false)?;
+        }
+    }
+    Ok(())
+}
+
+fn installed_by(skill: &str, executable: &Path) -> bool {
+    let has = |wanted: &str| skill.lines().any(|line| line == wanted);
+    has(OWNED) && executable.to_str().is_some_and(has)
+}
+
 fn render(executable: &Path, managed: bool) -> Result<String> {
     let path = executable.to_str().context("CLI path is not valid UTF-8")?;
     ensure!(
@@ -217,4 +240,20 @@ fn render(executable: &Path, managed: bool) -> Result<String> {
         String::new()
     };
     Ok(format!("{before}{owner}{PATH_START}\nUse this absolute executable path:\n\n```text\n{path}\n```\n{PATH_END}{after}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_skills_of_this_copy_are_kept_up_to_date() {
+        let here = Path::new("/apps/SmallTalkAI/smalltalkai-ctl");
+        let ours = render(here, true).unwrap();
+        assert!(installed_by(&ours, here));
+        // Another copy, such as one that is being developed, leaves it alone.
+        assert!(!installed_by(&ours, Path::new("/target/smalltalkai-ctl")));
+        // Without the mark somebody wrote or changed it.
+        assert!(!installed_by(&render(here, false).unwrap(), here));
+    }
 }

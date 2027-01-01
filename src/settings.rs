@@ -1432,6 +1432,16 @@ pub(crate) fn save_new(
     name: &str,
     files: &[(&'static str, String)],
 ) -> Result<Vec<PathBuf>> {
+    save_files(folder, name, files, |_| false)
+}
+
+/// The same, but files may be replaced where `replace` says so.
+pub(crate) fn save_files(
+    folder: &Path,
+    name: &str,
+    files: &[(&'static str, String)],
+    replace: impl Fn(&Path) -> bool,
+) -> Result<Vec<PathBuf>> {
     let Some((first, _)) = files.first() else {
         return Ok(Vec::new());
     };
@@ -1440,13 +1450,15 @@ pub(crate) fn save_new(
             .iter()
             .map(|(end, _)| path.with_extension(end))
             .collect();
-        if paths.iter().any(|path| path.exists()) {
+        if paths.iter().any(|path| path.exists() && !replace(path)) {
             continue;
         }
         for (path, (_, text)) in paths.iter().zip(files) {
             match std::fs::OpenOptions::new()
                 .write(true)
-                .create_new(true)
+                .create_new(!replace(path))
+                .create(true)
+                .truncate(true)
                 .open(path)
             {
                 Ok(mut file) => std::io::Write::write_all(&mut file, text.as_bytes())?,

@@ -74,6 +74,14 @@ pub fn shown(model: &Value) -> String {
     }
 }
 
+/// Whether the ID, name or origin of a model has all of these words, such as "cohere q8".
+pub fn has_words(model: &Value, words: &str) -> bool {
+    let from = published(model).from.unwrap_or_default();
+    let all = format!("{} {from}", shown(model)).to_lowercase();
+    let words = words.to_lowercase();
+    words.split_whitespace().all(|word| all.contains(word))
+}
+
 /// The model with this ID or published name. It never guesses between models that are alike.
 pub fn find<'a>(models: &[&'a Value], wanted: &str) -> Result<&'a Value> {
     let wanted = wanted.trim();
@@ -97,7 +105,10 @@ pub fn find<'a>(models: &[&'a Value], wanted: &str) -> Result<&'a Value> {
         return Ok(one);
     }
     let list = |models: &[&Value]| {
-        let names = models.iter().take(8).map(|model| shown(model));
+        let names = models.iter().take(8).map(|model| {
+            let here = ["", " [downloaded]"][usize::from(model["installed"] == true)];
+            format!("{}{here}", shown(model))
+        });
         names.collect::<Vec<_>>().join(", ")
     };
     anyhow::ensure!(
@@ -105,14 +116,17 @@ pub fn find<'a>(models: &[&'a Value], wanted: &str) -> Result<&'a Value> {
         "several models are called \"{wanted}\": {}. Use the ID",
         list(&found)
     );
-    let part = wanted.to_lowercase();
     let mut alike: Vec<&Value> = models
         .iter()
         .copied()
-        .filter(|model| !part.is_empty() && shown(model).to_lowercase().contains(&part))
+        .filter(|model| !wanted.is_empty() && has_words(model, wanted))
         .collect();
     alike.sort_by_key(|model| model["installed"] != true);
     if alike.is_empty() {
+        anyhow::ensure!(
+            !std::path::Path::new(wanted).is_file(),
+            "the app does not know {wanted} yet; \"assets add PATH --for ...\" adds it and prints its ID"
+        );
         anyhow::bail!("there is no model called \"{wanted}\"; \"assets list --for ...\" names them")
     }
     anyhow::bail!(
@@ -166,6 +180,10 @@ mod tests {
         assert!(error.contains("phonon (phonon-31m-en)"), "{error}");
         assert!(error.contains("voices/phonon-100m"), "{error}");
         assert!(!error.contains("kokoro"), "{error}");
+        // Words in any place, as somebody says them.
+        let error = id("Phonon 100m").unwrap_err().to_string();
+        assert!(error.contains("voices/phonon-100m [downloaded]"), "{error}");
+        assert!(!error.contains("31m"), "{error}");
         assert!(id("piper").is_err() && id("").is_err());
         // A folder named like a published model.
         let twins = [tts("phonon", false), tts("voices/phonon-31m-en", true)];

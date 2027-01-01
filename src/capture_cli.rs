@@ -16,6 +16,31 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 #[derive(Default)]
 pub struct Transcriber {
     worker: Option<WorkerSupervisor>,
+    /// The model that heard the last sound, and where it runs.
+    pub(crate) heard: Option<Heard>,
+}
+
+/// A speech model, and "cpu", "vulkan", "cuda" or "online".
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Heard {
+    pub model: String,
+    pub runs_on: String,
+}
+
+impl Heard {
+    fn here(worker: &WorkerConfig) -> Self {
+        let registry = reader_core::routing::registry();
+        let runtime = crate::modules::stt_runtime_at(&registry, &worker.runtime_dir);
+        let runs_on = match worker.inference_device {
+            crate::config::InferenceDevice::Cpu => "cpu",
+            _ => runtime.map_or("gpu", |runtime| runtime.backend.as_str()),
+        };
+        let model = worker.model_path.file_name().unwrap_or_default();
+        Self {
+            model: model.to_string_lossy().into_owned(),
+            runs_on: runs_on.to_owned(),
+        }
+    }
 }
 
 impl Transcriber {
@@ -60,9 +85,14 @@ impl Transcriber {
             let remote_config = config.speech.remote_for(route_language);
             let remote = crate::remote_stt::transcribe_wav(&remote_config, wav, language);
             let fallback_enabled = remote_config.fallback_to_local;
+            self.heard = Some(Heard {
+                model: remote_config.model.clone(),
+                runs_on: "online".into(),
+            });
             return crate::remote_stt::with_local_fallback(remote, fallback_enabled, || {
                 let local_language = local_fallback_language(&config, language)?;
                 let next = local_fallback_worker_config(&config, &local_language)?;
+                self.heard = Some(Heard::here(&next));
                 let worker = match &mut self.worker {
                     Some(worker) => {
                         worker.replace_config(next)?;
@@ -75,6 +105,7 @@ impl Transcriber {
         }
         let language = local_fallback_language(&config, language)?;
         let next = local_fallback_worker_config(&config, &language)?;
+        self.heard = Some(Heard::here(&next));
         let worker = match &mut self.worker {
             Some(worker) => {
                 worker.replace_config(next)?;

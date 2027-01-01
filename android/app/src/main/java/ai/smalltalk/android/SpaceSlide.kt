@@ -172,7 +172,8 @@ class SpaceSlide(private val host: Host) {
         if (it != null) {
             val slow = if (letters) 1.2f else 2f
             val gain = slow + (5f - slow) * quick
-            goX += dx * gain
+            val across = if (letters) it.gain(goX, goY, cursor, slow) else slow
+            goX += dx * (across + (5f - across) * quick)
             goY = (goY + dy * gain).coerceIn(it.middle(0), it.middle(it.layout.lineCount - 1))
             goX = goX.coerceIn(0f, it.layout.width.toFloat())
             val next = it.nearest(goX, goY, cursor)

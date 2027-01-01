@@ -1,24 +1,12 @@
-//! What "media speak" may be asked for beside the text. It is for that text only: the settings
-//! stay as they are, and without a wish they decide everything.
+//! The voice for one text, when "media speak" is asked for another one. The settings stay as they
+//! are, and without a wish they decide everything.
 use crate::admin::Feature;
 use crate::choose::{self, Computer};
 use crate::config::AppConfig;
+use crate::once::Wish;
 use anyhow::{Context, Result};
 use reader_core::routing::{Binding, RemoteRoute, SelectionMode};
 use reader_core::SpeechProvider;
-
-#[derive(Debug, Clone, Default, clap::Args)]
-pub struct VoiceWish {
-    /// The language of the text, such as ar. It is read by the model you chose for it.
-    #[arg(long)]
-    pub language: Option<String>,
-    /// Another downloaded model, by its ID or name in "assets list --for tts".
-    #[arg(long)]
-    pub model: Option<String>,
-    /// Where the model runs: cpu, gpu, cuda, dawn, or an ID from the list.
-    #[arg(long, value_name = "PLACE")]
-    pub on: Option<String>,
-}
 
 /// The voice for one text.
 #[derive(Debug)]
@@ -27,7 +15,7 @@ pub struct Voice {
     pub warnings: Vec<String>,
 }
 
-impl VoiceWish {
+impl Wish {
     /// Nothing when nothing was asked for: the settings decide.
     pub fn voice(&self) -> Result<Option<Voice>> {
         let config = AppConfig::load()?;
@@ -41,7 +29,7 @@ impl VoiceWish {
     }
 
     fn of(&self, config: &AppConfig, computer: &Computer) -> Result<Voice> {
-        let language = self.language.as_deref().map(choose::language).transpose()?;
+        let language = self.language()?;
         let speech = &config.reading.speech;
         let selection = &speech.selection;
         let several = selection.mode != SelectionMode::SingleModel;
@@ -156,10 +144,10 @@ mod tests {
         }
     }
     fn ask(config: &AppConfig, language: Option<&str>, model: Option<&str>) -> Result<Binding> {
-        let wish = VoiceWish {
+        let wish = Wish {
             language: language.map(str::to_owned),
             model: model.map(str::to_owned),
-            on: None,
+            ..Default::default()
         };
         wish.of(config, &computer()).map(|voice| voice.binding)
     }

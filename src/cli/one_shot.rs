@@ -29,6 +29,10 @@ pub fn run_media(command: MediaCommand) -> Result<()> {
         ..
     } = command
     {
+        ensure!(
+            voice.set.is_empty(),
+            "the running app plays this with its own settings; leave out --background to use --set"
+        );
         let options = super::read_options(&voice, processing_mode)?;
         let text = super::speech_input(text, file, stdin)?;
         // The desktop Reader survives the lifetime of the caller's shell.
@@ -86,6 +90,15 @@ pub fn run_media(command: MediaCommand) -> Result<()> {
     process
         .args(std::env::args_os().skip(1))
         .env(WORKSPACE_ENV, workspace.path());
+    // The run finds these settings where it looks for the saved ones, and changes nothing there.
+    if let Some(once) = command.settings()? {
+        for warning in &once.warnings {
+            eprintln!("warning: {warning}");
+        }
+        let path = workspace.path().join("settings.json");
+        once.config.save_to(&path)?;
+        process.env("SMALLTALKAI_CONFIG", path);
+    }
     if let Some(text) = terminal_input {
         let input = workspace.path().join("terminal-input.txt");
         fs::write(&input, text)?;
@@ -233,6 +246,9 @@ impl OneShotBackend {
 }
 
 impl Backend for OneShotBackend {
+    fn heard(&self) -> Option<&crate::capture_cli::Heard> {
+        self.transcriber.heard.as_ref()
+    }
     fn saved_transcription_mode(&self) -> Result<ProcessingMode> {
         Ok(crate::config::AppConfig::load()?.speech.processing_mode)
     }

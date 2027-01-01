@@ -13,7 +13,7 @@ import android.text.TextDirectionHeuristics
 import android.text.TextPaint
 import android.text.style.LeadingMarginSpan
 import android.text.style.LineHeightSpan
-import kotlin.math.abs
+import dev.shebang.devboard.input.SlideStops
 
 /** In dp, and not in sp: the text is large already. */
 private val SIZES = listOf(26f, 23f, 20f, 18f)
@@ -76,30 +76,39 @@ class SlideText(val text: String, val base: Int, val start: Int, letters: Boolea
 
     /** The stop nearest to a point. The one it is at holds on a little, so that nothing flickers between two. */
     fun nearest(toX: Float, toY: Float, from: Int): Int {
-        val old = line(from)
-        val slack = 5f * density
-        val room = 9f * density
-        val line = if (toY > layout.getLineTop(old) - room && toY < layout.getLineBottom(old) + room) old
-            else layout.getLineForVertical(toY.toInt())
+        val line = lineAt(toY, from)
         // A word longer than a line leaves lines without a stop.
         for (away in 0 until layout.lineCount) for (each in intArrayOf(line - away, line + away)) {
             if (each !in 0 until layout.lineCount) continue
-            var best = -1
-            var least = Float.MAX_VALUE
-            val found = stops.binarySearch(layout.getLineStart(each))
-            for (i in (if (found < 0) -found - 1 else found) until stops.size) {
-                val stop = stops[i]
-                if (stop >= layout.getLineEnd(each) && each < layout.lineCount - 1) break
-                val far = abs(x(stop) - toX) - if (stop == from) slack else 0f
-                if (far < least) {
-                    least = far
-                    best = stop
-                }
-            }
-            if (best >= 0) return best
+            val here = stopsIn(each)
+            val best = SlideStops.nearest(places(here), toX, here.indexOf(from), 5f * density)
+            if (best >= 0) return here[best]
         }
         return from
     }
+
+    /** How far the pointer goes for each step of a slow finger, see [SlideStops.gain]. */
+    fun gain(atX: Float, atY: Float, from: Int, usual: Float): Float =
+        SlideStops.gain(places(stopsIn(lineAt(atY, from))), atX, usual, 9f * density)
+
+    /** The line the pointer is in. The one the cursor is in reaches a little further. */
+    private fun lineAt(y: Float, from: Int): Int {
+        val old = line(from)
+        val room = 9f * density
+        return if (y > layout.getLineTop(old) - room && y < layout.getLineBottom(old) + room) old
+            else layout.getLineForVertical(y.toInt())
+    }
+
+    private fun stopsIn(line: Int): IntArray {
+        val found = stops.binarySearch(layout.getLineStart(line))
+        val end = if (line < layout.lineCount - 1) layout.getLineEnd(line) else Int.MAX_VALUE
+        var last = if (found < 0) -found - 1 else found
+        val first = last
+        while (last < stops.size && stops[last] < end) last++
+        return stops.copyOfRange(first, last)
+    }
+
+    private fun places(stops: IntArray) = FloatArray(stops.size) { x(stops[it]) }
 }
 
 /**

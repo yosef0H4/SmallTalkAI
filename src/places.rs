@@ -33,9 +33,12 @@ fn way(backend: &str) -> &'static str {
         _ => "CPU",
     }
 }
+pub(crate) fn is_nvidia(card: &Value) -> bool {
+    card["vendor_id"] == NVIDIA
+}
 /// Its name when there is exactly one, so nobody reads the wrong one.
 pub fn nvidia(modules: &Value) -> Option<String> {
-    let mut cards = list(&modules["vulkan_adapters"]).filter(|card| card["vendor_id"] == NVIDIA);
+    let mut cards = list(&modules["vulkan_adapters"]).filter(|card| is_nvidia(card));
     let card = cards.next()?;
     cards
         .next()

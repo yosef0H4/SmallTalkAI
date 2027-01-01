@@ -61,8 +61,9 @@ and releases them on completion, error, or Ctrl+C. The desktop and HTTP API can
 continue using their own workers. These commands do not modify settings.
 
 ```text
-smalltalkai-ctl media transcribe recording.mp4 [--save text,json,srt,vtt] [--output-dir FOLDER]
-                                               [--no-files] [--language english|arabic] [--json]
+smalltalkai-ctl media transcribe recording.mp4 [more files] [--save text,json,srt,vtt]
+                                 [--output-dir FOLDER] [--overwrite] [--no-files] [--json]
+smalltalkai-ctl media transcribe talk.mp4 --model "cohere q8" --on gpu
 smalltalkai-linux media speak "Text to read" [--output speech.wav]
 smalltalkai-linux media speak --file text.txt [--output speech.wav | --background]
 smalltalkai-linux media speak "مرحبا" --language ar
@@ -70,6 +71,26 @@ smalltalkai-linux media speak "Hello" --model phonon [--on cpu]
 cat text.txt | smalltalkai-linux media speak [--output speech.wav]
 smalltalkai-linux media ocr scan.png [--json]
 ```
+
+### Other settings for one run
+
+Without options, the `media` commands use what is chosen in the app. These options are for one run.
+The saved settings are read, changed in a copy, and the command runs with that copy, so the same
+limits hold and the settings file is not touched:
+
+| Option | What it does |
+| --- | --- |
+| `--model NAME` | This downloaded model works. Some words of its name are enough when only one has them: `"cohere q8"`. |
+| `--on PLACE` | It runs there: `cpu`, `gpu`, `cuda`, `vulkan` or `dawn`, as with `assets use` below. |
+| `--language ar` | The language, as a code or its English name. With a model for each language, the one for Arabic works. |
+| `--set NAME=VALUE` | Any other setting, by its name in the settings file. It can be used several times. |
+
+```text
+smalltalkai-ctl media transcribe talk.mp4 --set speech.processing_mode=one_shot
+smalltalkai-ctl media speak "Hello" --set reading.speech.selection.single.speed_percent=130
+```
+
+`--set` does not go with `speak --background`, which the running app plays with its own settings.
 
 `media transcribe` takes a recording or a video: MP4, MOV, MKV, WebM, MP3, M4A, AAC, WAV, FLAC,
 OGG, Opus, AIFF, CAF and more. On Windows also WMA, WMV, AVI, MPG and TS. FFmpeg is only needed for
@@ -79,15 +100,19 @@ It prints the text and saves two files next to the recording: `recording.txt` wi
 `recording.json` with the text and the time of every sentence and word, in the shape of OpenAI's
 `verbose_json`. `--save` chooses other files: `srt` and `vtt` are captions for a video player.
 `--output-dir` chooses the folder and `--no-files` saves nothing. A file that is there already is
-kept, and the new one gets a number.
+kept, and the new one gets a number. With `--overwrite` it is replaced.
+
+Several recordings in one command load the model once. Then only the names of the saved files are
+printed, and with `--json` there is one line for each recording. When one fails, the others go on,
+and the exit code is not zero. The model and where it ran are on stderr, and in the JSON as `model`
+and `runs_on`.
 
 Not every model knows when a word was said. Moonshine and Qwen3-ASR, among others, give only
 the text: then the JSON file has no times, and captions cannot be saved. Cohere Transcribe 2, Parakeet,
 Earlybird, Whisper, Canary, Phonon-2, GigaAM and Nemotron give times. An online service is asked for them, and asked
 again without when it refuses.
 
-A long recording is cut at quiet places into pieces of up to 35 seconds. `--language` is for this
-file only.
+A long recording is cut at quiet places into pieces of up to 35 seconds.
 
 Transcription and OCR print plain text by default. With `--json`, OCR prints `{"text":"..."}` and
 transcription also `segments`, `words` and the `files` it saved. Errors are on stderr with a failing
@@ -103,16 +128,8 @@ destination.
 ### Which voice reads
 
 `media speak` uses what is chosen in the app: the model, its voice and where it runs. Nothing about
-models needs to be said. These options are for one text and change no settings. They work with
-`--output` and `--background` too:
-
-| Option | What it does |
-| --- | --- |
-| `--language ar` | The language is not detected. With a model for each language, the one for Arabic reads. |
-| `--model NAME` | This downloaded model reads. It keeps the voice and speed that were chosen for it. |
-| `--on PLACE` | The model runs there, as with `assets use` below. |
-
-A language can be a code or its English name. When the model does not have the language, nothing is
+models needs to be said. `--model`, `--on` and `--language` work with `--output` and `--background`
+too. A model keeps the voice and speed that were chosen for it. When the model does not have the language, nothing is
 read, and the error names the downloaded models that do. Phonon, for example, has only English.
 
 Windows PowerShell 5.1 uses ASCII by default when piping text to an executable.
@@ -130,7 +147,8 @@ on your computer.
 
 Open **Settings → System → Agent skills** to install or update the skill for
 Codex, Claude Code, Cursor, or OpenCode. The installed skill includes the full
-path to your copy of SmallTalkAI.
+path to your copy of SmallTalkAI. After an update of the app, the skills it installed are updated
+when it starts. To keep changes of your own, remove the line `<!-- Installed by SmallTalkAI -->`.
 
 The same section previews the personalized Markdown for manual setup.
 **Copy Markdown** copies the text to the clipboard. **Save SKILL.md** writes
@@ -174,6 +192,7 @@ Both `smalltalkai-ctl` and `smalltalkai-linux` have these commands. They start n
 ```text
 smalltalkai-ctl assets list --for subtitles     also stt, tts, say, live-talk or ocr
 smalltalkai-ctl assets list --for tts --installed   only the downloaded ones
+smalltalkai-ctl assets list cohere q8 --for stt     only those with these words in the name
 smalltalkai-ctl assets install realtime_eou_120m-v1-q4_k.gguf
 smalltalkai-ctl assets install kokoro
 smalltalkai-ctl assets use kokoro --for tts     like choosing it in the app
@@ -184,7 +203,7 @@ smalltalkai-ctl assets remove kokoro
 `assets list` without `--for` prints everything there is to install, with engines, dependencies and
 folders. Installing changes no settings.
 
-In the list, `id` is what commands and the settings file use. `name` is what the model is called where
+The list is JSON with one model on each line. In it, `id` is what commands and the settings file use. `name` is what the model is called where
 it was published, and `from` is that place: `phonon` is `phonon-31m-en` from
 `huggingface.co/gradium/phonon-31m-en`. Commands take the name too. When a name fits no model exactly,
 or several, nothing is chosen and the error lists the similar ones. `in_use` marks the chosen model,
@@ -201,6 +220,8 @@ shows the places under `can_run_on`:
 | `cuda` | An NVIDIA card with NVIDIA's engine, which `assets install nvidia-runtime` downloads |
 | `vulkan` | Any graphics card, for voice typing and subtitles |
 | `dawn` | Any graphics card, for reading aloud and text in images |
+
+`after_download` in the list names places that need a download first, and the command for it.
 
 With several graphics cards, the list shows an ID for each, which `--on` takes too. Without `--on`, a
 model stays where the last one ran. When a model cannot run in a place, there is a warning and it

@@ -3,10 +3,10 @@
 mod one_shot;
 pub use one_shot::run_media;
 
-use crate::config::SpeechLanguage;
+use crate::admin::Feature;
 use crate::infer::chunks::{next_chunk_end, pcm_energy, SAMPLE_RATE};
+use crate::once::{Once, Wish};
 use crate::transcript::{Format, Transcript};
-use crate::voice_wish::VoiceWish;
 use anyhow::{bail, Context, Result};
 use clap::Subcommand;
 use reader_core::one_time::ReadOptions;
@@ -33,13 +33,19 @@ pub trait Backend {
         options: &ReadOptions,
     ) -> Result<()>;
     fn ocr_image(&mut self, image: &Path) -> Result<String>;
+    /// The model that heard the last recording.
+    fn heard(&self) -> Option<&crate::capture_cli::Heard> {
+        None
+    }
 }
 
 #[derive(Debug, Subcommand)]
 pub enum MediaCommand {
-    /// Transcribe an audio or video file, and save the text and the time of every word next to it.
+    /// Transcribe audio or video files, and save the text and the time of every word next to them.
     Transcribe {
-        input: PathBuf,
+        /// One or more recordings or videos. The model is loaded once for all of them.
+        #[arg(required = true, value_name = "FILE")]
+        inputs: Vec<PathBuf>,
         /// The files to save. Captions (srt, vtt) and times need a model that gives them.
         #[arg(long, value_enum, value_delimiter = ',', default_value = "text,json")]
         save: Vec<Format>,
@@ -49,13 +55,16 @@ pub enum MediaCommand {
         /// Print the transcript without saving files.
         #[arg(long, conflicts_with_all = ["save", "output_dir"])]
         no_files: bool,
-        /// Override the saved speech language for this file.
-        #[arg(long, value_enum)]
-        language: Option<SpeechLanguage>,
+        /// Replace files from an earlier run instead of saving "name (2)".
+        #[arg(long, conflicts_with = "no_files")]
+        overwrite: bool,
+        #[command(flatten)]
+        wish: Wish,
         /// Override the saved mode (chunked or one-shot).
         #[arg(long)]
         processing_mode: Option<ProcessingMode>,
-        /// Print a JSON object with the text, the times and the saved files.
+        /// Print a JSON object with the text, the times, the model and the saved files. With
+        /// several recordings, each has its own line.
         #[arg(long)]
         json: bool,
     },
@@ -76,68 +85,61 @@ pub enum MediaCommand {
         #[arg(long, conflicts_with = "output")]
         background: bool,
         #[command(flatten)]
-        voice: VoiceWish,
+        voice: Wish,
         /// Override the saved mode (chunked or one-shot).
         #[arg(long)]
         processing_mode: Option<ProcessingMode>,
     },
     /// Extract text from an image file.
     Ocr {
+        /// The picture to read.
         image: PathBuf,
+        #[command(flatten)]
+        wish: Wish,
         /// Emit a JSON object containing the recognized text.
         #[arg(long)]
         json: bool,
     },
 }
 
+impl MediaCommand {
+    /// The settings for this command, when it asks for others than the saved ones.
+    fn settings(&self) -> Result<Option<Once>> {
+        match self {
+            Self::Transcribe { wish, .. } => wish.settings(Feature::Stt),
+            Self::Ocr { wish, .. } => wish.settings(Feature::Ocr),
+            // The model is chosen with the voice, which the running app can be asked for too.
+            Self::Speak { voice, .. } => voice.preset(),
+        }
+    }
+}
+
 pub fn dispatch_media<B: Backend>(command: MediaCommand, backend: &mut B) -> Result<()> {
     match command {
         MediaCommand::Transcribe {
-            input,
+            inputs,
             save,
             output_dir,
             no_files,
-            language,
+            overwrite,
+            wish,
             processing_mode,
             json,
         } => {
-            let folder = output_dir
-                .as_deref()
-                .or(input.parent())
-                .unwrap_or(Path::new("."));
-            anyhow::ensure!(
-                no_files || folder.as_os_str().is_empty() || folder.is_dir(),
-                "folder does not exist: {}",
-                folder.display()
-            );
-            let language = language.map(SpeechLanguage::as_str);
-            let said =
-                transcribe_file(backend, &input, language, processing_mode, |_, _, _| Ok(()))?;
+            let language = wish.language()?.map(|(code, _)| code);
             let wanted = if no_files { Vec::new() } else { save };
-            let files = wanted
-                .iter()
-                .filter_map(|&format| Some((format.extension(), said.write(format)?)))
-                .collect::<Vec<_>>();
-            let name = input.file_stem().unwrap_or_default().to_string_lossy();
-            let saved = crate::settings::save_new(folder, &name, &files)?;
-            if json {
-                let mut answer = said.json();
-                answer["files"] = serde_json::json!(saved);
-                println!("{answer}");
-            } else {
-                println!("{}", said.text);
-                for path in &saved {
-                    eprintln!("Saved {}", path.display());
-                }
-            }
-            if !said.timed() && !no_files {
-                eprintln!("This speech model gives no times, so the files have none.");
-            }
-            anyhow::ensure!(
-                files.len() == wanted.len(),
-                "captions need a speech model that gives times"
-            );
-            Ok(())
+            transcribe_all(
+                backend,
+                &inputs,
+                &Job {
+                    wanted,
+                    folder: output_dir,
+                    overwrite,
+                    language,
+                    processing_mode,
+                    json,
+                },
+            )
         }
         MediaCommand::Speak {
             text,
@@ -152,7 +154,7 @@ pub fn dispatch_media<B: Backend>(command: MediaCommand, backend: &mut B) -> Res
             let text = speech_input(text, file, stdin)?;
             backend.speak_text(&text, output.as_deref(), &options)
         }
-        MediaCommand::Ocr { image, json } => {
+        MediaCommand::Ocr { image, json, .. } => {
             anyhow::ensure!(
                 image.is_file(),
                 "image file does not exist: {}",
@@ -164,8 +166,112 @@ pub fn dispatch_media<B: Backend>(command: MediaCommand, backend: &mut B) -> Res
     }
 }
 
+struct Job {
+    wanted: Vec<Format>,
+    /// Next to each recording without one.
+    folder: Option<PathBuf>,
+    overwrite: bool,
+    language: Option<String>,
+    processing_mode: Option<ProcessingMode>,
+    json: bool,
+}
+
+/// One recording that fails does not stop the others.
+fn transcribe_all<B: Backend>(backend: &mut B, inputs: &[PathBuf], job: &Job) -> Result<()> {
+    // Found now and not after an hour of work.
+    for input in inputs {
+        anyhow::ensure!(
+            input.is_file(),
+            "input file does not exist: {}",
+            input.display()
+        );
+        let folder = job.folder(input);
+        anyhow::ensure!(
+            job.wanted.is_empty() || folder.as_os_str().is_empty() || folder.is_dir(),
+            "folder does not exist: {}",
+            folder.display()
+        );
+    }
+    let alone = inputs.len() == 1;
+    let mut saved = Vec::new();
+    let mut failed = 0;
+    for input in inputs {
+        match transcribe_one(backend, input, job, alone, &mut saved) {
+            Ok(()) => {}
+            Err(error) if alone => return Err(error),
+            Err(error) => {
+                failed += 1;
+                eprintln!("error: {}: {error:#}", input.display());
+            }
+        }
+    }
+    anyhow::ensure!(failed == 0, "{failed} of {} files failed", inputs.len());
+    Ok(())
+}
+
+impl Job {
+    fn folder<'a>(&'a self, input: &'a Path) -> &'a Path {
+        let folder = self.folder.as_deref().or(input.parent());
+        folder.unwrap_or(Path::new("."))
+    }
+}
+
+fn transcribe_one<B: Backend>(
+    backend: &mut B,
+    input: &Path,
+    job: &Job,
+    alone: bool,
+    before: &mut Vec<PathBuf>,
+) -> Result<()> {
+    let language = job.language.as_deref();
+    let said = transcribe_file(backend, input, language, job.processing_mode, |_, _, _| {
+        Ok(())
+    })?;
+    let files = job
+        .wanted
+        .iter()
+        .filter_map(|&format| Some((format.extension(), said.write(format)?)))
+        .collect::<Vec<_>>();
+    let name = input.file_stem().unwrap_or_default().to_string_lossy();
+    // Recordings that share a name do not replace each other.
+    let replace = |path: &Path| job.overwrite && !before.iter().any(|one| one == path);
+    let saved = crate::settings::save_files(job.folder(input), &name, &files, replace)?;
+    before.extend(saved.iter().cloned());
+    let heard = backend.heard();
+    if job.json {
+        let mut answer = said.json();
+        answer["input"] = serde_json::json!(input);
+        answer["files"] = serde_json::json!(saved);
+        if let Some(heard) = heard {
+            answer["model"] = serde_json::json!(heard.model);
+            answer["runs_on"] = serde_json::json!(heard.runs_on);
+        }
+        println!("{answer}");
+    } else if alone {
+        println!("{}", said.text);
+    } else if job.wanted.is_empty() {
+        println!("== {} ==\n{}\n", input.display(), said.text);
+    }
+    if !job.json {
+        for path in &saved {
+            eprintln!("Saved {}", path.display());
+        }
+        if let Some(heard) = heard {
+            eprintln!("Model: {} on {}", heard.model, heard.runs_on);
+        }
+    }
+    if !said.timed() && !job.wanted.is_empty() {
+        eprintln!("This speech model gives no times, so the files have none.");
+    }
+    anyhow::ensure!(
+        files.len() == job.wanted.len(),
+        "captions need a speech model that gives times"
+    );
+    Ok(())
+}
+
 /// Warnings are printed here.
-fn read_options(wish: &VoiceWish, processing_mode: Option<ProcessingMode>) -> Result<ReadOptions> {
+fn read_options(wish: &Wish, processing_mode: Option<ProcessingMode>) -> Result<ReadOptions> {
     let voice = wish.voice()?.map(|voice| {
         for warning in &voice.warnings {
             eprintln!("warning: {warning}");

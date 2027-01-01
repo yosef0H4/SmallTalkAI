@@ -62,7 +62,9 @@ pub enum Command {
 
 #[derive(Debug, Subcommand)]
 pub enum SkillCommand {
+    /// Which agents are on this computer, and which of them have the skill.
     List,
+    /// Install the skill for an agent, or update it.
     Install {
         #[arg(value_enum)]
         agent: crate::agent_skills::Agent,
@@ -85,12 +87,13 @@ pub enum ConfigCommand {
 #[derive(Debug, Subcommand)]
 pub enum AssetCommand {
     #[command(hide = true)]
-    StageBundled {
-        directory: PathBuf,
-    },
+    StageBundled { directory: PathBuf },
     /// List models, or everything there is to install, as JSON.
     List {
-        /// Only the models for this, in short.
+        /// Only models with all of these words in their name, such as: cohere q8
+        #[arg(requires = "feature", value_name = "WORDS")]
+        words: Vec<String>,
+        /// Only the models for this, in short, with one on each line.
         #[arg(long = "for", value_enum)]
         feature: Option<Feature>,
         /// Only those that are downloaded.
@@ -99,6 +102,7 @@ pub enum AssetCommand {
     },
     /// Wait for verified installation, including dependencies. Ctrl+C cancels safely.
     Install {
+        /// An ID from "assets list", or nvidia-runtime for CUDA.
         id: String,
     },
     /// Add a model you downloaded yourself. The engine it needs is found from the file.
@@ -113,6 +117,7 @@ pub enum AssetCommand {
     },
     /// Use a model that is downloaded, like choosing it in the app.
     Use {
+        /// The ID or name of a downloaded model.
         id: String,
         #[arg(long = "for", value_enum)]
         feature: Feature,
@@ -124,7 +129,9 @@ pub enum AssetCommand {
         #[arg(long)]
         language: Option<String>,
     },
+    /// Delete a downloaded model or engine that is not in use.
     Remove {
+        /// An ID from "assets list".
         id: String,
     },
 }
@@ -313,11 +320,21 @@ fn print(value: &Value) -> Result<()> {
     Ok(())
 }
 
+/// A JSON list with one thing on each line, so that searching it line by line works too.
+fn print_lines(all: &[Value]) {
+    let lines: Vec<String> = all.iter().map(Value::to_string).collect();
+    println!("[\n{}\n]", lines.join(",\n"));
+}
+
 fn config(command: ConfigCommand) -> Result<()> {
     use crate::config::AppConfig;
     let path = AppConfig::config_path();
     match command {
-        ConfigCommand::Path => print(&json!(path)),
+        // As it is, so that a script can use it.
+        ConfigCommand::Path => {
+            println!("{}", path.display());
+            Ok(())
+        }
         ConfigCommand::Check => {
             let unknown = AppConfig::unknown_settings()?;
             anyhow::ensure!(
@@ -542,8 +559,12 @@ fn assets(command: AssetCommand) -> Result<()> {
         AssetCommand::StageBundled { directory } => crate::assets::stage_bundled(&directory),
         AssetCommand::List {
             feature: Some(feature),
+            words,
             installed,
-        } => print(&models_for(feature, installed)?),
+        } => {
+            print_lines(&models_for(feature, &words.join(" "), installed)?);
+            Ok(())
+        }
         AssetCommand::List { feature: None, .. } => {
             let config = crate::config::AppConfig::load()?;
             let root = crate::assets::root();
@@ -688,7 +709,7 @@ fn hint(id: &str) -> String {
 }
 
 /// What somebody needs to choose a model for `feature`.
-fn models_for(feature: Feature, only_installed: bool) -> Result<Value> {
+fn models_for(feature: Feature, words: &str, only_installed: bool) -> Result<Vec<Value>> {
     use reader_core::routing::SelectionMode;
     let config = crate::config::AppConfig::load()?;
     let subtitles = feature.words().is_some();
@@ -745,6 +766,7 @@ fn models_for(feature: Feature, only_installed: bool) -> Result<Value> {
     Ok(models
         .filter(|model| model["feature"] == kind)
         .filter(|model| !only_installed || model["installed"] == true)
+        .filter(|model| crate::names::has_words(model, words))
         .map(|model| {
             let id = model["id"].as_str().unwrap_or_default();
             let published = crate::names::published(model);
@@ -762,6 +784,10 @@ fn models_for(feature: Feature, only_installed: bool) -> Result<Value> {
                 "languages": model["languages"],
                 "can_run_on": here.names(model["engine"].as_str().unwrap_or_default()),
             });
+            let later = here.after_download(model["engine"].as_str().unwrap_or_default());
+            if later.as_object().is_some_and(|later| !later.is_empty()) {
+                short["after_download"] = later;
+            }
             if let Some(from) = published.from {
                 short["from"] = json!(from);
             }

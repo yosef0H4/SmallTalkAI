@@ -260,6 +260,11 @@ fn main() -> Result<()> {
     )?;
     tracing::info!(pid = std::process::id(), config = %AppConfig::config_path().display(), "capture service starting");
 
+    std::thread::spawn(|| {
+        if let Err(error) = smalltalkai::agent_skills::refresh() {
+            tracing::warn!("the skills for agents could not be updated: {error:#}");
+        }
+    });
     let overlay = OverlayHandle::spawn()?;
     overlay.set_locale(locale);
     overlay.set_theme(config.general.ui_theme);

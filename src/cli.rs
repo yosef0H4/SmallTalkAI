@@ -49,7 +49,7 @@ pub enum MediaCommand {
         /// The files to save. Captions (srt, vtt) and times need a model that gives them.
         #[arg(long, value_enum, value_delimiter = ',', default_value = "text,json")]
         save: Vec<Format>,
-        /// Save the files in this folder instead of next to the recording.
+        /// Save the files in this folder instead of next to the recording. It is made if needed.
         #[arg(long, value_name = "FOLDER")]
         output_dir: Option<PathBuf>,
         /// Print the transcript without saving files.
@@ -185,12 +185,10 @@ fn transcribe_all<B: Backend>(backend: &mut B, inputs: &[PathBuf], job: &Job) ->
             "input file does not exist: {}",
             input.display()
         );
-        let folder = job.folder(input);
-        anyhow::ensure!(
-            job.wanted.is_empty() || folder.as_os_str().is_empty() || folder.is_dir(),
-            "folder does not exist: {}",
-            folder.display()
-        );
+    }
+    if let Some(folder) = job.folder.as_ref().filter(|_| !job.wanted.is_empty()) {
+        std::fs::create_dir_all(folder)
+            .with_context(|| format!("creating the folder {}", folder.display()))?;
     }
     let alone = inputs.len() == 1;
     let mut saved = Vec::new();
@@ -508,6 +506,37 @@ mod tests {
         transcribe_chunks(&mut backend, &source, None, temp.path(), |_, _, _| Ok(())).unwrap();
 
         assert_eq!(backend.chunks, vec![samples]);
+    }
+
+    #[test]
+    fn recordings_are_saved_in_a_new_folder_and_replace_only_earlier_runs() {
+        let temp = tempfile::tempdir().unwrap();
+        let (one, two) = (temp.path().join("a"), temp.path().join("b"));
+        for folder in [&one, &two] {
+            std::fs::create_dir(folder).unwrap();
+            write_test_wav(&folder.join("talk.wav"), &[900; 1600]);
+        }
+        let output = temp.path().join("texts/new");
+        let run = |inputs: &[PathBuf]| {
+            let job = Job {
+                wanted: vec![Format::Text],
+                folder: Some(output.clone()),
+                overwrite: true,
+                language: None,
+                processing_mode: None,
+                json: false,
+            };
+            transcribe_all(&mut RecordingBackend::default(), inputs, &job)
+        };
+        let both = [one.join("talk.wav"), two.join("talk.wav")];
+        for _ in 0..2 {
+            run(&both).unwrap();
+            // The second recording has the same name and does not replace the first.
+            assert_eq!(std::fs::read_dir(&output).unwrap().count(), 2);
+        }
+        // One that is missing is found before any work is done.
+        let error = run(&[both[0].clone(), temp.path().join("gone.wav")]);
+        assert!(error.unwrap_err().to_string().contains("gone.wav"));
     }
 
     #[test]

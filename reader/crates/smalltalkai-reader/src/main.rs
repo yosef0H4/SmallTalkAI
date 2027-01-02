@@ -1449,6 +1449,7 @@ impl App {
             status["notice_preview"] = serde_json::Value::String(preview);
         }
         status["models_loaded"] = model_events::any_loaded().into();
+        status["process"] = std::process::id().into();
         status["level"] = self.inner.audio.rms().into();
         status
     }

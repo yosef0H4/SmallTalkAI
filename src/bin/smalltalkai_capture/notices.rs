@@ -1,6 +1,7 @@
 //! Short messages for the user.
 use super::*;
 use reader_core::trouble;
+use smalltalkai::config::VrConfig;
 
 pub(crate) fn cleanup_failure_notice(error: &str, timeout_ms: u64) -> String {
     smalltalkai::localization::format(
@@ -80,6 +81,14 @@ pub(crate) fn tell_refusal(told: bool, overlay: &OverlayHandle, response: &mut S
         overlay.notify_error(reason, Duration::from_secs(6));
     }
     response.values.insert("told".into(), "true".into());
+}
+
+/// Starts the VR program when the settings want it, and tells when that does not work.
+pub(crate) fn follow_vr(old: Option<&VrConfig>, new: &VrConfig, overlay: &OverlayHandle) {
+    if let Err(error) = smalltalkai::vr::follow(old, new) {
+        tracing::warn!("the VR program did not start: {error:#}");
+        overlay.notify_error(tr("vr.stopped"), Duration::from_secs(6));
+    }
 }
 
 /// The models that are in memory now, for the green dot in the tooltip and on the tray icon.

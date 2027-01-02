@@ -895,7 +895,7 @@ pub(crate) fn handle_control(command: ShellCommand, context: ControlContext<'_>)
                     || next.diagnostics.log_level != config.diagnostics.log_level;
                 match idle_worker_config(&next) {
                     Ok(next_worker) => {
-                        smalltalkai::vr::follow(Some(&config.vr), &next.vr);
+                        follow_vr(Some(&config.vr), &next.vr, overlay);
                         *config = next;
                         subtitles
                             .running()

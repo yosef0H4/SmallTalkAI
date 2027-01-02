@@ -30,13 +30,18 @@ mod writer;
 use anyhow::{Context, Result};
 use openvr::{OpenVr, Part};
 use smalltalkai::config::AppConfig;
+use smalltalkai::localization::tr;
 
 fn main() {
     let config = AppConfig::load().unwrap_or_default();
     let log = AppConfig::logs_dir().join("vr.log");
     let _ = smalltalkai::logging::init_component("vr", &log, &config.diagnostics.log_level);
+    let language = config.general.ui_language;
     if let Err(error) = run(config) {
         tracing::error!("{error:#}");
+        // Nothing can be shown in the headset any more, but the tooltip on the desktop still can.
+        smalltalkai::localization::set_language(language);
+        speech::tell_desktop(tr("vr.stopped"));
         std::process::exit(1);
     }
 }

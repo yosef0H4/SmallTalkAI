@@ -59,12 +59,10 @@ fn start() -> Result<()> {
 
 /// Called when the service starts, with no `old` settings, and when the settings change.
 /// A running VR program reads changes by itself.
-pub fn follow(old: Option<&VrConfig>, new: &VrConfig) {
+pub fn follow(old: Option<&VrConfig>, new: &VrConfig) -> Result<()> {
     let was = old.is_some_and(|old| old.enabled);
     if new.enabled == was || steamvr_library().is_none() {
-        return;
+        return Ok(());
     }
-    if let Err(error) = start() {
-        tracing::warn!(%error, "the VR program did not start");
-    }
+    start()
 }

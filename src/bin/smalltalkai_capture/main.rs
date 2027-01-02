@@ -348,7 +348,7 @@ fn main() -> Result<()> {
         }
     }
     tracing::info!(address = %server.address, state_file = %state_file.display(), "capture service ready");
-    smalltalkai::vr::follow(None, &config.vr);
+    follow_vr(None, &config.vr, &overlay);
 
     let mut events = EventBuffer::default();
     let mut downloads = Downloads::new({

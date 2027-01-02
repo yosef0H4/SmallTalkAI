@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 /// Changes made with the keyboard's own buttons are saved this long after the last one.
 const SAVE: f64 = 1200.0;
 /// How long something the user should know stays, in milliseconds.
-const NOTE: f64 = 4000.0;
+const NOTE: f64 = 6000.0;
 
 pub struct App {
     vr: OpenVr,
@@ -37,6 +37,8 @@ pub struct App {
     hands: Hands,
     lasers: Lasers,
     heard: Receiver<Heard>,
+    /// For threads that have something to tell.
+    tell: Sender<Heard>,
     say: Sender<Say>,
     /// The window in front and its program.
     front: Option<(isize, String)>,
@@ -101,7 +103,8 @@ impl App {
             buttons: WristAndPage::new(&vr, &card)?,
             captions: Captions::new(&vr, &card, &config, Words::Others)?,
             own_words: Captions::new(&vr, &card, &config, Words::Own)?,
-            say: speech::dictation(tell),
+            say: speech::dictation(tell.clone()),
+            tell,
             hands: Hands::new(&vr),
             lasers: Lasers::new(&vr)?,
             heard,
@@ -171,6 +174,7 @@ impl App {
         let passed = now - std::mem::replace(&mut self.last, now);
         if let Some(problem) = writer::problem() {
             self.note = Some((problem, now + NOTE));
+            self.show_captions()?;
         }
         let poses = self.vr.poses();
         if !poses[0].valid {
@@ -281,7 +285,7 @@ impl App {
                 self.keyboard
                     .open(&self.vr, &self.card, head, &self.config.vr)?;
             }
-            Button::Subtitles => speech::toggle_subtitles(),
+            Button::Subtitles => speech::toggle_subtitles(self.tell.clone()),
             Button::Smaller => bigger(&mut vr.subtitles_size, -1),
             Button::Larger => bigger(&mut vr.subtitles_size, 1),
             Button::Fainter => fainter(&mut vr.subtitles_transparency, 1),
@@ -457,6 +461,10 @@ impl App {
         self.talk = talk;
         self.keyboard.talk(talk);
     }
+    fn remark(&mut self, text: String) {
+        let now = self.started.elapsed().as_secs_f64() * 1000.0;
+        self.note = Some((text, now + NOTE));
+    }
     fn hear(&mut self, heard: Heard) -> Result<()> {
         match heard {
             Heard::Waveform(bars) => {
@@ -468,10 +476,10 @@ impl App {
             Heard::Ended(note) => {
                 self.set_talk(Talk::Off);
                 if !note.is_empty() {
-                    let now = self.started.elapsed().as_secs_f64() * 1000.0;
-                    self.note = Some((note, now + NOTE));
+                    self.remark(note);
                 }
             }
+            Heard::Problem(problem) => self.remark(problem),
             Heard::Caption(on, caption, mut own) => {
                 self.subtitles = (on, caption);
                 if !Words::Own.shown(&self.config) {
@@ -547,6 +555,7 @@ impl App {
             return;
         }
         let own = self.config.vr.clone();
+        let tell = self.tell.clone();
         let saving = std::thread::spawn(move || {
             // Windows does not replace a file while another program reads it.
             for wait in [50, 200, 800, 0] {
@@ -557,7 +566,10 @@ impl App {
                 match saved {
                     Ok(_) => break,
                     Err(_) if wait > 0 => std::thread::sleep(Duration::from_millis(wait)),
-                    Err(error) => tracing::warn!(%error, "size and place were not saved"),
+                    Err(error) => {
+                        tracing::warn!(%error, "size and place were not saved");
+                        let _ = tell.send(Heard::Problem(tr("vr.not_saved")));
+                    }
                 }
             }
         });

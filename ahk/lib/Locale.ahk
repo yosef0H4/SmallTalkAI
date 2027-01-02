@@ -1,5 +1,5 @@
 ; Generated from assets/locales and assets/tray-menu.json. Run python scripts/locales.py.
-; catalog-sha256: ced859b1a3ee8f7611d6d694677bc59a3628830cbe5439c82090d31c8fb16194
+; catalog-sha256: c332bad37b84e17a7c15e126766d61aaf7fbed5b940379988b4d525a62d02493
 UiSetLanguage(language := "auto") {
     global SmallTalkAIUiLocale
     if language = "auto"
@@ -306,6 +306,10 @@ UiText(id, args := unset) {
         "vr.wrist_on", "Hold your hand flat and look at it to see the buttons. Grip moves them.",
         "vr.wrist_off", "SteamVR's menu still has these buttons",
         "vr.nothing_said", "Nothing was said yet",
+        "vr.not_running", "SmallTalkAI is not running",
+        "vr.not_saved", "Your change was not saved",
+        "vr.keys_refused", "This app does not accept the typing. It may run as administrator.",
+        "vr.stopped", "VR stopped working. Turn it off and on in Settings.",
         "vr.word", "Word",
         "vr.target", "Types in: {place}",
         "vr.active_window", "Active window",
@@ -624,6 +628,10 @@ UiText(id, args := unset) {
         "vr.wrist_on", "ابسط يدك وانظر إليها لترى الأزرار. زر القبضة يحركها.",
         "vr.wrist_off", "ستبقى هذه الأزرار في قائمة SteamVR",
         "vr.nothing_said", "لم يُقل شيء بعد",
+        "vr.not_running", "تطبيق SmallTalkAI لا يعمل",
+        "vr.not_saved", "لم يُحفظ التغيير",
+        "vr.keys_refused", "هذا التطبيق لا يقبل الكتابة. ربما يعمل كمسؤول.",
+        "vr.stopped", "توقف الواقع الافتراضي. أوقفه ثم شغّله من الإعدادات.",
         "vr.word", "كلمة",
         "vr.target", "الكتابة في: {place}",
         "vr.active_window", "النافذة النشطة",

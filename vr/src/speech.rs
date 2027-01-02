@@ -2,7 +2,7 @@
 use anyhow::{Context, Result};
 use crossbeam_channel::{Receiver, Sender, TryRecvError};
 use smalltalkai::common::service_client::ServiceClient;
-use smalltalkai::common::shell_protocol::{ServiceEvent, ShellCommand, ShellResponse};
+use smalltalkai::common::shell_protocol::{NoticeLevel, ServiceEvent, ShellCommand, ShellResponse};
 use smalltalkai::common::text_transform::transform_transcript;
 use smalltalkai::config::AppConfig;
 use smalltalkai::localization::tr;
@@ -26,7 +26,8 @@ pub enum Heard {
     Text(String),
     /// Dictation ended, perhaps with something to tell the user.
     Ended(String),
-    /// Whether the subtitles are on, and what they show.
+    /// Something else did not work.
+    Problem(String),
     /// Whether the subtitles are on, what they show, and the user's own words in live talking.
     Caption(bool, Caption, Caption),
     /// The settings file was saved.
@@ -40,21 +41,33 @@ fn connect() -> Result<ServiceClient> {
         std::env::var("SMALLTALKAI_TEST_TOKEN").ok(),
         Duration::from_secs(35),
     )
-    .context("SmallTalkAI is not running")
+    .with_context(|| tr("vr.not_running"))
 }
 fn checked(response: ShellResponse) -> Result<ShellResponse> {
     anyhow::ensure!(response.ok, "{}", response.message);
     Ok(response)
 }
 
+/// Shows an error in the tooltip on the desktop.
+pub fn tell_desktop(text: String) {
+    let level = NoticeLevel::Error;
+    let told = connect().and_then(|mut service| {
+        checked(service.request(ShellCommand::ShowNotice { level, text })?)
+    });
+    if let Err(error) = told {
+        tracing::warn!(%error, "the desktop could not be told");
+    }
+}
+
 /// Turns subtitles on or off.
-pub fn toggle_subtitles() {
-    std::thread::spawn(|| {
+pub fn toggle_subtitles(tell: Sender<Heard>) {
+    std::thread::spawn(move || {
         let answer = connect().and_then(|mut service| {
             checked(service.request(ShellCommand::Subtitles { on: None })?)
         });
         if let Err(error) = answer {
             tracing::warn!(%error, "subtitles were not changed");
+            let _ = tell.send(Heard::Problem(error.to_string()));
         }
     });
 }
@@ -72,6 +85,16 @@ fn outcome(event: &ServiceEvent, session: u64) -> Option<Result<String, String>>
         return Some(Err(String::new()));
     }
     (ours && is("terminal", "true")).then(|| Err(event.text.clone()))
+}
+
+/// Without a model the service records nothing, and says so only on the desktop.
+fn ensure_listening(started: &ShellResponse) -> Result<()> {
+    let skipped = started
+        .values
+        .get("recording")
+        .is_some_and(|it| it == "skipped");
+    anyhow::ensure!(!skipped, tr("error.noModel"));
+    Ok(())
 }
 
 struct Dictation {
@@ -96,11 +119,12 @@ impl Dictation {
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |time| time.as_millis() as u64);
         let session = 1 << 50 | clock;
-        checked(service.request(ShellCommand::StartRecording {
+        let started = checked(service.request(ShellCommand::StartRecording {
             session_id: session,
             target_window: None,
             preview_language: None,
         })?)?;
+        ensure_listening(&started)?;
         Ok(Self {
             service,
             session,
@@ -287,6 +311,15 @@ mod tests {
             event.values.insert((*name).into(), (*value).into());
         }
         event
+    }
+
+    #[test]
+    fn a_recording_that_was_skipped_is_not_listening() {
+        let mut answer = ShellResponse::ok("");
+        assert!(ensure_listening(&answer).is_ok());
+        answer.values.insert("recording".into(), "skipped".into());
+        let told = ensure_listening(&answer).unwrap_err().to_string();
+        assert_eq!(told, tr("error.noModel"));
     }
 
     #[test]

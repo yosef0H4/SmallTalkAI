@@ -43,9 +43,16 @@ pub fn press(key: &Press, with: &[Modifier]) {
     }
 }
 
+static PROBLEM: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
 /// What went wrong with the typing since the last time, for the user to see.
 pub fn problem() -> Option<String> {
-    keys::problem()
+    PROBLEM.lock().ok()?.take()
+}
+fn failed(why: &str) {
+    if let Ok(mut problem) = PROBLEM.lock() {
+        *problem = Some(smalltalkai::localization::tr(why));
+    }
 }
 
 /// Linux types with the same service as dictation at the desk: the desktop's portal, a virtual
@@ -57,13 +64,8 @@ mod linux_keys {
     use smalltalkai::reader::desktop_input;
     use std::io::Write;
     use std::process::{Command, Stdio};
-    use std::sync::{mpsc, Mutex, OnceLock};
+    use std::sync::{mpsc, OnceLock};
 
-    static PROBLEM: Mutex<Option<String>> = Mutex::new(None);
-
-    pub fn problem() -> Option<String> {
-        PROBLEM.lock().ok()?.take()
-    }
     /// Wayland does not tell programs which window is in front.
     pub fn front() -> Option<(isize, String)> {
         None
@@ -96,9 +98,7 @@ mod linux_keys {
         };
         if let Err(error) = done {
             tracing::warn!(%error, "what was typed in VR did not arrive");
-            if let Ok(mut problem) = PROBLEM.lock() {
-                *problem = Some(smalltalkai::localization::tr("notice.typingStopped"));
-            }
+            failed("notice.typingStopped");
         }
     }
     /// Some desktops take keys but no text, such as Arabic or emoji.
@@ -182,10 +182,6 @@ mod windows_keys {
         GetForegroundWindow, GetWindowThreadProcessId,
     };
 
-    /// Windows does not tell which window took the keys.
-    pub fn problem() -> Option<String> {
-        None
-    }
     pub fn front() -> Option<(isize, String)> {
         // SAFETY: the buffer is as long as told, and the process handle is closed.
         unsafe {
@@ -233,6 +229,7 @@ mod windows_keys {
         if sent as usize != events.len() {
             // Windows refuses this for programs with administrator rights.
             tracing::warn!("Windows did not accept the typed keys");
+            failed("vr.keys_refused");
         }
     }
     pub fn text(text: &str) {

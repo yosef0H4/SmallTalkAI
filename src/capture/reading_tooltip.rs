@@ -2,6 +2,7 @@
 use super::overlay::{OverlayHandle, Reading};
 use crate::common::dictation_waveform::{rms_dbfs, smoothed_level};
 use crate::reader;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -22,7 +23,7 @@ const MISSED: u8 = 3;
 
 /// The Reader asks for this when it has something to show. Nothing runs before or after.
 /// `in_memory` learns whether one of its models is loaded.
-pub fn show(overlay: &OverlayHandle, in_memory: impl Fn(bool) + Send + 'static) {
+pub fn show(overlay: &OverlayHandle, in_memory: impl Fn(bool) + Send + Clone + 'static) {
     let mut follower = FOLLOWER.lock().unwrap_or_else(PoisonError::into_inner);
     if *follower != Follower::None {
         *follower = Follower::Wanted;
@@ -50,7 +51,27 @@ fn may_stop() -> bool {
     stop
 }
 
-fn follow(overlay: &OverlayHandle, in_memory: impl Fn(bool)) {
+/// A Reader that crashes cannot say that its models are gone.
+fn watch(reader: u32, in_memory: impl Fn(bool) + Send + 'static) {
+    static WATCHED: AtomicU32 = AtomicU32::new(0);
+    if WATCHED.swap(reader, Ordering::AcqRel) == reader {
+        return;
+    }
+    let watching = std::thread::Builder::new()
+        .name("reader-end".into())
+        .stack_size(64 * 1024)
+        .spawn(move || match super::process::wait_for_end(reader) {
+            // Another Reader may have started since, and speaks for itself.
+            Ok(()) if WATCHED.load(Ordering::Acquire) == reader => in_memory(false),
+            Ok(()) => {}
+            Err(error) => tracing::warn!(%error, "the end of the Reader goes unnoticed"),
+        });
+    if let Err(error) = watching {
+        tracing::warn!(%error, "the end of the Reader goes unnoticed");
+    }
+}
+
+fn follow(overlay: &OverlayHandle, in_memory: impl Fn(bool) + Send + Clone + 'static) {
     let mut last = Instant::now();
     let mut shown: Option<Reading> = None;
     let mut loaded = None;
@@ -79,6 +100,12 @@ fn follow(overlay: &OverlayHandle, in_memory: impl Fn(bool)) {
             .is_some_and(|status| status["models_loaded"] == true);
         if loaded.replace(models) != Some(models) {
             in_memory(models);
+            let process = status
+                .as_ref()
+                .and_then(|status| status["process"].as_u64());
+            if let (true, Some(process)) = (models, process) {
+                watch(process as u32, in_memory.clone());
+            }
         }
         let (reading, active) =
             status.map_or((None, false), |status| now_shown(&status, shown.as_ref()));

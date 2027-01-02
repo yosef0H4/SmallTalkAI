@@ -25,7 +25,8 @@ def main():
         for source, target in [('smalltalkai-capture', 'smalltalkai-capture'),
                                ('smalltalkai_mock_infer', 'smalltalkai-infer')]:
             shutil.copy2(ROOT / 'target/debug' / (source + suffix), directory / (target + suffix))
-        for filename in ['hang.gguf', 'normal.gguf', 'other.gguf']:
+        # Empty files: the mock needs no engine, but the service looks for one before it records.
+        for filename in ['hang.gguf', 'normal.gguf', 'other.gguf', 'parakeet.dll' if os.name == 'nt' else 'libparakeet.so']:
             (directory / filename).touch()
         config = directory / 'config.json'
         draft = {'schema_version': 10, 'speech': {
@@ -119,6 +120,17 @@ def main():
                 wait_event('transcript', 7)
                 assert not any(event['kind'] == 'transcript' and event['session_id'] in [1, 6] for event in observed)
                 print('PASS: rapid model switches deliver only the latest session')
+
+                # The green dot follows the model: on and off in turn, never the same twice.
+                command(state, token, 'unload_model')
+                in_memory = []
+                deadline = time.monotonic() + 10
+                while in_memory[-1:] != ['false'] and time.monotonic() < deadline:
+                    poll()
+                    in_memory = [event['values']['loaded'] for event in observed if event['kind'] == 'model_memory']
+                    time.sleep(.02)
+                assert len(in_memory) >= 2 and in_memory == [('true', 'false')[turn % 2] for turn in range(len(in_memory))], in_memory
+                print('PASS: says when a model is in memory and when it has left')
                 command(state, token, 'shutdown')
                 assert process.wait(timeout=10) == 0
             finally:

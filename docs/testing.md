@@ -353,7 +353,8 @@ microphone with an isolated copy of the test-only worker (never delivered throug
 the desktop shell). Build `smalltalkai-capture` and `smalltalkai_mock_infer` in debug
 first. It checks interruption of a blocked transcription, replacement warm-up
 during the new recording, repeated ready-worker reuse without model notices,
-and rapid model switches with no obsolete transcript. The Rust lifecycle tests
+rapid model switches with no obsolete transcript, and that the service says when a model
+enters and leaves the memory (the green dot). The Rust lifecycle tests
 also verify readiness resets after idle exit and warm-up stays skipped after a
 successful real request. The KDE routing test checks real English/Arabic models
 and shared-model reuse through `model_reused` events.

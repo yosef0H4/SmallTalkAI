@@ -87,9 +87,14 @@ pub(crate) fn signal_delivery_complete(session_id: u64) -> Result<()> {
     Ok(())
 }
 
+use smalltalkai::common::service_client::Told;
+
 /// Asks the capture service directly. Refusals are returned as errors.
 pub(crate) fn service_request(command: ShellCommand, timeout: Duration) -> Result<ShellResponse> {
     let response = smalltalkai::common::service_client::request(&state_file(), command, timeout)?;
+    if response.values.contains_key("told") && !response.ok {
+        return Err(Told(response.message).into());
+    }
     anyhow::ensure!(response.ok, "{}", response.message);
     Ok(response)
 }
@@ -114,11 +119,31 @@ pub(crate) fn retry_delivery() -> Result<()> {
 pub(crate) fn retry_delivery_with_release(
     released: Option<std::sync::mpsc::Receiver<()>>,
 ) -> Result<()> {
-    let result = retry_delivery_inner(released);
-    if result.is_err() {
-        shell_notice("notice.retryFailed", true);
+    retry_delivery_inner(released)
+}
+
+/// Says in a few words that something did not work, unless the user knows or wanted it so.
+/// `reason` is for what only the log can explain.
+pub(crate) fn tell_failure(what: &str, reason: &str, error: &anyhow::Error) {
+    let detail = format!("{error:#}");
+    eprintln!("[{APP}] {what} failed: {detail}");
+    if let Some(id) = failure_notice(reason, error) {
+        shell_notice(id, true);
     }
-    result
+}
+
+pub(crate) fn failure_notice<'a>(reason: &'a str, error: &anyhow::Error) -> Option<&'a str> {
+    let detail = format!("{error:#}");
+    let says = |parts: &[&str]| parts.iter().any(|part| detail.contains(part));
+    if Told::is(error) || says(&["superseded", "canceled", "cancelled"]) {
+        None
+    } else if says(&["capture service is not reachable"]) {
+        Some("notice.audioNotReady")
+    } else if says(&["release the"]) {
+        Some("notice.retryRelease")
+    } else {
+        Some(reason)
+    }
 }
 
 pub(crate) fn shell_notice(id: &str, warning: bool) {
@@ -126,17 +151,28 @@ pub(crate) fn shell_notice(id: &str, warning: bool) {
     let text = smalltalkai::localization::translate(saved_ui_locale(), id, &[]);
     #[cfg(not(target_os = "linux"))]
     let text = tr(id);
-    let _ = service_request(
+    let shown = service_request(
         ShellCommand::ShowNotice {
             level: if warning {
                 NoticeLevel::Warning
             } else {
                 NoticeLevel::Info
             },
-            text,
+            text: text.clone(),
         },
         QUICK,
     );
+    // The tooltip belongs to the service. Without it the desktop shows the message.
+    if shown.is_err() && warning && cfg!(target_os = "linux") {
+        let _ = ProcessCommand::new("notify-send")
+            .args([
+                "--app-name=SmallTalkAI",
+                "--icon=smalltalkai",
+                "SmallTalkAI",
+            ])
+            .arg(text)
+            .status();
+    }
 }
 
 pub(crate) fn retry_delivery_inner(released: Option<std::sync::mpsc::Receiver<()>>) -> Result<()> {
@@ -278,6 +314,7 @@ pub(crate) fn wait_for_transcript(
         }
     }
     eprintln!("[{APP}] transcript wait timed out for session={session_id}");
+    shell_notice("notice.engineFailed", true);
     Ok(TranscriptOutcome::Terminal)
 }
 
@@ -410,7 +447,7 @@ pub(crate) fn deliver_text(
                 if is_current() {
                     shell_notice("notice.typingStopped", true);
                 }
-                return Err(error);
+                return Err(Told(format!("{error:#}")).into());
             }
         }
     }
@@ -437,8 +474,12 @@ pub(crate) fn paste_text(
     session_id: u64,
 ) -> Result<&'static str> {
     if preserve_clipboard {
-        return preserving_paste(text, key, is_current, session_id)
-            .inspect_err(|_| shell_notice("notice.clipboardPreserveUnavailable", true));
+        return preserving_paste(text, key, is_current, session_id).map_err(|error| {
+            if is_current() {
+                shell_notice("notice.clipboardPreserveUnavailable", true);
+            }
+            Told(format!("{error:#}")).into()
+        });
     }
     let publish = |primary| publish_clipboard(text, primary, is_current);
     let clipboard = publish(false)?;

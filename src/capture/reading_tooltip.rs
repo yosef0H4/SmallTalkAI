@@ -17,8 +17,12 @@ enum Follower {
 }
 static FOLLOWER: Mutex<Follower> = Mutex::new(Follower::None);
 
+/// Answers that may fail one after the other before the Reader counts as gone.
+const MISSED: u8 = 3;
+
 /// The Reader asks for this when it has something to show. Nothing runs before or after.
-pub fn show(overlay: &OverlayHandle) {
+/// `in_memory` learns whether one of its models is loaded.
+pub fn show(overlay: &OverlayHandle, in_memory: impl Fn(bool) + Send + 'static) {
     let mut follower = FOLLOWER.lock().unwrap_or_else(PoisonError::into_inner);
     if *follower != Follower::None {
         *follower = Follower::Wanted;
@@ -27,7 +31,7 @@ pub fn show(overlay: &OverlayHandle) {
     let overlay = overlay.clone();
     let started = std::thread::Builder::new()
         .name("reading-tooltip".into())
-        .spawn(move || follow(&overlay));
+        .spawn(move || follow(&overlay, in_memory));
     match started {
         Ok(_) => *follower = Follower::Running,
         Err(error) => tracing::warn!(%error, "could not show what is read aloud"),
@@ -46,14 +50,36 @@ fn may_stop() -> bool {
     stop
 }
 
-fn follow(overlay: &OverlayHandle) {
+fn follow(overlay: &OverlayHandle, in_memory: impl Fn(bool)) {
     let mut last = Instant::now();
-    let mut shown = None;
+    let mut shown: Option<Reading> = None;
+    let mut loaded = None;
+    let mut missed = 0;
     loop {
         // With the last question the Reader learns that it must ask for the tooltip again.
         let stopping = last.elapsed() > LINGER;
         let status = reader::tooltip_status(!stopping);
         let gone = status.is_none();
+        if gone && shown.is_some() {
+            missed += 1;
+            if missed < MISSED {
+                std::thread::sleep(Duration::from_millis(150));
+                continue;
+            }
+            // It ended in the middle of something.
+            tracing::error!("the Reader does not answer any more");
+            overlay.notify_error(
+                crate::localization::tr("reader.failed"),
+                Duration::from_secs(6),
+            );
+        }
+        missed = 0;
+        let models = status
+            .as_ref()
+            .is_some_and(|status| status["models_loaded"] == true);
+        if loaded.replace(models) != Some(models) {
+            in_memory(models);
+        }
         let (reading, active) =
             status.map_or((None, false), |status| now_shown(&status, shown.as_ref()));
         if active {

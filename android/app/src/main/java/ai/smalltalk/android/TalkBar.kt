@@ -23,7 +23,7 @@ class TalkBar(context: Context, private val palette: Palette, private val haptic
     /** What stands on the key. [text] is short, or null for the voice. [spoken] is for a screen reader. */
     data class Face(
         val icon: Int, val text: String?, val spoken: String, val iconColor: Int, val ink: Int, val fill: Int,
-        val sunken: Boolean = false, val small: Boolean = false,
+        val sunken: Boolean = false, val small: Boolean = false, val loaded: Boolean = false,
     )
 
     /**
@@ -65,7 +65,8 @@ class TalkBar(context: Context, private val palette: Palette, private val haptic
         face = next
         bevel.fill = next.fill
         bevel.look = if (next.sunken) Bevel.Look.SUNKEN else Bevel.Look.RAISED
-        icon.background = Glyph(context, next.icon, next.iconColor, 22)
+        val glyph = Glyph(context, next.icon, next.iconColor, 22)
+        icon.background = if (next.loaded) LoadedGlyph(glyph, palette.loaded, next.fill) else glyph
         wave.visibility = if (next.text == null) View.VISIBLE else View.GONE
         words.visibility = if (next.text == null) View.GONE else View.VISIBLE
         words.text = next.text

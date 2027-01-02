@@ -16,6 +16,8 @@ data class Palette(
     val tip: Int, val tipEdge: Int,
     /** Bad news as text. The red of the icons is too light to read. */
     val redInk: Int,
+    /** The dot that says a model is in memory. The same green as on the desktop. */
+    val loaded: Int,
 ) {
     /** Text and icons on blue or red. */
     val onBlue get() = 0xFFFFFDF6.toInt()
@@ -33,15 +35,15 @@ data class Palette(
         private fun c(hex: Long) = (0xFF000000 or hex).toInt()
         val light = Palette(false, face = c(0xDAD6D0), hi = c(0xFFFEFA), lt = c(0xE9E6E1), sh = c(0x8E8A8C), dk = c(0x1D1C26),
             field = c(0xFFFDF6), ink = c(0x17161F), off = c(0x807C82), blue = c(0x22508A), thumb = c(0xB4C9E4),
-            tip = c(0xFFFFFF), tipEdge = c(0x1D1C26), redInk = c(0x9E343E))
+            tip = c(0xFFFFFF), tipEdge = c(0x1D1C26), redInk = c(0x9E343E), loaded = c(0x1F8A43))
         val dark = Palette(true, face = c(0x383746), hi = c(0x6D6B80), lt = c(0x494859), sh = c(0x242330), dk = c(0x101018),
             field = c(0x1F1E2A), ink = c(0xF7F3EA), off = c(0x8E8B9A), blue = c(0x3B7AB8), thumb = c(0xA9C6E6),
-            tip = c(0x383746), tipEdge = c(0x6D6B80), redInk = c(0xF0A0A6))
+            tip = c(0x383746), tipEdge = c(0x6D6B80), redInk = c(0xF0A0A6), loaded = c(0x4CC36F))
 
         /** For screens that turn black pixels off. The outer edges are light, or a key would have none below it. */
         val oled = Palette(true, face = c(0x000000), hi = c(0x5C5A70), lt = c(0x1C1B24), sh = c(0x121118), dk = c(0x34323F),
             field = c(0x000000), ink = c(0xF7F3EA), off = c(0x8E8B9A), blue = c(0x2F669E), thumb = c(0xA9C6E6),
-            tip = c(0x1C1B24), tipEdge = c(0x5C5A70), redInk = c(0xF0A0A6))
+            tip = c(0x1C1B24), tipEdge = c(0x5C5A70), redInk = c(0xF0A0A6), loaded = c(0x4CC36F))
 
         fun of(context: Context, prefs: Prefs): Palette = when (prefs.theme) {
             "light" -> light
@@ -164,6 +166,25 @@ class Glyph(context: Context, resource: Int, color: Int, dp: Int = 24) : Flat() 
         val y = b.top + (b.height() - size) / 2
         icon.setBounds(x, y, x + size, y + size)
         icon.draw(canvas)
+    }
+}
+
+/** An icon with a dot at its bottom right, on a key that has the color [behind]. The same shape as `loaded_dot` of the desktop. */
+class LoadedGlyph(private val icon: Glyph, private val dot: Int, private val behind: Int) : Flat() {
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    override fun getIntrinsicWidth() = icon.intrinsicWidth
+    override fun getIntrinsicHeight() = icon.intrinsicHeight
+    override fun draw(canvas: Canvas) {
+        icon.bounds = bounds
+        icon.draw(canvas)
+        val size = icon.intrinsicWidth.toFloat()
+        val radius = size * 0.21f
+        val x = bounds.exactCenterX() + size / 2 - radius
+        val y = bounds.exactCenterY() + size / 2 - radius
+        paint.color = behind
+        canvas.drawCircle(x, y, radius + size * 0.07f, paint)
+        paint.color = dot
+        canvas.drawCircle(x, y, radius, paint)
     }
 }
 

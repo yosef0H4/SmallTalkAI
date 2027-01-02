@@ -25,6 +25,7 @@ pub(crate) fn handle_control(command: ShellCommand, context: ControlContext<'_>)
         last_delivery,
         shutting_down,
         subtitles,
+        in_memory,
     } = context;
     match command {
         ShellCommand::Ping => {
@@ -156,7 +157,10 @@ pub(crate) fn handle_control(command: ShellCommand, context: ControlContext<'_>)
                     Err(error) => return ShellResponse::error(error.to_string()),
                 };
                 let Some((language, model_path)) = resolved else {
-                    overlay.hide();
+                    if preview {
+                        return message_response(false, "error.noModel");
+                    }
+                    overlay.notify_warning(tr("error.noModel"), Duration::from_secs(5));
                     return skipped_recording_response();
                 };
                 (language, model_path)
@@ -168,6 +172,10 @@ pub(crate) fn handle_control(command: ShellCommand, context: ControlContext<'_>)
                 Ok(worker) => worker,
                 Err(error) => return ShellResponse::error(error.to_string()),
             };
+            if !preview {
+                // What went wrong before is over. What goes wrong from here on stays.
+                overlay.clear_notice();
+            }
             let preferred_restored = match refresh_audio_capture(
                 config,
                 capture,
@@ -180,9 +188,7 @@ pub(crate) fn handle_control(command: ShellCommand, context: ControlContext<'_>)
                 Ok(preferred_restored) => preferred_restored,
                 Err(error) => {
                     tracing::error!(%error, "microphone unavailable when recording was requested");
-                    overlay.notify_error(tr("notice.noMicrophone"), Duration::from_secs(3));
-                    events.push(notice_event(NoticeLevel::Error, "notice.noMicrophone"));
-                    return ShellResponse::error(error.to_string());
+                    return message_response(false, "notice.noMicrophone");
                 }
             };
             overlay.waveform_cell().store(0, Ordering::Relaxed);
@@ -211,11 +217,11 @@ pub(crate) fn handle_control(command: ShellCommand, context: ControlContext<'_>)
                 countdown_shown: None,
                 stop_when_quiet: false,
                 pending_limit_reached: false,
+                peak: 0,
             });
             if preview {
                 return message_response(true, "capture.recordingStarted");
             }
-            overlay.clear_notice();
             overlay.start_recording(
                 target_window.unwrap_or_default() as isize,
                 smalltalkai::capture::overlay::RecordingIndicators {
@@ -604,8 +610,9 @@ pub(crate) fn handle_control(command: ShellCommand, context: ControlContext<'_>)
             recording_active.store(false, Ordering::Relaxed);
             let preview = recording.preview;
             if !preview {
-                overlay.clear_notice();
+                overlay.clear_progress();
             }
+            let silent = recording.is_silent();
             let duration_ms = recording.started.elapsed().as_millis();
             let frozen_worker = recording.worker_config;
             let samples = recording.samples;
@@ -619,14 +626,20 @@ pub(crate) fn handle_control(command: ShellCommand, context: ControlContext<'_>)
                 "recording stop"
             );
             if recorded_samples < MIN_RECORDING_SAMPLES as u64 {
+                // The keys were held long enough, so it is the microphone that gave nothing.
+                let notice = if duration_ms >= 1_000 {
+                    "notice.microphoneSilent"
+                } else {
+                    "notice.recordingShort"
+                };
                 if preview {
-                    return message_response(false, "notice.recordingShort");
+                    return message_response(false, notice);
                 }
-                overlay.notify_warning(tr("notice.recordingShort"), Duration::from_secs(2));
+                overlay.notify_warning(tr(notice), Duration::from_secs(4));
                 restore_overlay_work_state(overlay, false, !transcribing.is_empty());
                 events.push(terminal_notice_event_for_session(
                     NoticeLevel::Warning,
-                    "notice.recordingShort",
+                    notice,
                     session_id,
                 ));
                 return message_response(true, "capture.recordingShort");
@@ -635,12 +648,13 @@ pub(crate) fn handle_control(command: ShellCommand, context: ControlContext<'_>)
             let mode = recording.processing_mode;
             if !remote_stt && !frozen_worker.model_path.is_file() {
                 if preview {
-                    return message_response(false, "notice.dictationSkipped");
+                    return message_response(false, "error.modelMissing");
                 }
+                overlay.notify_error(tr("error.modelMissing"), Duration::from_secs(6));
                 restore_overlay_work_state(overlay, false, !transcribing.is_empty());
                 events.push(terminal_notice_event_for_session(
-                    NoticeLevel::Info,
-                    "notice.dictationSkipped",
+                    NoticeLevel::Error,
+                    "error.modelMissing",
                     session_id,
                 ));
                 return skipped_recording_response();
@@ -738,6 +752,7 @@ pub(crate) fn handle_control(command: ShellCommand, context: ControlContext<'_>)
                     session_id,
                     result,
                     screen_context,
+                    silent,
                 });
             });
             message_response(true, "capture.transcriptionQueued")
@@ -845,6 +860,9 @@ pub(crate) fn handle_control(command: ShellCommand, context: ControlContext<'_>)
             delivering.clear();
             recording_active.store(false, Ordering::Relaxed);
             overlay.hide();
+            if had_recording || had_transcribing || had_cleaning || had_delivering {
+                overlay.notify_info(tr("notice.cancelled"), Some(Duration::from_secs(2)));
+            }
             events.push(notice_event(NoticeLevel::Warning, "notice.cancelled"));
             tracing::warn!(
                 generation,
@@ -954,6 +972,13 @@ pub(crate) fn handle_control(command: ShellCommand, context: ControlContext<'_>)
             }
         }
         ShellCommand::UnloadModel => {
+            if nonzero_pid(worker_pid).is_none() {
+                // The models of reading aloud are asked at the same time, and tell it themselves.
+                if !in_memory.any() {
+                    overlay.notify_info(tr("notice.nothingLoaded"), Some(Duration::from_secs(2)));
+                }
+                return message_response(true, "capture.unloadRequested");
+            }
             let worker = Arc::clone(worker);
             let tracker = Arc::clone(worker_pid);
             let tx = background_tx.clone();
@@ -1172,7 +1197,12 @@ pub(crate) fn handle_control(command: ShellCommand, context: ControlContext<'_>)
             ShellResponse::ok("shortcuts refreshed")
         }
         ShellCommand::ShowReading => {
-            smalltalkai::capture::reading_tooltip::show(overlay);
+            smalltalkai::capture::reading_tooltip::show(overlay, {
+                let tx = background_tx.clone();
+                move |loaded| {
+                    let _ = tx.send(BackgroundResult::ReaderMemory(loaded));
+                }
+            });
             ShellResponse::ok("")
         }
         ShellCommand::Subtitles { on } | ShellCommand::LiveTalk { on } => {
@@ -1191,7 +1221,7 @@ pub(crate) fn handle_control(command: ShellCommand, context: ControlContext<'_>)
                     Err(error) => {
                         let error = error.to_string();
                         overlay.notify_error(&error, Duration::from_secs(6));
-                        return ShellResponse::error(error);
+                        return told_error(error);
                     }
                 }
             } else if !wanted && is_on {
@@ -1215,7 +1245,8 @@ pub(crate) fn handle_control(command: ShellCommand, context: ControlContext<'_>)
                 Ok(())
             });
             if let Err(error) = saved {
-                return ShellResponse::error(error.to_string());
+                overlay.notify_error(tr("notice.deliveryFailed"), Duration::from_secs(6));
+                return told_error(error.to_string());
             }
             for one in config.listeners_mut() {
                 one.locked = locked;
@@ -1234,12 +1265,9 @@ pub(crate) fn handle_control(command: ShellCommand, context: ControlContext<'_>)
         ShellCommand::ShowNotice { level, text } => {
             match level {
                 NoticeLevel::Info => overlay.notify_info(&text, Some(Duration::from_secs(2))),
-                NoticeLevel::Warning => {
-                    // A sentence about what to install takes longer to read.
-                    let seconds = if text.chars().count() > 60 { 6 } else { 3 };
-                    overlay.notify_warning(&text, Duration::from_secs(seconds));
-                }
-                NoticeLevel::Error => overlay.notify_error(&text, Duration::from_secs(3)),
+                // The tooltip keeps a long text longer.
+                NoticeLevel::Warning => overlay.notify_warning(&text, Duration::from_secs(4)),
+                NoticeLevel::Error => overlay.notify_error(&text, Duration::from_secs(6)),
             }
             message_response(true, "capture.noticeShown")
         }

@@ -1,10 +1,15 @@
 class ProcessSupervisor {
-    __New(captureExe, ctlExe, config, logger, onRestart) {
+    ; After this many starts in a row that came to nothing, the user hears of it.
+    static failuresToTell := 3
+
+    __New(captureExe, ctlExe, config, logger, onRestart, onFailing := "") {
         this.captureExe := captureExe
         this.ctlExe := ctlExe
         this.config := config
         this.logger := logger
         this.onRestart := onRestart
+        this.onFailing := onFailing
+        this.failures := 0
         this.stateFile := config.Get("service_state_path")
         this.configFile := config.Get("config_path")
         this.token := SmallTalkAIRandomToken()
@@ -42,7 +47,7 @@ class ProcessSupervisor {
         catch Error as err {
             this.pid := 0
             this.logger.Write("error", "capture-service launch failed: " . err.Message)
-            SetTimer(this.startTimer, -2000)
+            this.StartAgain(2000)
             return
         }
         this.pid := pid
@@ -65,6 +70,7 @@ class ProcessSupervisor {
         if !response["ok"] || this.ipc.ready
             return
         this.ipc.ready := true
+        this.failures := 0
         SetTimer(this.ipc.pollEventsTimer, -1)
         SetTimer(this.readyTimer, 0)
         this.logger.Write("info", "capture-service ready pid=" . this.pid)
@@ -88,7 +94,19 @@ class ProcessSupervisor {
         this.logger.Write("error", "capture-service stopped unexpectedly pid=" . oldPid)
         if IsObject(this.onRestart)
             this.onRestart.Call()
-        SetTimer(this.startTimer, -300)
+        this.StartAgain(300)
+    }
+
+    ; Sooner at first, then less and less often: a service that cannot start costs work each time.
+    StartAgain(delay) {
+        this.failures += 1
+        if this.failures = ProcessSupervisor.failuresToTell && IsObject(this.onFailing)
+            this.onFailing.Call()
+        SetTimer(this.startTimer, -ProcessSupervisor.RetryDelay(delay, this.failures))
+    }
+
+    static RetryDelay(delay, failures) {
+        return Min(30000, delay * 2 ** Min(10, Max(0, failures - 1)))
     }
 
     Restart() {

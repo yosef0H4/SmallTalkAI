@@ -714,7 +714,7 @@ fn failed_next_page_finishes_and_notice_expires() {
         .lock()
         .unwrap()
         .text
-        .contains("Retry last action"));
+        .starts_with(super::READ_ALONG_STOPPED));
     app.inner.notice.lock().unwrap().expires = Some(std::time::Instant::now());
     assert_eq!(app.status()["notice_text"], "");
     assert_eq!(app.status()["state"], "idle");
@@ -754,7 +754,7 @@ fn read_along_failure_clears_pending_and_keeps_generation_actionable() {
         .lock()
         .unwrap()
         .text
-        .contains("window query was refused"));
+        .ends_with("reader.failed"));
 }
 
 #[test]

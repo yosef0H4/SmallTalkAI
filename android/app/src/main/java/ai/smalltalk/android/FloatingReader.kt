@@ -538,7 +538,7 @@ object FloatingReader {
                 return readPicture(picture)
             }
             when {
-                words.isBlank() -> Unit
+                words.isBlank() -> tell(app, strings.t("reader.clipboard_empty"))
                 prefs.canRead -> Speaker.read(app, words)
                 // The app keeps the text and says what is missing.
                 else -> app.startActivity(Intent(app, SetupActivity::class.java).setAction(Intent.ACTION_SEND).setType("text/plain")
@@ -662,7 +662,10 @@ object FloatingReader {
                 }.getOrNull()
                 main.post {
                     if (mine != job) picture?.recycle()
-                    else if (picture != null) pick(picture, aloud) else Log.add(app, "A screenshot could not be opened")
+                    else if (picture != null) pick(picture, aloud) else {
+                        Log.add(app, "A screenshot could not be opened")
+                        tell(app, strings.t("reader.ocr_failed"))
+                    }
                 }
             }
         }
@@ -718,8 +721,11 @@ object FloatingReader {
                     if (mine != job) return@post
                     val found = result.getOrNull()
                     when {
-                        found == null -> Log.add(app, "Reading a picture failed: ${result.exceptionOrNull()?.message}")
-                        found.isEmpty() -> Unit
+                        found == null -> {
+                            Log.add(app, "Reading a picture failed: ${result.exceptionOrNull()?.message}")
+                            tell(app, strings.t("reader.ocr_failed"))
+                        }
+                        found.isEmpty() -> tell(app, strings.t("reader.ocr_empty"))
                         aloud -> {
                             words = found
                             read()

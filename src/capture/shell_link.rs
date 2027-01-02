@@ -164,10 +164,21 @@ fn accept(link: &Arc<Link>, body: &[u8]) -> bool {
         }
     };
     match command {
-        LinkCommand::ReaderAction { action, since_ms } => answer(link, id, move || {
-            crate::reader::shell_action(&action, since_ms)
-                .unwrap_or_else(|error| ShellResponse::error(format!("{error:#}")))
-        }),
+        LinkCommand::ReaderAction { action, since_ms } => {
+            let told = Arc::clone(link);
+            answer(link, id, move || {
+                crate::reader::shell_action(&action, since_ms).unwrap_or_else(|error| {
+                    tracing::warn!(error = %format!("{error:#}"), action, "reading action failed");
+                    // The shell tells what it waits for. Nobody waits for request 0.
+                    if id == 0 && !matches!(action.as_str(), "stop" | "unload" | "shutdown") {
+                        if let Some(text) = crate::reader::untold_reason(&error) {
+                            tell(&told, text);
+                        }
+                    }
+                    ShellResponse::error(format!("{error:#}"))
+                })
+            })
+        }
         LinkCommand::Service(command) => {
             let (reply_tx, reply_rx) = bounded(1);
             let (written_tx, written_rx) = bounded(1);
@@ -195,6 +206,20 @@ fn accept(link: &Arc<Link>, body: &[u8]) -> bool {
         }
     }
     true
+}
+
+/// Shows a failure in the tooltip.
+fn tell(link: &Link, text: String) {
+    let (reply, _answer) = bounded(1);
+    let (_written, response_written) = bounded(1);
+    let _ = link.control.send(ControlRequest {
+        command: ShellCommand::ShowNotice {
+            level: crate::common::shell_protocol::NoticeLevel::Error,
+            text,
+        },
+        reply,
+        response_written,
+    });
 }
 
 fn answer(link: &Arc<Link>, id: u64, work: impl FnOnce() -> ShellResponse + Send + 'static) {

@@ -213,12 +213,9 @@ impl App {
             );
         }
         if let Some(error) = failure.filter(|_| self.inner.generation.accepts(session.generation)) {
-            let message = if config.privacy.hide_text_in_notifications {
-                "Reading stopped".to_owned()
-            } else {
-                format!("Reading stopped: {error}")
-            };
-            self.set_notice(message, Duration::from_secs(4));
+            if let Some(reason) = reader_core::trouble::of_reading(&format!("{error:#}")) {
+                self.set_notice(reason.into(), TOLD);
+            }
             self.show_hud();
             tracing::error!(%error,"reading session failed");
         }

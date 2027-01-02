@@ -177,7 +177,18 @@ impl App {
             let mut shown = Value::Null;
             loop {
                 let body = json!({"watched": front.load(Ordering::Relaxed)});
-                let status = call(&backend, "say-status", body).unwrap_or_default();
+                let status = match call(&backend, "say-status", body) {
+                    Ok(status) => status,
+                    Err(problem) => {
+                        post.send(move |s, _| {
+                            s.typed_box.watching = false;
+                            s.typed_box.spoke = false;
+                            s.typed_box.status = Value::Null;
+                            s.fail(format!("{problem:#}"));
+                        });
+                        return;
+                    }
+                };
                 let phase = status["activity"]["phase"].as_str().unwrap_or("idle");
                 let busy = status["speaking"] == true || !matches!(phase, "idle" | "error");
                 let changed = status != shown;

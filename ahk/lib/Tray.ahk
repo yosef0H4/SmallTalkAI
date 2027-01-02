@@ -3,10 +3,24 @@ class TrayController {
 
     __New(app) {
         this.app := app
-        icon := TrayController.IconDirectory . "\smalltalkai.ico"
+        this.loaded := false
+        this.ShowState()
+        this.Rebuild()
+    }
+
+    ; A green dot on the icon: a model is in memory.
+    SetModel(loaded) {
+        if this.loaded = loaded
+            return
+        this.loaded := loaded
+        this.ShowState()
+    }
+
+    ShowState() {
+        icon := TrayController.IconDirectory . (this.loaded ? "\smalltalkai-loaded.ico" : "\smalltalkai.ico")
         if FileExist(icon)
             TraySetIcon(icon)
-        this.Rebuild()
+        A_IconTip := UiText("menu.iconTip") . " · " . UiText(this.loaded ? "menu.modelLoaded" : "menu.modelNotLoaded")
     }
 
     Add(menu, id, icon, callback) {
@@ -19,7 +33,7 @@ class TrayController {
     }
 
     Rebuild() {
-        A_IconTip := UiText("menu.iconTip")
+        this.ShowState()
         menu := A_TrayMenu
         menu.Delete()
         for index, group in UiTrayMenu() {

@@ -89,7 +89,7 @@ class RecognizeActivity : Activity(), InferClient.Listener {
             return
         }
         if (!recorder.start(this, prefs)) {
-            say("android.status.noPermission")
+            say("notice.noMicrophone")
             return
         }
         infer.prepare(allowRemote = true, language = requestedLanguage())
@@ -110,7 +110,9 @@ class RecognizeActivity : Activity(), InferClient.Listener {
     @Deprecated("Android permission callback")
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == 1 && grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) requestRecording()
+        if (requestCode != 1) return
+        if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) requestRecording()
+        else say("android.status.noPermission")
     }
 
     override fun onTranscript(session: Int, text: String) {

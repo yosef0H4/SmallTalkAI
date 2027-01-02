@@ -48,6 +48,8 @@ mod platform {
         pub fn notify_warning(&self, _: impl Into<String>, _: Duration) {}
         pub fn notify_error(&self, _: impl Into<String>, _: Duration) {}
         pub fn clear_notice(&self) {}
+        pub fn clear_progress(&self) {}
+        pub fn set_model_loaded(&self, _: bool) {}
         pub fn waveform_cell(&self) -> Arc<AtomicU32> {
             Arc::clone(&self.waveform)
         }
@@ -143,6 +145,16 @@ impl OverlayHandle {
 
     pub fn clear_notice(&self) {
         self.send(overlay_model::OverlayCommand::ClearNotice);
+    }
+
+    /// Takes away what goes on. What went wrong stays until it was read.
+    pub fn clear_progress(&self) {
+        self.send(overlay_model::OverlayCommand::ClearProgress);
+    }
+
+    /// Lights the dot on the app's icon in the tooltip.
+    pub fn set_model_loaded(&self, loaded: bool) {
+        self.send(overlay_model::OverlayCommand::ModelLoaded(loaded));
     }
 
     pub fn hide(&self) {

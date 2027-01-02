@@ -14,6 +14,7 @@ fn tray_groups_combined_actions_and_has_one_abort() {
     use ksni::{menu::MenuItem, Tray};
     let tray = super::LinuxTray {
         locale: super::Locale::En,
+        loaded: false,
     };
     let menu = tray.menu();
     let labels: Vec<_> = menu
@@ -246,8 +247,14 @@ fn retry_feedback_does_not_claim_clipboard_fallback_was_pasted() {
 #[test]
 fn tray_labels_follow_resolved_locale() {
     use ksni::Tray;
-    let english = LinuxTray { locale: Locale::En };
-    let arabic = LinuxTray { locale: Locale::Ar };
+    let english = LinuxTray {
+        locale: Locale::En,
+        loaded: false,
+    };
+    let arabic = LinuxTray {
+        locale: Locale::Ar,
+        loaded: false,
+    };
     assert!(english.tool_tip().description.contains("Right-click"));
     assert!(arabic.tool_tip().description.contains("اضغط"));
     assert_eq!(english.text_direction(), ksni::TextDirection::LeftToRight);
@@ -256,6 +263,44 @@ fn tray_labels_follow_resolved_locale() {
         ksni::MenuItem::Standard(item) => item.label == "الإعدادات",
         _ => false,
     }));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_loaded_model_puts_a_green_dot_on_the_tray_icon() {
+    use ksni::Tray;
+    let [empty, loaded] = [false, true].map(|loaded| LinuxTray {
+        locale: Locale::En,
+        loaded,
+    });
+    // A name would win over the picture.
+    assert!(!empty.icon_name().is_empty() && loaded.icon_name().is_empty());
+    assert_ne!(empty.tool_tip().title, loaded.tool_tip().title);
+    for (empty, loaded) in empty.icon_pixmap().iter().zip(loaded.icon_pixmap()) {
+        let size = loaded.width as usize;
+        let at = |icon: &ksni::Icon, x: usize, y: usize| -> [u8; 4] {
+            let start = (y * size + x) * 4;
+            icon.data[start..start + 4].try_into().unwrap()
+        };
+        let dot = size - size / 5 - 1;
+        let [alpha, red, green, blue] = at(&loaded, dot, dot);
+        assert!(alpha == 255 && green > red && green > blue, "{size}");
+        assert_eq!(
+            at(empty, size / 3, size / 3),
+            at(&loaded, size / 3, size / 3)
+        );
+    }
+}
+
+#[test]
+fn a_failure_is_told_unless_it_is_known_or_wanted() {
+    use smalltalkai::common::service_client::Told;
+    let notice = |error: anyhow::Error| failure_notice("notice.retryFailed", &error);
+    assert_eq!(notice(anyhow::anyhow!("odd")), Some("notice.retryFailed"));
+    assert_eq!(notice(Told("no microphone".into()).into()), None);
+    let wrapped = anyhow::Error::from(Told("no microphone".into())).context("starting");
+    assert_eq!(notice(wrapped), None);
+    assert_eq!(notice(anyhow::anyhow!("dictation superseded")), None);
 }
 
 #[test]

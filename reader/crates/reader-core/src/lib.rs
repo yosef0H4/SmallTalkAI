@@ -33,6 +33,7 @@ pub mod secrets;
 pub mod speakers;
 pub mod text;
 pub mod text_prep;
+pub mod trouble;
 #[cfg(target_os = "linux")]
 pub mod wait;
 #[cfg(windows)]

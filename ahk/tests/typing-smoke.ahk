@@ -77,13 +77,13 @@ typistInstance.CancelCurrent("second item")
 if FinishedSessions.Length != 2 || FinishedSessions[1] != 1 || FinishedSessions[2] != 2
     Fail("delivery completion callback did not cover active and queued sessions")
 
-typistInstance.Cancel("test cleanup", false, true)
+typistInstance.Cancel("test cleanup")
 if typistInstance.queue.Length != 0
     Fail("typist queue was not cleared by Cancel()")
 
 typistInstance.Begin(3, "Cancel me", false, 50, true)
 typistInstance.Begin(4, "Queued cancel", false, 50, true)
-typistInstance.Cancel("global cancel smoke", false, true)
+typistInstance.Cancel("global cancel smoke")
 if typistInstance.active
     Fail("typist should be inactive after explicit cancel")
 if typistInstance.queue.Length != 0

@@ -237,6 +237,8 @@ It then runs:
 ```text
 ahk\tests\hotkeys-manual.ahk
 ahk\tests\typing-smoke.ahk
+ahk\tests\notices-smoke.ahk
+ahk\tests\tray-smoke.ahk
 ahk\tests\text-transform-smoke.ahk
 ahk\tests\tabprotocol-retry-smoke.ahk
 ahk\tests\ipc-smoke.ahk
@@ -307,7 +309,7 @@ Automation is not a substitute for a final desktop pass. Before publishing a rel
 physical microphone dictation
 configured hold-to-record chord and Caps Lock tap behavior
 compact stationary waveform appearance
-model loaded and unloaded tooltip notices
+model loaded and unloaded tooltip notices, and the green dot on the tooltip and tray icon
 tray Reload App action
 startup shortcut creation/removal
 microphone switch followed by audio-service restart

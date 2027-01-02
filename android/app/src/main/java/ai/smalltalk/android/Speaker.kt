@@ -70,7 +70,11 @@ object Speaker {
         error = ""
         paused = false
         change(State.PREPARING)
-        if (done == null) ReaderService.start(app)
+        if (done == null) {
+            ReaderService.start(app)
+            val audio = app.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            if (audio.getStreamVolume(AudioManager.STREAM_MUSIC) == 0) tell(app, Strings(app).t("android.talk.silent"))
+        }
         play(app, prefs, next, 0)
     }
 
@@ -196,7 +200,7 @@ object Speaker {
             if (failure != null && live()) {
                 Log.add(context, "Reading failed: ${failure.message}")
                 closeWorker()
-                main.post { if (live()) finish(active, failure.message ?: failure.toString()) }
+                main.post { if (live()) finish(context, active, failure.message ?: failure.toString()) }
             } else offer(Chunk(0, 0, ShortArray(0), last = true))
         }
         // A sentence whose sound is kept does not wait for a voice that is still loading.
@@ -404,9 +408,10 @@ object Speaker {
             }
             output?.let(::drain)
             output = null
-            main.post { if (live()) finish(active, null) }
+            main.post { if (live()) finish(context, active, null) }
         } catch (failure: Exception) {
-            main.post { if (live()) finish(active, failure.message ?: failure.toString()) }
+            Log.add(context, "Playing the voice failed: ${failure.message}")
+            main.post { if (live()) finish(context, active, failure.message ?: failure.toString()) }
         } finally {
             level = 0f
             output?.let {
@@ -416,12 +421,14 @@ object Speaker {
         }
     }
 
-    private fun finish(active: Session, failure: String?) {
+    private fun finish(context: Context, active: Session, failure: String?) {
         session = null
         active.turn++
         error = failure.orEmpty()
         change(State.IDLE)
         rest(active)
+        // Who gave [done] has a place of their own to say it.
+        if (failure != null && active.done == null) tell(context, Strings(context).readingError(failure))
         active.done?.invoke(failure)
     }
 

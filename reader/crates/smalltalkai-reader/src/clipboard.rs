@@ -421,17 +421,8 @@ pub(crate) fn start_clipboard_listener(app: App, epoch: u64) -> Result<()> {
                     && app.inner.clipboard_listening.swap(false, Ordering::AcqRel)
                 {
                     app.refresh_tray();
-                    app.set_notice(
-                        format!(
-                            "Clipboard listener stopped{}",
-                            status
-                                .ok()
-                                .filter(|status| !status.success())
-                                .map(|_| " after a helper error")
-                                .unwrap_or_default()
-                        ),
-                        Duration::from_secs(4),
-                    );
+                    tracing::warn!(?status, "the clipboard watcher ended");
+                    app.set_notice("reader.listenerStopped".into(), TOLD);
                     app.show_hud();
                 }
             }
@@ -444,10 +435,8 @@ pub(crate) fn start_clipboard_listener(app: App, epoch: u64) -> Result<()> {
                 && app.inner.clipboard_listening.swap(false, Ordering::AcqRel)
             {
                 app.refresh_tray();
-                app.set_notice(
-                    format!("Clipboard listener stopped: {error}"),
-                    Duration::from_secs(4),
-                );
+                tracing::warn!(%error, "the clipboard watcher ended");
+                app.set_notice("reader.listenerStopped".into(), TOLD);
                 app.show_hud();
             }
         }
@@ -810,6 +799,11 @@ impl App {
             Ok(snapshot) => snapshot,
             Err(error) => {
                 tracing::debug!(%error, "clipboard change has no supported content");
+                let reason = reader_core::trouble::of_reading(&format!("{error:#}"));
+                if reason == Some("reader.too_long") {
+                    self.set_notice("reader.too_long".into(), TOLD);
+                    self.show_hud();
+                }
                 return Ok(());
             }
         };

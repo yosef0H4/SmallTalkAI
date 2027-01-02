@@ -1,6 +1,7 @@
 package ai.smalltalk.android
 
 import android.content.Context
+import android.widget.Toast
 import org.json.JSONObject
 import java.util.Locale
 
@@ -8,6 +9,9 @@ import java.util.Locale
  * English and Arabic text. Notices come from the desktop's locale files (assets/locales/desktop.*.json,
  * copied in at build time); android.*.json only adds what a phone needs.
  */
+/** A few words for someone who is in another app, where this one has no place to write. */
+fun tell(context: Context, text: String) = Toast.makeText(context.applicationContext, text, Toast.LENGTH_LONG).show()
+
 class Strings(context: Context) {
     val arabic = when (Prefs(context).uiLanguage) {
         "ar" -> true
@@ -46,6 +50,9 @@ class Strings(context: Context) {
         "remote_failed_no_fallback" -> t("android.status.remoteUnavailable")
         else -> t("android.status.failed", "error" to code.take(120))
     }
+
+    /** Why nothing is heard. What exactly went wrong is in the log. */
+    fun readingError(failure: String) = t(if ("audio output" in failure) "reader.output_gone" else "reader.voice_failed")
 
     fun languageName(code: String): String =
         Locale.forLanguageTag(code).getDisplayLanguage(locale).replaceFirstChar { it.titlecase() }

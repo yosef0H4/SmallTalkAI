@@ -242,6 +242,7 @@ fn render_states(directory: &std::path::Path) {
         if full {
             view.add_shortcuts(&shortcuts(locale));
         }
+        view.model_loaded = full;
         use smalltalkai::capture::overlay::overlay_model::Look;
         for (theme, look) in ["light", "dark", "oled"].into_iter().zip(Look::ALL) {
             view.look = look;

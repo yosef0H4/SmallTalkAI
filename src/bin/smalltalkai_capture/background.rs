@@ -6,6 +6,11 @@ pub(crate) fn handle_background(result: BackgroundResult, context: &mut Backgrou
         BackgroundResult::Subtitles(_, subtitles::News::Warning(text)) => {
             context.overlay.notify_warning(text, Duration::from_secs(8));
         }
+        BackgroundResult::Subtitles(_, subtitles::News::InMemory(loaded)) => {
+            context
+                .in_memory
+                .worker(loaded, context.overlay, context.events);
+        }
         BackgroundResult::Subtitles(_, subtitles::News::Ready) => {
             context
                 .overlay
@@ -55,6 +60,7 @@ pub(crate) fn handle_background(result: BackgroundResult, context: &mut Backgrou
             session_id,
             result,
             screen_context,
+            silent,
         } => {
             if context.cancel_generation.load(Ordering::SeqCst) != generation {
                 tracing::info!(
@@ -70,9 +76,14 @@ pub(crate) fn handle_background(result: BackgroundResult, context: &mut Backgrou
                 || !context.delivering.is_empty();
             match result {
                 Ok(text) if text.trim().is_empty() => {
+                    let notice = if silent {
+                        "notice.microphoneSilent"
+                    } else {
+                        "notice.noSpeech"
+                    };
                     context
                         .overlay
-                        .notify_warning(tr("notice.noSpeech"), Duration::from_secs(2));
+                        .notify_warning(tr(notice), Duration::from_secs(4));
                     restore_overlay_work_state(
                         context.overlay,
                         context.active_recording,
@@ -80,7 +91,7 @@ pub(crate) fn handle_background(result: BackgroundResult, context: &mut Backgrou
                     );
                     context.events.push(terminal_notice_event_for_session(
                         NoticeLevel::Warning,
-                        "notice.noSpeech",
+                        notice,
                         session_id,
                     ));
                 }
@@ -138,11 +149,7 @@ pub(crate) fn handle_background(result: BackgroundResult, context: &mut Backgrou
                         );
                         return;
                     }
-                    let notice = if error.contains("gpu_unavailable") {
-                        "notice.gpuUnavailable"
-                    } else {
-                        "notice.engineFailed"
-                    };
+                    let notice = dictation_failure_id(&error);
                     context
                         .overlay
                         .notify_error(tr(notice), Duration::from_secs(5));
@@ -219,12 +226,30 @@ pub(crate) fn handle_background(result: BackgroundResult, context: &mut Backgrou
                     .overlay
                     .notify_info(tr("notice.modelUnloaded"), Some(Duration::from_secs(2)));
             }
-            Err(error) => tracing::warn!(%error, "worker shutdown failed"),
+            Err(error) => {
+                tracing::warn!(%error, "worker shutdown failed");
+                context
+                    .overlay
+                    .notify_error(tr("notice.actionFailed"), Duration::from_secs(6));
+            }
         },
+        BackgroundResult::InMemory(loaded) => {
+            context
+                .in_memory
+                .worker(loaded, context.overlay, context.events);
+        }
+        BackgroundResult::ReaderMemory(loaded) => {
+            context
+                .in_memory
+                .reader(loaded, context.overlay, context.events);
+        }
         BackgroundResult::WorkerConfigReplaced { result } => match result {
             Ok(()) => tracing::info!("disposable inference-worker configuration applied"),
             Err(error) => {
                 tracing::error!(%error, "applying inference-worker configuration failed");
+                context
+                    .overlay
+                    .notify_error(tr("notice.workerFailed"), Duration::from_secs(6));
                 context
                     .events
                     .push(notice_event(NoticeLevel::Error, "notice.workerFailed"));

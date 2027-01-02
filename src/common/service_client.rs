@@ -11,6 +11,21 @@ use std::time::Duration;
 
 const MAX_RESPONSE: u64 = 1024 * 1024;
 
+/// An error the user has already read about, so nobody tells it again.
+#[derive(Debug)]
+pub struct Told(pub String);
+impl std::fmt::Display for Told {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for Told {}
+impl Told {
+    pub fn is(error: &anyhow::Error) -> bool {
+        error.chain().any(|cause| cause.is::<Self>())
+    }
+}
+
 pub struct ServiceClient {
     stream: TcpStream,
     reader: BufReader<TcpStream>,

@@ -173,6 +173,7 @@ $Required = @(
     'runtime\hotkey-recorder.ahk',
     'runtime\action-replay.ahk',
     'runtime\icons\smalltalkai.ico',
+    'runtime\icons\smalltalkai-loaded.ico',
     'runtime\icons\book.ico',
     'runtime\AutoHotkey64.exe',
     'SmallTalkAI.exe',

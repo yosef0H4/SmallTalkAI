@@ -227,6 +227,35 @@ fn worker_exits_after_idle_timeout() {
 }
 
 #[test]
+fn says_when_a_model_comes_into_memory_and_when_it_leaves() {
+    let (tell, told) = std::sync::mpsc::channel();
+    let heard = || told.try_iter().collect::<Vec<bool>>();
+    let grace = Duration::from_millis(300);
+    let mut worker = WorkerSupervisor::new(worker_config(
+        "normal.gguf",
+        Duration::from_millis(20),
+        grace,
+    ));
+    worker.when_loaded(move |loaded| tell.send(loaded).unwrap());
+    worker.transcribe_pcm(1, &[1]).unwrap();
+    assert_eq!(heard(), [true]);
+    worker.transcribe_pcm(2, &[1]).unwrap();
+    assert!(heard().is_empty(), "the same model is still there");
+    thread::sleep(Duration::from_millis(60));
+    assert!(worker.shutdown_if_idle(false).unwrap());
+    assert_eq!(heard(), [false]);
+    worker
+        .replace_config(worker_config("crash.gguf", Duration::from_secs(10), grace))
+        .unwrap();
+    assert!(worker.transcribe_pcm(3, &[1]).is_err());
+    assert_ne!(
+        heard().last(),
+        Some(&true),
+        "a crashed model is not in memory"
+    );
+}
+
+#[test]
 fn active_work_defers_worker_idle_timeout() {
     let mut worker = WorkerSupervisor::new(worker_config(
         "normal.gguf",

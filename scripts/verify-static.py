@@ -48,7 +48,7 @@ def forbid(path: str, *needles: str) -> str:
 required_files = [
     "ahk/smalltalkai.ahk",
     "ahk/lib/Config.ahk", "ahk/lib/Hotkeys.ahk", "ahk/lib/IpcClient.ahk",
-    "ahk/lib/Logging.ahk", "ahk/lib/ProcessSupervisor.ahk",
+    "ahk/lib/Logging.ahk", "ahk/lib/Notices.ahk", "ahk/lib/ProcessSupervisor.ahk",
     "ahk/lib/TabProtocol.ahk", "ahk/lib/Tray.ahk", "ahk/lib/Typist.ahk", "ahk/lib/Utils.ahk",
     "src/bin/smalltalkai_capture/main.rs", "src/bin/smalltalkai_infer.rs", "src/bin/smalltalkai_ctl.rs", "src/bin/smalltalkai_mock_infer.rs",
     "settings/Cargo.toml", "settings/src/main.rs", "settings/src/lib.rs", "settings/src/pages.rs", "settings/src/words.rs",

@@ -1407,6 +1407,10 @@ impl AppConfig {
     pub fn infer_log_path() -> PathBuf {
         Self::logs_dir().join("smalltalkai-infer.log")
     }
+    /// Where the service on Linux says whether a model is in memory, beside its address.
+    pub fn model_memory_path(service_state: &Path) -> PathBuf {
+        service_state.with_file_name("linux-model-loaded")
+    }
     /// Where the running service publishes its address.
     pub fn service_state_path() -> PathBuf {
         Self::state_dir().join(if cfg!(target_os = "linux") {

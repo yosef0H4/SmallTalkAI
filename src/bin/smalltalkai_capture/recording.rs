@@ -18,10 +18,19 @@ pub(crate) struct Recording {
     /// Stop as soon as the speaker has finished instead of at the deadline.
     pub(crate) stop_when_quiet: bool,
     pub(crate) pending_limit_reached: bool,
+    /// The loudest sample so far. A muted microphone sends nothing but zeros.
+    pub(crate) peak: u16,
 }
 
 impl Recording {
+    /// A microphone that works always sends some noise, also in a silent room.
+    pub(crate) fn is_silent(&self) -> bool {
+        self.peak <= 1
+    }
+
     pub(crate) fn append_samples(&mut self, frame: &[i16]) {
+        let loudest = frame.iter().map(|sample| sample.unsigned_abs()).max();
+        self.peak = self.peak.max(loudest.unwrap_or(0));
         let remaining = MAX_PENDING_SAMPLES.saturating_sub(self.samples.len());
         self.samples
             .extend_from_slice(&frame[..remaining.min(frame.len())]);

@@ -15,6 +15,14 @@ tray := TrayController(TrayFixture())
 if !InStr(A_IconFile, "smalltalkai.ico")
     throw Error("SmallTalkAI tray icon was not set",, A_IconFile)
 
+for loaded in [true, false] {
+    tray.SetModel(loaded)
+    if !InStr(A_IconFile, loaded ? "smalltalkai-loaded.ico" : "smalltalkai.ico")
+        throw Error("The tray icon does not say whether a model is loaded",, A_IconFile)
+    if !InStr(A_IconTip, UiText(loaded ? "menu.modelLoaded" : "menu.modelNotLoaded"))
+        throw Error("The tray tip does not say whether a model is loaded",, A_IconTip)
+}
+
 for language in ["en", "ar"] {
     UiSetLanguage(language)
     tray.Rebuild()

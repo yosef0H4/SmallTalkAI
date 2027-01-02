@@ -30,6 +30,8 @@ pub(crate) fn serve_daemon(app: App, no_desktop: bool) -> Result<()> {
     if app.inner.store.load()?.server.enabled {
         if let Err(error) = app.start_server() {
             tracing::error!(%error,"configured headless server could not start");
+            app.set_notice("reader.api_failed".into(), TOLD);
+            app.show_hud();
         }
     }
     let signal_app = app.clone();
@@ -155,6 +157,8 @@ pub(crate) fn serve_daemon(app: App, no_desktop: bool) -> Result<()> {
                 return Err(error);
             }
             tracing::warn!(%error, "API could not start; reader IPC stays available");
+            app.set_notice("reader.api_failed".into(), TOLD);
+            app.show_hud();
         }
     }
     let signal_app = app.clone();

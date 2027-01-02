@@ -1,4 +1,5 @@
 //! Host bridge to the optional reading controller. No inference runs here.
+use crate::common::service_client::Told;
 use anyhow::{Context, Result};
 #[cfg(windows)]
 pub use reader_core::local_client::clipboard_text;
@@ -621,21 +622,18 @@ pub fn hud_text(
                 crate::localization::translate(locale, "reader.waitWindow", &[])
             ));
         } else {
-            let (icon, key) = match notice {
+            let stopped = notice.strip_prefix("Read-along stopped: ");
+            let (icon, key) = match stopped.unwrap_or(notice) {
                 "reader.clipboard_replaced" => ("📋", "reader.clipboard_replaced"),
                 "Text copied" => ("📋", "reader.copied"),
-                "reader.ocr_clipboard_failed" => ("⚠️", "reader.ocr_clipboard_failed"),
                 "reader.ocr_empty" => ("🔍", "reader.ocr_empty"),
-                "reader.ocr_failed" => ("⚠️", "reader.ocr_failed"),
-                "notice.gpuUnavailable" => ("⚠️", "notice.gpuUnavailable"),
+                "reader.nothing_selected" => ("🔍", "reader.nothing_selected"),
+                id if crate::localization::contains(id) => ("⚠️", id),
                 value if value.starts_with("Clipboard listening enabled") => {
                     ("📋", "reader.listening")
                 }
                 value if value.starts_with("Clipboard listening disabled") => {
                     ("📋", "reader.listenerOff")
-                }
-                value if value.starts_with("Clipboard listener stopped") => {
-                    ("⚠️", "reader.listenerStopped")
                 }
                 _ => ("⚠️", "reader.failed"),
             };
@@ -643,10 +641,8 @@ pub fn hud_text(
                 "{icon} {}",
                 crate::localization::translate(locale, key, &[])
             ));
-            if notice.starts_with("Read-along") {
-                if let Some((_, detail)) = notice.split_once(": ") {
-                    lines.push(detail.chars().take(320).collect());
-                }
+            if stopped.is_some() {
+                lines.push(crate::localization::translate(locale, "reader.go_on", &[]));
             }
         }
     }
@@ -832,11 +828,16 @@ mod hud_formatter_tests {
         let text = super::hud_text(&waiting, Locale::En, 0).0;
         assert!(text.contains("Go back to the window you were reading"));
         assert!(!text.contains("Reading failed"));
-        let failed =
-            json!({"notice_text":"Read-along OCR failed: no readable text in the selected region"});
-        assert!(super::hud_text(&failed, Locale::En, 0)
-            .0
-            .contains("no readable text"));
+        let failed = json!({"notice_text":"Read-along stopped: reader.ocr_empty"});
+        let text = super::hud_text(&failed, Locale::En, 0).0;
+        assert!(text.contains("There is no text there"), "{text}");
+        assert!(text.contains("Repeat the last action"), "{text}");
+        for locale in [Locale::En, Locale::Ar] {
+            let silent = json!({"notice_text":"reader.nothing_selected"});
+            let text = super::hud_text(&silent, locale, 0).0;
+            let words = crate::localization::translate(locale, "reader.nothing_selected", &[]);
+            assert!(text.contains(&words), "{text}");
+        }
     }
 
     #[test]
@@ -933,6 +934,14 @@ mod hud_formatter_tests {
         assert!(text.contains("1/6") && !text.contains("[1/6]"), "{text}");
         assert!(text.contains("Next page · ready"), "{text}");
         assert!(!text.contains("queued") && !text.contains("2/8"), "{text}");
+    }
+    #[test]
+    fn a_failure_is_told_once() {
+        let untold = anyhow::anyhow!("the Reader did not answer");
+        assert!(crate::reader::untold_reason(&untold).is_some());
+        let told = anyhow::Error::from(crate::common::service_client::Told("No voice".into()));
+        assert!(crate::reader::untold_reason(&told).is_none());
+        assert!(crate::reader::untold_reason(&anyhow::anyhow!("canceled")).is_none());
     }
     #[test]
     fn retry_notice_displays_attempt_without_failure_label() {
@@ -1058,6 +1067,15 @@ pub fn pause_for_dictation() -> Result<()> {
 pub static WARN: std::sync::OnceLock<Warn> = std::sync::OnceLock::new();
 pub type Warn = Box<dyn Fn(&str) + Send + Sync>;
 
+/// What to tell the user about an action that did not start. Nothing when they know already,
+/// or stopped it themselves.
+pub fn untold_reason(error: &anyhow::Error) -> Option<String> {
+    if Told::is(error) {
+        return None;
+    }
+    reader_core::trouble::of_reading(&format!("{error:#}")).map(crate::localization::tr)
+}
+
 fn preflight(name: &str) -> Result<bool> {
     use reader_core::routing::{Feature, SelectionMode};
     let config = match name {
@@ -1067,7 +1085,7 @@ fn preflight(name: &str) -> Result<bool> {
     };
     let features: &[Feature] = match name {
         "copy_region" => &[Feature::Ocr],
-        "read_region" => &[Feature::Ocr, Feature::Tts],
+        "read_region" | "read_along" => &[Feature::Ocr, Feature::Tts],
         "read_text" | "read_selection" | "read_clipboard" | "listen_clipboard" | "say"
         | "live_talk" => &[Feature::Tts],
         _ => return Ok(true),
@@ -1156,10 +1174,10 @@ fn preflight(name: &str) -> Result<bool> {
             }
             if let Some(warn) = WARN.get() {
                 warn(&message);
-                anyhow::bail!("{message}");
+                return Err(Told(message).into());
             }
             // The app has the only tooltip. Without the app the caller still gets the error.
-            let _ = crate::common::service_client::request(
+            let told = crate::common::service_client::request(
                 &crate::config::AppConfig::service_state_path(),
                 crate::common::shell_protocol::ShellCommand::ShowNotice {
                     level: crate::common::shell_protocol::NoticeLevel::Warning,
@@ -1167,6 +1185,9 @@ fn preflight(name: &str) -> Result<bool> {
                 },
                 Duration::from_secs(2),
             );
+            if told.is_ok() {
+                return Err(Told(message).into());
+            }
             anyhow::bail!("{message}");
         }
     }

@@ -97,6 +97,8 @@ enum BackgroundResult {
         session_id: u64,
         result: Result<String, String>,
         screen_context: Option<cleanup::CleanupImage>,
+        /// The microphone sent nothing but zeros.
+        silent: bool,
     },
     CleanupFinished {
         generation: u64,
@@ -107,6 +109,10 @@ enum BackgroundResult {
     ModelUnloaded {
         result: Result<(), String>,
     },
+    /// A model of dictation, subtitles or live talking is in memory now, or no longer.
+    InMemory(bool),
+    /// The same for the voices and the OCR of the Reader.
+    ReaderMemory(bool),
     WorkerConfigReplaced {
         result: Result<(), String>,
     },
@@ -191,6 +197,7 @@ struct ControlContext<'a> {
     last_delivery: &'a mut LastDeliveryCache,
     shutting_down: &'a mut bool,
     subtitles: &'a mut Listening,
+    in_memory: &'a mut ModelsInMemory,
 }
 
 struct BackgroundContext<'a> {
@@ -210,6 +217,7 @@ struct BackgroundContext<'a> {
     delivering: &'a mut HashSet<u64>,
     cancel_generation: &'a AtomicU64,
     subtitles: &'a mut Listening,
+    in_memory: &'a mut ModelsInMemory,
 }
 
 /// A client that asked for events before there were any. Holding its reply lets it
@@ -300,7 +308,14 @@ fn main() -> Result<()> {
     }
     let mut capture_gain = config.audio.gain;
 
-    let supervisor = WorkerSupervisor::new(idle_worker_config(&config)?);
+    let (background_tx, background_rx) = unbounded::<BackgroundResult>();
+    let mut supervisor = WorkerSupervisor::new(idle_worker_config(&config)?);
+    supervisor.when_loaded({
+        let tx = background_tx.clone();
+        move |loaded| {
+            let _ = tx.send(BackgroundResult::InMemory(loaded));
+        }
+    });
     let worker_pid = supervisor.pid_tracker();
     let watchdog = supervisor.watchdog();
     let worker = Arc::new(Mutex::new(supervisor));
@@ -335,7 +350,6 @@ fn main() -> Result<()> {
     tracing::info!(address = %server.address, state_file = %state_file.display(), "capture service ready");
     smalltalkai::vr::follow(None, &config.vr);
 
-    let (background_tx, background_rx) = unbounded::<BackgroundResult>();
     let mut events = EventBuffer::default();
     let mut downloads = Downloads::new({
         let tx = background_tx.clone();
@@ -376,6 +390,9 @@ fn main() -> Result<()> {
     let mut last_delivery = LastDeliveryCache::default();
     let mut shutting_down = false;
     let mut subtitles = Listening::default();
+    let mut in_memory = ModelsInMemory::new(
+        cfg!(target_os = "linux").then(|| AppConfig::model_memory_path(&state_file)),
+    );
     let mut preferred_detected_notice_sent = false;
     let mut device_recovery: Option<DeviceRecovery> = None;
     let mut watchdog_countdown: Option<u64> = None;
@@ -422,6 +439,7 @@ fn main() -> Result<()> {
                         last_delivery: &mut last_delivery,
                         shutting_down: &mut shutting_down,
                         subtitles: &mut subtitles,
+                        in_memory: &mut in_memory,
                     });
                 }
             },
@@ -432,9 +450,8 @@ fn main() -> Result<()> {
                     recording.pending_limit_reached = true;
                     let notice = "notice.recordingBufferFull";
                     events.push(notice_event_for_session(NoticeLevel::Warning, notice, recording.session_id));
-                    if recording.preview {
-                        overlay.notify_warning(tr(notice), Duration::from_secs(3));
-                    } else {
+                    overlay.notify_warning(tr(notice), Duration::from_secs(5));
+                    if !recording.preview {
                         recording.stop_deadline = Some(Instant::now());
                     }
                 }
@@ -480,6 +497,7 @@ fn main() -> Result<()> {
                     delivering: &mut delivering,
                     cancel_generation: &cancel_generation,
                     subtitles: &mut subtitles,
+                    in_memory: &mut in_memory,
                 });
                 if reload_config {
                     match AppConfig::load() {
@@ -501,7 +519,12 @@ fn main() -> Result<()> {
                     continue;
                 }
                 let response_written = request.response_written;
-                let response = handle_control(request.command, ControlContext {
+                let starts = matches!(
+                    request.command,
+                    ShellCommand::StartRecording { preview_language: None, .. }
+                );
+                let stops = matches!(request.command, ShellCommand::StopRecording { .. });
+                let mut response = handle_control(request.command, ControlContext {
                     config: &mut config,
                     worker: &worker,
                     worker_pid: &worker_pid,
@@ -524,7 +547,12 @@ fn main() -> Result<()> {
                     last_delivery: &mut last_delivery,
                     shutting_down: &mut shutting_down,
                     subtitles: &mut subtitles,
+                    in_memory: &mut in_memory,
                 });
+                if starts || stops {
+                    // A second stop is no news: the recording ended by itself before the keys did.
+                    tell_refusal(stops, &overlay, &mut response);
+                }
                 let _ = request.reply.send(response);
                 if shutting_down {
                     let _ = response_written.recv_timeout(Duration::from_secs(5));
@@ -561,6 +589,7 @@ fn main() -> Result<()> {
                         last_delivery: &mut last_delivery,
                         shutting_down: &mut shutting_down,
                         subtitles: &mut subtitles,
+                        in_memory: &mut in_memory,
                     });
                 }
                 if active.is_none() {

@@ -158,7 +158,7 @@ class TalkActivity : Activity() {
             audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_SAME, AudioManager.FLAG_SHOW_UI)
         Speaker.read(applicationContext, text, say = true) { failure ->
             val next = if (failure == null) waiting.removeFirstOrNull() else null
-            if (failure != null && failure != "cancelled") problem = failure
+            if (failure != null && failure != "cancelled") problem = Strings(this).readingError(failure)
             if (next != null) start(next) else {
                 waiting.clear()
                 audio.abandonAudioFocusRequest(focus)
@@ -194,7 +194,7 @@ class TalkActivity : Activity() {
         stop.isEnabled = talking
         stop.setImageDrawable(Glyph(this, R.drawable.key_stop, if (talking) ui.palette.red else ui.palette.off, 24))
         val note = when {
-            problem.isNotEmpty() -> ui.t("say.failed") + ". " + problem
+            problem.isNotEmpty() -> problem
             !Prefs(this).canRead(say = true) -> ui.t("android.reader.noVoice")
             audio.getStreamVolume(AudioManager.STREAM_MUSIC) == 0 -> ui.t("android.talk.silent")
             talking && Speaker.state == Speaker.State.PREPARING -> ui.t("android.reader.preparing")
@@ -413,7 +413,10 @@ class TalkActivity : Activity() {
     /** Adds, changes or deletes a sentence. Returns its place, to bring it back there. */
     private fun change(old: String, new: String, at: Int?): Int? {
         val place = runCatching { Native.ask("say-change", JSONObject().put("old", old).put("new", new).put("at", at)).getInt("ok") }
-            .onFailure { problem = it.message.orEmpty() }.getOrNull()
+            .onFailure {
+                Log.add(this, "Saving a sentence failed: ${it.message}")
+                problem = ui.t("notice.deliveryFailed")
+            }.getOrNull()
         Prefs(this).file.reload(force = true)
         TalkWidget.refresh(this)
         fill()

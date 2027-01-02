@@ -10,8 +10,11 @@ import android.os.PowerManager
 import android.os.SystemClock
 import kotlin.math.sqrt
 
-/** 16 kHz mono PCM capture. [onLevel] receives 0..1 loudness from the audio thread. */
-class Recorder(private val onLevel: (Float) -> Unit) {
+/**
+ * 16 kHz mono PCM capture. [onLevel] receives 0..1 loudness from the audio thread. [onEnded] hears of a recording
+ * that ended by itself: true when it is as long as it may be, false when the microphone went away.
+ */
+class Recorder(private val onEnded: (Boolean) -> Unit = {}, private val onLevel: (Float) -> Unit) {
     companion object {
         const val RATE = 16_000
         private const val CHUNK = RATE / 50 // 20 ms
@@ -96,6 +99,7 @@ class Recorder(private val onLevel: (Float) -> Unit) {
         val chunk = ShortArray(CHUNK)
         var level = 0f
         var touchAt = 0L
+        var wasFull = false
         try {
             while (running) {
                 val now = SystemClock.elapsedRealtime()
@@ -107,16 +111,26 @@ class Recorder(private val onLevel: (Float) -> Unit) {
                     }
                 }
                 val read = record.read(chunk, 0, CHUNK)
-                if (read <= 0) continue
+                if (read < 0) {
+                    // Another app or the system took the microphone. It does not come back by itself.
+                    if (running) onEnded(false)
+                    break
+                }
+                if (read == 0) continue
                 if (gain != 1f) for (i in 0 until read) chunk[i] = (chunk[i] * gain).toInt().coerceIn(-32768, 32767).toShort()
                 var sum = 0.0
-                synchronized(lock) {
+                val full = synchronized(lock) {
                     if (size + read > buffer.size && buffer.size < MAX_SAMPLES) {
                         buffer = buffer.copyOf(minOf(MAX_SAMPLES, buffer.size * 2))
                     }
                     val take = minOf(read, buffer.size - size)
                     System.arraycopy(chunk, 0, buffer, size, take)
                     size += take
+                    take < read
+                }
+                if (full && !wasFull) {
+                    wasFull = true
+                    onEnded(true)
                 }
                 for (i in 0 until read) sum += chunk[i].toDouble() * chunk[i]
                 level = Native.meterLevel((sqrt(sum / read) / 32768.0).toFloat(), level)

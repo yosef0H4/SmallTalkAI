@@ -20,6 +20,7 @@ fn test_recording(session_id: u64) -> Recording {
         countdown_shown: None,
         stop_when_quiet: false,
         pending_limit_reached: false,
+        peak: 0,
     }
 }
 
@@ -27,11 +28,14 @@ fn test_recording(session_id: u64) -> Recording {
 fn a_model_for_every_language_is_announced_in_whole_words() {
     assert_eq!(
         speech_lifecycle_notice("ready", "en-US"),
-        "English is ready"
+        "English model loaded"
     );
     for language in ["", "auto"] {
-        assert_eq!(speech_lifecycle_notice("loading", language), "Loading…");
-        assert_eq!(speech_lifecycle_notice("ready", language), "Ready");
+        assert_eq!(
+            speech_lifecycle_notice("loading", language),
+            "Loading the model…"
+        );
+        assert_eq!(speech_lifecycle_notice("ready", language), "Model loaded");
     }
 }
 
@@ -363,6 +367,42 @@ fn cleanup_failures_explain_the_actionable_reason() {
         cleanup_failure_notice("cleanup output reached the configured token limit", 30_000)
             .contains("too long for the AI")
     );
+}
+
+#[test]
+fn a_failed_dictation_names_the_reason() {
+    for (error, id) in [
+        (
+            "gpu_unavailable: Vulkan could not initialize",
+            "notice.gpuUnavailable",
+        ),
+        ("ggml: failed to allocate buffer", "notice.outOfMemory"),
+        ("the engine returned null", "notice.engineFailed"),
+        (
+            "remote STT failed; remote STT returned HTTP 401",
+            "notice.serverKey",
+        ),
+        (
+            "remote STT failed; error trying to connect",
+            "notice.serverUnreachable",
+        ),
+        (
+            "remote STT failed: HTTP 401; local STT fallback failed: broken",
+            "notice.engineFailed",
+        ),
+    ] {
+        assert_eq!(dictation_failure_id(error), id, "{error}");
+        assert!(smalltalkai::localization::contains(id));
+    }
+}
+
+#[test]
+fn a_muted_microphone_is_not_a_quiet_room() {
+    let mut recording = test_recording(1);
+    recording.append_samples(&[0; 1600]);
+    assert!(recording.is_silent());
+    recording.append_samples(&[0, -3, 2, 0]);
+    assert!(!recording.is_silent());
 }
 
 #[test]

@@ -154,16 +154,37 @@ pub(crate) fn dispatch_shortcut_activation(id: String) {
         };
         std::thread::spawn(move || {
             if let Err(error) = retry_delivery_with_release(Some(released)) {
-                eprintln!("[{APP}] retry shortcut failed: {error:#}");
+                tell_failure("retry shortcut", "notice.retryFailed", &error);
             }
         });
         return;
     }
     std::thread::spawn(move || {
         if let Err(error) = handle_portal_activation(&id) {
-            eprintln!("[{APP}] shortcut {id} failed: {error:#}");
+            tell_failure(
+                &format!("shortcut {id}"),
+                failed_action(&id, &error),
+                &error,
+            );
         }
     });
+}
+
+/// What to say when this shortcut or tray item did nothing.
+#[cfg(target_os = "linux")]
+pub(crate) fn failed_action(id: &str, error: &anyhow::Error) -> &'static str {
+    match id {
+        "record" => "notice.recordingFailed",
+        "retry" => "notice.retryFailed",
+        "delivery" | "cleanup" => "notice.deliveryFailed",
+        id if id.starts_with("read") || id.starts_with("phrase_") => {
+            reader_core::trouble::of_reading(&format!("{error:#}")).unwrap_or("notice.cancelled")
+        }
+        "copy-region" | "copy_region" | "listen-clipboard" => {
+            reader_core::trouble::of_reading(&format!("{error:#}")).unwrap_or("notice.cancelled")
+        }
+        _ => "notice.actionFailed",
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -185,7 +206,7 @@ pub(crate) fn dispatch_shortcut_deactivation(id: String) {
     }
     std::thread::spawn(move || {
         if let Err(error) = handle_portal_deactivation(&id) {
-            eprintln!("[{APP}] shortcut release {id} failed: {error:#}");
+            tell_failure("shortcut release", "notice.recordingFailed", &error);
         }
     });
 }
@@ -193,11 +214,13 @@ pub(crate) fn dispatch_shortcut_deactivation(id: String) {
 /// A desktop that runs commands for keys tells nothing about letting go of them.
 #[cfg(target_os = "linux")]
 pub(crate) fn run_shortcut(id: &str) -> Result<()> {
-    match id {
+    let result = match id {
         "record" => toggle_recording(RecordingSource::Hotkey, 90.0, false),
         "retry" => retry_delivery(),
         id => handle_portal_activation(id),
-    }
+    };
+    // Nobody sees what a command started by a key writes.
+    result.inspect_err(|error| tell_failure(id, failed_action(id, error), error))
 }
 
 #[cfg(target_os = "linux")]
@@ -384,6 +407,14 @@ pub(crate) fn toggle_linux_cleanup() -> Result<()> {
         Ok(config.cleanup.enabled)
     })?;
     service_request(ShellCommand::ReloadConfig, QUICK)?;
+    shell_notice(
+        if enabled {
+            "notice.cleanupOn"
+        } else {
+            "notice.cleanupOff"
+        },
+        false,
+    );
     println!(
         "[{APP}] AI cleanup {}",
         if enabled { "enabled" } else { "disabled" }

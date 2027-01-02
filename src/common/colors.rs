@@ -67,6 +67,21 @@ pub const ON_BLUE: u32 = 0xFFFDF6;
 pub const ON_THUMB: u32 = 0x17161F;
 /// Behind something that throws away.
 pub const RED: u32 = 0xB8444E;
+/// The dot that says a model is in memory, on a light and on a dark surface.
+pub const LOADED: u32 = 0x1F8A43;
+pub const LOADED_ON_DARK: u32 = 0x4CC36F;
+
+/// How much of pixel (`x`, `y`) of an app icon of `size` pixels the dot covers, and how much the
+/// dot together with the gap around it, both 0 to 1. The tray icons of both desktops and the
+/// tooltip have the same one.
+pub fn loaded_dot(x: i32, y: i32, size: i32) -> (f32, f32) {
+    let size = size as f32;
+    let (radius, gap) = (size * 0.21, size * 0.07);
+    let center = size - radius;
+    let distance = (x as f32 + 0.5 - center).hypot(y as f32 + 0.5 - center);
+    let covered = |radius: f32| (radius - distance + 0.5).clamp(0.0, 1.0);
+    (covered(radius), covered(radius + gap))
+}
 
 #[cfg(test)]
 mod tests {
@@ -79,7 +94,11 @@ mod tests {
             env!("CARGO_MANIFEST_DIR"),
             "/android/app/src/main/java/ai/smalltalk/android/Theme.kt"
         ));
-        for (name, colors) in [("light", LIGHT), ("dark", DARK), ("oled", OLED)] {
+        for (name, colors, loaded) in [
+            ("light", LIGHT, LOADED),
+            ("dark", DARK, LOADED_ON_DARK),
+            ("oled", OLED, LOADED_ON_DARK),
+        ] {
             let start = kotlin.find(&format!("val {name} = Palette(")).unwrap();
             let palette = &kotlin[start..];
             for (part, color) in [
@@ -92,6 +111,7 @@ mod tests {
                 ("ink", colors.ink),
                 ("blue", colors.blue),
                 ("thumb", colors.thumb),
+                ("loaded", loaded),
             ] {
                 let marker = format!(" {part} = c(0x");
                 let at = palette.find(&marker).unwrap() + marker.len();

@@ -9,6 +9,7 @@
 #Include lib\Logging.ahk
 #Include lib\Config.ahk
 #Include lib\IpcClient.ahk
+#Include lib\Notices.ahk
 #Include lib\ProcessSupervisor.ahk
 #Include lib\Hotkeys.ahk
 #Include lib\TextTransform.ahk
@@ -34,10 +35,11 @@ class SmallTalkAIShell {
         this.sessions := Map()
         this.pendingStarts := Map()
         this.pendingStops := Map()
-        this.supervisor := ProcessSupervisor(this.captureExe, this.ctlExe, this.config, this.logger, ObjBindMethod(this, "OnServiceRestart"))
+        this.supervisor := ProcessSupervisor(this.captureExe, this.ctlExe, this.config, this.logger, ObjBindMethod(this, "OnServiceRestart"), ObjBindMethod(this, "OnServiceFailing"))
         this.ipc := IpcClient(this.ctlExe, this.supervisor.stateFile, this.supervisor.token, ObjBindMethod(this, "HandleServiceEvent"), this.logger)
         this.supervisor.AttachIpc(this.ipc)
-        this.typist := Typist(this.logger, ObjBindMethod(this, "Notice"), ObjBindMethod(this, "DeliveryFinished"), ObjBindMethod(this, "DeliveryProgress"))
+        this.notices := Notices(this.ipc, this.logger)
+        this.typist := Typist(this.logger, ObjBindMethod(this, "DeliveryProblem"), ObjBindMethod(this, "DeliveryFinished"), ObjBindMethod(this, "DeliveryProgress"))
         this.capsController := CapsLockTapController(this.logger)
         this.hotkeys := HotkeyManager(ObjBindMethod(this, "RecordDown"), ObjBindMethod(this, "RecordUp"), this.logger, this.capsController)
         this.cancelHotkey := HotkeyManager(ObjBindMethod(this, "CancelAll"), ObjBindMethod(this, "NoopHotkeyUp"), this.logger, this.capsController)
@@ -101,6 +103,8 @@ class SmallTalkAIShell {
             this.capsController.ShowHint()
         else if this.ipc.ready
             this.ipc.CallService("show-shortcuts")
+        else
+            this.Tell("notice.audioNotReady", "warning")
     }
 
     ; The service shows in its tooltip what went wrong.
@@ -108,7 +112,7 @@ class SmallTalkAIShell {
         if this.ipc.ready
             this.ipc.CallService(command)
         else
-            this.Notice(UiText("notice.audioNotReady"), "warning")
+            this.Tell("notice.audioNotReady", "warning")
     }
 
     ReaderAction(action, *) {
@@ -117,8 +121,10 @@ class SmallTalkAIShell {
         if this.ipc.SendLinked("reader-action " . action)
             return
         try Run(SmallTalkAIQuote(this.ctlExe) . " reader-action " . action, A_ScriptDir, "Hide")
-        catch Error as err
+        catch Error as err {
             this.logger.Write("error", "reading action failed: " . err.Message)
+            this.Tell("notice.actionFailed", "error")
+        }
     }
 
     RecordDown() {
@@ -127,7 +133,7 @@ class SmallTalkAIShell {
             return
         }
         if !this.ipc.ready {
-            this.Notice(UiText("notice.audioNotReady"), "warning")
+            this.Tell("notice.audioNotReady", "warning")
             return
         }
         ; Only for the picture of the window, when that is on.
@@ -156,7 +162,7 @@ class SmallTalkAIShell {
         }
         if !response["ok"] {
             this.logger.Write("error", "recording start rejected: " . response["message"], session)
-            this.Notice(UiText("notice.recordingRejected"), "error")
+            this.TellUntold(response, "notice.recordingRejected")
             this.ipc.CallService("stop-recording --session-id " . session)
             if this.activeRecordingSession = session
                 this.activeRecordingSession := 0
@@ -194,7 +200,7 @@ class SmallTalkAIShell {
         if response["ok"]
             return
         this.logger.Write("error", "recording stop rejected: " . response["message"], session)
-        this.Notice(UiText("notice.recordingFailed"), "error")
+        this.TellUntold(response, "notice.recordingFailed")
         if this.sessions.Has(session)
             this.sessions.Delete(session)
     }
@@ -202,7 +208,7 @@ class SmallTalkAIShell {
     CancelSupersededShellWork() {
         hadOlderWork := this.sessions.Count || this.pendingStarts.Count || this.pendingStops.Count || this.typist.active || this.typist.queue.Length
         if this.typist.active || this.typist.queue.Length
-            this.typist.Cancel("text delivery superseded by newer recording", false)
+            this.typist.Cancel("text delivery superseded by newer recording")
         if hadOlderWork
             this.logger.Write("info", "new recording cleared older shell work")
         this.sessions := Map()
@@ -249,6 +255,8 @@ class SmallTalkAIShell {
                 this.Notice(event["text"], event["level"])
                 if session && this.sessions.Has(session) && SmallTalkAINoticeEndsSession(event)
                     this.sessions.Delete(session)
+            case "model_memory":
+                this.tray.SetModel(event["values"].Has("loaded") && SmallTalkAIBool(event["values"]["loaded"]))
             case "configuration_reloaded":
                 this.ApplyReloadedConfig()
             default:
@@ -268,22 +276,50 @@ class SmallTalkAIShell {
     }
     OnServiceRestart() {
         hadActive := this.activeRecordingSession || this.sessions.Count || this.typist.active || this.typist.queue.Length
-        this.typist.Cancel("recording cancelled: audio service restarted", false)
+        this.typist.Cancel("recording cancelled: audio service restarted")
         if this.activeRecordingSession
             this.logger.Write("warning", "recording cancelled: audio service restarted", this.activeRecordingSession)
         this.activeRecordingSession := 0
         this.sessions := Map()
         this.pendingStarts := Map()
         this.pendingStops := Map()
-        this.Notice(hadActive ? UiText("notice.audioRestartCancelled") : UiText("notice.audioRestarting"), hadActive ? "warning" : "info")
+        ; Its models went with it.
+        this.tray.SetModel(false)
+        if hadActive
+            this.Tell("notice.audioRestartCancelled", "warning")
+        else
+            this.logger.Write("info", "audio service restarts while nothing runs")
+        return hadActive
+    }
+
+    ; It ended again and again before it was ready.
+    OnServiceFailing() {
+        this.Tell("notice.cannotStart", "error")
     }
 
     TransformTranscript(text) {
         return SmallTalkAITransformTranscript(text, this.config.Bool("remove_punctuation"), this.config.Bool("lowercase_output"), this.config.Bool("capitalize_i"))
     }
 
+    ; For what the service says: it has already shown that in its tooltip.
     Notice(text, level := "info") {
         this.logger.Write(level, text)
+    }
+
+    ; For what only the shell knows.
+    Tell(id, level := "info", args := "") {
+        this.notices.Tell(UiText(id, IsObject(args) ? args : Map()), level)
+    }
+
+    ; The service tells why it refused. Only when it did not answer is there something left to say.
+    TellUntold(response, id) {
+        if !response["values"].Has("told")
+            this.Tell(id, "error")
+    }
+
+    ; Why a text did not arrive.
+    DeliveryProblem(id, args) {
+        this.Tell(id, "warning", args)
     }
 
     OpenSettings(*) {
@@ -318,20 +354,22 @@ class SmallTalkAIShell {
 
     RetryLastDelivery() {
         this.retryShortcutHeld := true
-        if !this.config.Bool("hotkey_enabled", true)
+        if !this.config.Bool("hotkey_enabled", true) {
+            this.Tell("notice.retryDisabled")
             return
+        }
         this.ipc.CallService("reader-action repeat_if_newer --since-ms " . this.lastDeliveryAt, ObjBindMethod(this, "RepeatResolved", this.lastDeliveryText))
     }
 
     RepeatResolved(text, response) {
         if !response["ok"] {
-            this.Notice(UiText("notice.retryFailed"), "warning")
+            this.TellUntold(response, "notice.retryFailed")
             return
         }
         if response["message"] = "reader_repeated"
             return
         if text = "" {
-            this.Notice(UiText("notice.retryEmpty"), "info")
+            this.Tell("notice.retryEmpty")
             return
         }
         if !this.config.Bool("hotkey_enabled", true)
@@ -343,14 +381,20 @@ class SmallTalkAIShell {
     }
 
     RetryCancelled(session, text, response) {
-        if !response["ok"] || session != this.sessionId
+        if session != this.sessionId
             return
+        if !response["ok"] {
+            this.TellUntold(response, "notice.retryFailed")
+            return
+        }
         this.ipc.CallService("begin-delivery --session-id " . session, ObjBindMethod(this, "RetryStarted", session, text))
     }
 
     RetryStarted(session, text, response) {
-        if !response["ok"]
+        if !response["ok"] {
+            this.TellUntold(response, "notice.retryFailed")
             return
+        }
         if session != this.sessionId {
             this.DeliveryFinished(session)
             return
@@ -370,7 +414,7 @@ class SmallTalkAIShell {
     CancelAllWithCallback(callback := "") {
         hadActive := this.activeRecordingSession || this.sessions.Count || this.pendingStarts.Count || this.pendingStops.Count || this.typist.active || this.typist.queue.Length
         if this.typist.active || this.typist.queue.Length
-            this.typist.Cancel("text delivery cancelled by global cancel", false)
+            this.typist.Cancel("text delivery cancelled by global cancel")
         if this.activeRecordingSession
             this.logger.Write("warning", "recording cancelled by global cancel", this.activeRecordingSession)
         this.activeRecordingSession := 0
@@ -402,7 +446,7 @@ class SmallTalkAIShell {
             this.logger.Write("info", "delivery mode toggled mode=" . next)
         } catch Error as err {
             this.logger.Write("error", "delivery mode toggle failed: " . err.Message)
-            this.Notice(UiText("notice.deliveryFailed"), "error")
+            this.Tell("notice.deliveryFailed", "error")
         }
     }
 
@@ -415,8 +459,7 @@ class SmallTalkAIShell {
             "paste_ctrl_shift_v", UiText("delivery.paste_ctrl_shift_v"),
             "paste_ctrl_v", UiText("delivery.paste_ctrl_v")
         )
-        message := UiText("notice.delivery", Map("mode", labels.Has(mode) ? labels[mode] : mode))
-        this.ipc.CallService("notice --level info --text " . SmallTalkAIQuote(message))
+        this.Tell("notice.delivery", "info", Map("mode", labels.Has(mode) ? labels[mode] : mode))
     }
 
     ToggleHotkey(*) {
@@ -428,7 +471,7 @@ class SmallTalkAIShell {
             this.hotkeys.SetEnabled(enabled)
             this.tray.Rebuild()
             this.logger.Write("info", "hotkey enabled=" . SmallTalkAIBoolText(enabled))
-            this.Notice(enabled ? UiText("notice.hotkeyOn") : UiText("notice.hotkeyOff"))
+            this.Tell(enabled ? "notice.hotkeyOn" : "notice.hotkeyOff")
         } catch Error as err {
             MsgBox(err.Message, UiText("error.settings"), "Iconx")
         }
@@ -440,11 +483,11 @@ class SmallTalkAIShell {
         try {
             this.config.SaveSync()
             this.PublishRuntimeConfigChange()
-            this.ipc.CallService("notice --level info --text " . SmallTalkAIQuote(UiText(enabled ? "notice.cleanupOn" : "notice.cleanupOff")))
+            this.Tell(enabled ? "notice.cleanupOn" : "notice.cleanupOff")
             this.logger.Write("info", "AI cleanup toggled enabled=" . SmallTalkAIBoolText(enabled))
         } catch Error as err {
             this.logger.Write("error", "AI cleanup toggle failed: " . err.Message)
-            this.Notice(UiText("notice.cleanupToggleFailed"), "error")
+            this.Tell("notice.cleanupToggleFailed", "error")
         }
     }
 
@@ -478,7 +521,7 @@ class SmallTalkAIShell {
             this.logger.Write("info", "settings applied from config reload")
         } catch Error as err {
             this.logger.Write("error", "settings apply failed: " . err.Message)
-            this.Notice(UiText("notice.hotkeyReloadFailed"), "error")
+            this.Tell("notice.hotkeyReloadFailed", "error")
         }
     }
 
@@ -497,7 +540,11 @@ class SmallTalkAIShell {
 
     ReloadServiceComplete(response) {
         if !response["ok"] {
-            this.Notice(UiText("notice.settingsReloadFailed"), "error")
+            ; In the words of the service, which may say the same about the same file.
+            if this.ipc.ready
+                this.notices.Tell(UiText("notice.settingsMistake") . "`n" . response["message"], "warning")
+            else
+                this.Tell("notice.settingsReloadFailed", "error")
             this.logger.Write("error", "service config reload failed: " . response["message"])
             return
         }
@@ -506,8 +553,10 @@ class SmallTalkAIShell {
     }
 
     RestartAudioService(*) {
-        this.OnServiceRestart()
+        ; First, so that the shell shows the message itself: the service is on its way out.
         this.supervisor.Restart()
+        if !this.OnServiceRestart()
+            this.Tell("notice.audioRestarting")
     }
 
     ReloadApp(*) {
@@ -558,7 +607,7 @@ class SmallTalkAIShell {
 
     OnExit(reason, code) {
         this.logger.Write("info", "shell stop reason=" . reason . " code=" . code)
-        this.typist.Cancel("shell exiting", false)
+        this.typist.Cancel("shell exiting")
         this.hotkeys.DisableBindings()
         this.cancelHotkey.DisableBindings()
         this.deliveryToggleHotkey.DisableBindings()

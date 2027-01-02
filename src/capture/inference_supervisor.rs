@@ -136,8 +136,12 @@ pub struct WorkerSupervisor {
     worker: Option<WorkerHandle>,
     policy: LifecyclePolicy,
     pid_tracker: Arc<AtomicU32>,
+    loaded: bool,
+    on_loaded: Option<OnLoaded>,
     watchdog: Arc<Watchdog>,
 }
+/// Hears whether the model is in memory now, each time that changes.
+pub type OnLoaded = Box<dyn Fn(bool) + Send>;
 struct WorkerHandle {
     child: Child,
     stdin: ChildStdin,
@@ -153,6 +157,8 @@ impl WorkerSupervisor {
             worker: None,
             policy: LifecyclePolicy::default(),
             pid_tracker: Arc::new(AtomicU32::new(0)),
+            loaded: false,
+            on_loaded: None,
         }
     }
     /// Shared with the capture loop so it can show the countdown without taking the worker lock.
@@ -186,6 +192,9 @@ impl WorkerSupervisor {
     }
     pub fn pid_tracker(&self) -> Arc<AtomicU32> {
         Arc::clone(&self.pid_tracker)
+    }
+    pub fn when_loaded(&mut self, tell: impl Fn(bool) + Send + 'static) {
+        self.on_loaded = Some(Box::new(tell));
     }
     pub fn worker_pid(&self) -> Option<u32> {
         nonzero_pid(&self.pid_tracker)
@@ -276,9 +285,7 @@ impl WorkerSupervisor {
                 }
             })
             .inspect_err(|_| self.discard_crashed_worker())?;
-        if let Some(worker) = self.worker.as_mut() {
-            worker.ready = true;
-        }
+        self.mark_ready();
         self.policy.last_used = Some(Instant::now());
         Ok(true)
     }
@@ -332,7 +339,7 @@ impl WorkerSupervisor {
                 guard.finished();
                 let text = frame.body_as_text()?;
                 // Successful real inference has already primed the engine.
-                self.worker.as_mut().unwrap().ready = true;
+                self.mark_ready();
                 Ok(text)
             }
             MessageType::Error => anyhow::bail!(frame.body_as_text()?),
@@ -365,14 +372,22 @@ impl WorkerSupervisor {
             MessageType::Transcript => {
                 guard.finished();
                 let said = serde_json::from_str(&frame.body_as_text()?)?;
-                self.worker.as_mut().unwrap().ready = true;
+                self.mark_ready();
                 Ok(said)
             }
             MessageType::Error => anyhow::bail!(frame.body_as_text()?),
             other => anyhow::bail!("unexpected answer to a file: {other:?}"),
         }
     }
+    /// True when the model left memory: unused for long enough, or its program ended by itself.
     pub fn shutdown_if_idle(&mut self, busy: bool) -> Result<bool> {
+        if let Some(worker) = self.worker.as_mut() {
+            if let Some(status) = worker.child.try_wait()? {
+                tracing::warn!(%status, "inference worker ended while nobody used it");
+                self.discard_crashed_worker();
+                return Ok(true);
+            }
+        }
         if busy {
             self.policy.defer_idle_shutdown(Instant::now());
             return Ok(false);
@@ -574,8 +589,22 @@ impl WorkerSupervisor {
         }
         self.mark_stopped();
     }
+    fn mark_ready(&mut self) {
+        if let Some(worker) = self.worker.as_mut() {
+            worker.ready = true;
+            self.set_loaded(true);
+        }
+    }
+    fn set_loaded(&mut self, loaded: bool) {
+        if std::mem::replace(&mut self.loaded, loaded) != loaded {
+            if let Some(tell) = &self.on_loaded {
+                tell(loaded);
+            }
+        }
+    }
     fn mark_stopped(&mut self) {
         self.policy.stopped();
+        self.set_loaded(false);
         self.pid_tracker.store(0, Ordering::SeqCst);
     }
 }

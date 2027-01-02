@@ -35,6 +35,8 @@ pub enum News {
     Locked,
     /// The subtitles ended by themselves.
     Failed(String),
+    /// Whether the model is in memory now.
+    InMemory(bool),
 }
 
 /// The window with the words. There is none while the user does not want to see their own.
@@ -130,12 +132,15 @@ impl Subtitles {
     ) -> Result<Self> {
         let ended = Arc::new(AtomicBool::new(false));
         let over = Arc::clone(&ended);
+        // Also after the end, or the app would think that the model is still there.
+        let memory = news.clone();
         let news = move |told| {
             if !over.load(Ordering::Acquire) {
                 news(told);
             }
         };
-        let worker = WorkerSupervisor::new(worker_config(words, config)?);
+        let mut worker = WorkerSupervisor::new(worker_config(words, config)?);
+        worker.when_loaded(move |loaded| memory(News::InMemory(loaded)));
         let worker_pid = worker.pid_tracker();
         let screen = Arc::new(Screen {
             words,
@@ -155,13 +160,15 @@ impl Subtitles {
             shown: Caption::default(),
             session: 0,
             missing: std::cell::Cell::new(false),
+            unheard: std::cell::Cell::new(0),
         };
         std::thread::Builder::new()
             .name("subtitles".into())
             .spawn(move || {
                 if let Err(error) = running.run(&receiver, &news) {
-                    tracing::warn!(%error, ?words, "subtitles ended");
-                    news(News::Failed(format!("{error:#}")));
+                    tracing::warn!(error = %format!("{error:#}"), ?words, "subtitles ended");
+                    // The outermost one is for people. What is below it is in the log.
+                    news(News::Failed(error.to_string()));
                 }
                 let _ = finished_tx.send(());
             })?;
@@ -258,6 +265,8 @@ struct Running {
     session: u64,
     /// Whether the user knows that the chosen microphone is gone.
     missing: std::cell::Cell<bool>,
+    /// Failed tries in a row to open the sound.
+    unheard: std::cell::Cell<u8>,
 }
 impl Running {
     fn show(&mut self, caption: Caption) {
@@ -482,10 +491,18 @@ impl Running {
             }
             Ok(handle) => {
                 self.missing.set(false);
+                self.unheard.set(0);
                 (Some(handle), rx)
             }
             Err(error) => {
                 tracing::debug!(%error, "nothing to listen to yet");
+                let failures = self.unheard.get().saturating_add(1);
+                self.unheard.set(failures);
+                // Once may be a device that is just changing.
+                if failures == 2 {
+                    tracing::warn!(%error, ?source, "no sound to listen to");
+                    (self.screen.news)(News::Warning(tr("subtitles.no_sound")));
+                }
                 (None, crossbeam_channel::never())
             }
         }

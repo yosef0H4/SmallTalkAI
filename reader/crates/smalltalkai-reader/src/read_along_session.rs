@@ -804,11 +804,14 @@ impl App {
             self.finish_failed_read_along(generation, app_generation, &error.to_string());
         } else {
             // Keep current speech intact; the failed controller cannot promote a page.
-            self.set_notice(
-                format!("Read-along stopped: {error}. Use Retry last action for the saved area."),
-                Duration::from_secs(5),
-            );
+            self.tell_read_along_stopped(&error.to_string());
             self.wait_for_read_along_audio(generation);
+        }
+    }
+    /// The reason, if it is a plain one, and always that it can go on from there.
+    fn tell_read_along_stopped(&self, error: &str) {
+        if let Some(reason) = reader_core::trouble::of_reading(error) {
+            self.set_notice(format!("{READ_ALONG_STOPPED}{reason}"), TOLD);
         }
     }
     pub(crate) fn finish_failed_read_along(
@@ -845,10 +848,7 @@ impl App {
             activity.set(app_generation, "idle");
             activity.recover_read_along = true;
         }
-        self.set_notice(
-            format!("Read-along stopped: {error}. Use Retry last action for the saved area."),
-            Duration::from_secs(5),
-        );
+        self.tell_read_along_stopped(error);
         drop(intent);
         self.show_hud();
     }

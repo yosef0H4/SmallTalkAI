@@ -299,6 +299,8 @@ ahk\smalltalkai.ahk
 ahk\tests\hotkeys-manual.ahk
 ahk\tests\ipc-smoke.ahk
 ahk\tests\typing-smoke.ahk
+ahk\tests\notices-smoke.ahk
+ahk\tests\tray-smoke.ahk
 ahk\tests\text-transform-smoke.ahk
 ahk\tests\tabprotocol-retry-smoke.ahk
 ahk\tests\full-smoke.ahk
@@ -312,6 +314,12 @@ hotkeys-manual.ahk
 
 typing-smoke.ahk
   typed queue behavior, foreground mismatch cancellation, and completion acknowledgement
+
+notices-smoke.ahk
+  messages without the capture service: the system tooltip stays as long as the app's own
+
+tray-smoke.ahk
+  menu pictures, and the tray icon and tip with and without a model in memory
 
 text-transform-smoke.ahk
   punctuation removal, lowercase conversion, and combined transform

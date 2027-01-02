@@ -78,7 +78,7 @@ pub(crate) fn read_selection_linux(
                 "clipboard changed again; select the text and retry"
             );
             if config.selection_copy.show_clipboard_notice {
-                app.set_notice("reader.clipboard_replaced".into(), Duration::from_secs(3));
+                app.set_notice("reader.clipboard_replaced".into(), TOLD);
             }
             return Ok(text);
         }
@@ -345,6 +345,7 @@ pub(crate) fn windows_copy_selection(
         .join(r"WindowsPowerShell\v1.0\powershell.exe");
     let script = r#"
 $ErrorActionPreference = 'Stop'
+trap { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false); [Console]::Write((@{error="$($_.Exception.Message)"} | ConvertTo-Json -Compress)); exit 1 }
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class SmallTalkAIClipboardGuard { [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow(); [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint processId); [DllImport("user32.dll")] public static extern uint GetClipboardSequenceNumber(); }'
@@ -436,11 +437,14 @@ if ($copiedAt -eq $before) { throw 'The selected app did not update the clipboar
         "reading selected text",
         Duration::from_secs(6),
     )?;
+    let response: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap_or_default();
+    if let Some(error) = response["error"].as_str() {
+        bail!("Windows selection copy failed: {error}");
+    }
     anyhow::ensure!(
         output.status.success(),
         "Windows selection copy failed; choose another copy method in Settings"
     );
-    let response: serde_json::Value = serde_json::from_slice(&output.stdout)?;
     let sequence = response["clipboard_sequence"]
         .as_u64()
         .map(|value| value as u32);
@@ -463,7 +467,7 @@ if ($copiedAt -eq $before) { throw 'The selected app did not update the clipboar
     anyhow::ensure!(!text.trim().is_empty(), "there is no selected text");
     anyhow::ensure!(text.len() <= MAX_TEXT_BYTES, "selected text is too large");
     if config.selection_copy.show_clipboard_notice && sequence.is_some() {
-        app.set_notice("reader.clipboard_replaced".into(), Duration::from_secs(3));
+        app.set_notice("reader.clipboard_replaced".into(), TOLD);
     }
     Ok(text)
 }

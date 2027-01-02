@@ -2,6 +2,8 @@
 use super::*;
 
 pub(crate) fn start_desktop_integrations(app: App) {
+    let told = app.clone();
+    model_events::when_changed(move || told.show_hud());
     #[cfg(target_os = "linux")]
     {
         if let Err(error) = futures_lite::future::block_on(portal_identity::register()) {

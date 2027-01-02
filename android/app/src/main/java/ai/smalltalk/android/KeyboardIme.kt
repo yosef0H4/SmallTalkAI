@@ -381,9 +381,9 @@ open class KeyboardIme : DevBoardService(), Dictation.Host {
         }
         key.show(TalkBar.Face(
             if (recording) R.drawable.key_stop else R.drawable.key_record, text,
-            if (text == label) label else "$label. ${voice.status}",
+            (if (text == label) label else "$label. ${voice.status}") + if (voice.loaded) ". ${t("menu.modelLoaded")}" else "",
             if (recording) (if (palette.dark) palette.redInk else palette.red) else ink, ink,
-            if (busy) palette.field else palette.lt, sunken = busy, small = text != label,
+            if (busy) palette.field else palette.lt, sunken = busy, small = text != label, loaded = voice.loaded,
         ))
         strip?.buttons?.setRepeat(if (busy) TopBarView.Repeat.CANCELS
             else if (Dictation.lastTyped.isNotEmpty() && !sensitive) TopBarView.Repeat.READY else TopBarView.Repeat.NOTHING)

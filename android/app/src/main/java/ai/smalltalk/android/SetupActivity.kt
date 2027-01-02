@@ -88,6 +88,10 @@ class SetupActivity : RuneActivity() {
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        val microphone = permissions.indexOf(Manifest.permission.RECORD_AUDIO)
+        // Android asks only twice. After that its button would do nothing, so go where it can be allowed.
+        if (microphone >= 0 && grantResults[microphone] != PackageManager.PERMISSION_GRANTED && !shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO))
+            runCatching { startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null))) }
         changed()
     }
 

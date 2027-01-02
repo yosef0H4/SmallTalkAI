@@ -15,6 +15,7 @@ pub struct Palette {
     pub outline: u32,
     pub bars: u32,
     pub error: u32,
+    pub loaded: u32,
 }
 
 const ERROR_RED: u32 = 0xc9545c;
@@ -24,6 +25,7 @@ const LIGHT: Palette = Palette {
     outline: colors::LIGHT.dk,
     bars: colors::LIGHT.blue,
     error: ERROR_RED,
+    loaded: colors::LOADED,
 };
 // The darker blue has under 3:1 contrast on this background.
 const DARK: Palette = Palette {
@@ -32,6 +34,7 @@ const DARK: Palette = Palette {
     outline: colors::DARK.dk,
     bars: colors::DARK.thumb,
     error: ERROR_RED,
+    loaded: colors::LOADED_ON_DARK,
 };
 const OLED: Palette = Palette {
     background: colors::OLED.face,
@@ -39,6 +42,7 @@ const OLED: Palette = Palette {
     outline: 0x4a4858,
     bars: colors::OLED.thumb,
     error: ERROR_RED,
+    loaded: colors::LOADED_ON_DARK,
 };
 
 pub fn palette(look: Look) -> &'static Palette {
@@ -122,6 +126,7 @@ pub struct Panel {
     pub dpi: u32,
     pub look: Look,
     pub right_to_left: bool,
+    pub model_loaded: bool,
     pub bars: Option<Rect>,
     pub icons: Vec<(Icon, Rect)>,
     pub text: Vec<TextItem>,
@@ -148,6 +153,7 @@ pub fn layout(
             dpi,
             look: view.look,
             right_to_left: view.locale == Locale::Ar,
+            model_loaded: view.model_loaded,
             ..Default::default()
         },
         measure,
@@ -411,6 +417,9 @@ impl Canvas<'_> {
         for (icon, rect) in &panel.icons {
             if rect.bottom() <= height - line && rect.right() <= width - line && rect.x >= line {
                 self.icon(*icon, *rect, palette);
+                if *icon == Icon::App && panel.model_loaded {
+                    self.loaded_dot(*rect, palette);
+                }
             }
         }
     }
@@ -433,6 +442,25 @@ impl Canvas<'_> {
                 },
                 palette.bars,
             );
+        }
+    }
+
+    fn loaded_dot(&mut self, rect: Rect, palette: &Palette) {
+        let mix = |under: u32, over: u32, part: f32| {
+            [16, 8, 0].iter().fold(0, |color, shift| {
+                let (under, over) = ((under >> shift) & 255, (over >> shift) & 255);
+                let mixed = under as f32 * (1.0 - part) + over as f32 * part;
+                color | (mixed.round() as u32) << shift
+            })
+        };
+        for y in 0..rect.height {
+            for x in 0..rect.width {
+                let (dot, with_gap) = colors::loaded_dot(x, y, rect.width);
+                let pixel =
+                    &mut self.pixels[(rect.y + y) as usize * self.stride + (rect.x + x) as usize];
+                let cleared = mix(*pixel, palette.background, with_gap);
+                *pixel = 0xff00_0000 | mix(cleared, palette.loaded, dot);
+            }
         }
     }
 
@@ -697,6 +725,31 @@ mod tests {
         );
         let panel = layout(&working, 96, SCREEN, &mut Grid);
         assert!(panel.bars.is_none() && panel.text.len() == 1);
+    }
+
+    #[test]
+    fn a_loaded_model_lights_a_dot_and_moves_nothing() {
+        for look in Look::ALL {
+            let mut view = recording(None, Locale::En);
+            view.look = look;
+            let mut green = |loaded: bool| {
+                view.model_loaded = loaded;
+                let panel = layout(&view, 96, SCREEN, &mut Grid);
+                let mut pixels = vec![0; (panel.width * panel.height) as usize];
+                Canvas {
+                    pixels: &mut pixels,
+                    stride: panel.width as usize,
+                }
+                .paint_frame(&panel);
+                let color = 0xff00_0000 | palette(look).loaded;
+                let dots = pixels.iter().filter(|pixel| **pixel == color).count();
+                (dots, panel.width, panel.height)
+            };
+            let (off, on) = (green(false), green(true));
+            assert_eq!(off.0, 0);
+            assert!(on.0 >= 30, "{} pixels", on.0);
+            assert_eq!((off.1, off.2), (on.1, on.2));
+        }
     }
 
     #[test]

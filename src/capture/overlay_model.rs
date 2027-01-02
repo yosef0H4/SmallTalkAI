@@ -89,7 +89,21 @@ pub(super) enum OverlayCommand {
         duration: Option<Duration>,
     },
     ClearNotice,
+    /// Takes away what goes on, and leaves a warning until it was read.
+    ClearProgress,
+    ModelLoaded(bool),
     Hide,
+}
+
+/// How long a message stays at least, so that it can be read. What went wrong stays longer
+/// than what goes on, and a long sentence longer than a short one.
+fn reading_time(level: NoticeLevel, text: &str) -> Duration {
+    let least = match level {
+        NoticeLevel::Info => 2_000,
+        NoticeLevel::Warning => 4_500,
+        NoticeLevel::Error => 6_000,
+    };
+    Duration::from_millis(least.max(70 * text.chars().count().min(150) as u64))
 }
 
 struct Notice {
@@ -108,6 +122,8 @@ pub(super) struct OverlayContent {
     indicators: RecordingIndicators,
     recording_transcript: Option<(usize, String)>,
     notice: Option<Notice>,
+    /// Whether the app has a model in memory.
+    model_loaded: bool,
     reading: Option<Reading>,
     /// The text of a reading that dictation paused. It does not come back until it goes on.
     set_aside: Option<String>,
@@ -125,6 +141,7 @@ impl Default for OverlayContent {
             indicators: RecordingIndicators::default(),
             recording_transcript: None,
             notice: None,
+            model_loaded: false,
             reading: None,
             set_aside: None,
         }
@@ -158,7 +175,6 @@ impl OverlayContent {
             OverlayCommand::StartRecording(indicators) => {
                 self.primary = OverlayPrimary::Recording;
                 self.indicators = indicators;
-                self.notice = None;
                 self.recording_transcript = None;
             }
             OverlayCommand::RecordingTranscript(number, text) => {
@@ -189,11 +205,17 @@ impl OverlayContent {
                     self.notice = Some(Notice {
                         level,
                         text: text.to_owned(),
-                        expires_at: duration.map(|duration| now + duration),
+                        expires_at: duration
+                            .map(|duration| now + duration.max(reading_time(level, text))),
                     });
                 }
             }
             OverlayCommand::ClearNotice => self.notice = None,
+            OverlayCommand::ClearProgress => {
+                self.notice
+                    .take_if(|notice| notice.level == NoticeLevel::Info);
+            }
+            OverlayCommand::ModelLoaded(loaded) => self.model_loaded = loaded,
             OverlayCommand::Hide => {
                 self.primary = OverlayPrimary::Hidden;
                 self.notice = None;
@@ -266,6 +288,7 @@ impl OverlayContent {
             self.locale,
         );
         view.look = self.look();
+        view.model_loaded = self.model_loaded;
         if let Some((number, text)) = &self.recording_transcript {
             view.transcript = translate(
                 self.locale,
@@ -307,6 +330,8 @@ pub struct OverlayView {
     pub notice: Option<(NoticeLevel, String)>,
     pub transcript: String,
     pub shortcuts: String,
+    /// Lights the green dot on the app's icon.
+    pub model_loaded: bool,
     pub locale: Locale,
     pub look: Look,
 }
@@ -345,6 +370,7 @@ impl OverlayView {
                 .filter(|(_, text)| !text.is_empty()),
             transcript: String::new(),
             shortcuts: String::new(),
+            model_loaded: false,
             locale,
             look: Look::default(),
         }
@@ -664,7 +690,7 @@ mod tests {
         );
         let levels = empty_visualizer_levels();
         assert_eq!(content.text(&levels, false), "Ready\na passage");
-        content.expire_notice(now + Duration::from_secs(1));
+        content.expire_notice(now + Duration::from_secs(2));
         assert_eq!(content.text(&levels, false), "a passage");
     }
 
@@ -780,7 +806,7 @@ mod tests {
         let mut overlay = OverlayContent::default();
         let now = Instant::now();
         let levels = empty_visualizer_levels();
-        let deadline = Duration::from_secs(5);
+        let deadline = Duration::from_secs(6);
         let error = OverlayCommand::Notify {
             level: NoticeLevel::Error,
             text: "⚠️ Reading failed".into(),
@@ -799,6 +825,50 @@ mod tests {
         assert_eq!(overlay.text(&levels, false), "Reading failed");
         assert!(overlay.expire_notice(now + deadline));
         assert!(overlay.text(&levels, false).is_empty());
+    }
+
+    #[test]
+    fn what_went_wrong_stays_long_enough_to_read() {
+        let now = Instant::now();
+        let shown_for = |level, text: &str| {
+            let mut overlay = OverlayContent::default();
+            overlay.apply(
+                OverlayCommand::Notify {
+                    level,
+                    text: text.into(),
+                    duration: Some(Duration::from_millis(1)),
+                },
+                now,
+            );
+            overlay.notice_deadline().unwrap() - now
+        };
+        let info = shown_for(NoticeLevel::Info, "Ready");
+        let warning = shown_for(NoticeLevel::Warning, "No speech detected");
+        let error = shown_for(NoticeLevel::Error, "No microphone found");
+        assert!(info < warning && warning < error);
+        assert!(warning >= Duration::from_secs(4));
+        // A sentence takes about 70 ms for each letter.
+        let long = "word ".repeat(20);
+        assert!(shown_for(NoticeLevel::Warning, &long) > warning);
+        assert!(shown_for(NoticeLevel::Error, &"x".repeat(9_000)) <= Duration::from_secs(11));
+    }
+
+    #[test]
+    fn the_end_of_a_recording_takes_away_progress_but_no_warning() {
+        let now = Instant::now();
+        for (level, stays) in [(NoticeLevel::Info, false), (NoticeLevel::Warning, true)] {
+            let mut overlay = OverlayContent::default();
+            let notice = OverlayCommand::Notify {
+                level,
+                text: "Using another microphone".into(),
+                duration: None,
+            };
+            overlay.apply(notice, now);
+            overlay.apply(OverlayCommand::StartRecording(Default::default()), now);
+            assert!(overlay.view(false).notice.is_some());
+            overlay.apply(OverlayCommand::ClearProgress, now);
+            assert_eq!(overlay.view(false).notice.is_some(), stays);
+        }
     }
 
     #[test]

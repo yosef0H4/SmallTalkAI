@@ -213,12 +213,15 @@ fn main() -> Result<()> {
         LinuxCommand::Toggle {
             timeout,
             shift_insert,
-        } => toggle(timeout, shift_insert),
+        } => toggle(timeout, shift_insert)
+            .inspect_err(|error| tell_failure("toggle", "notice.recordingFailed", error)),
         LinuxCommand::Stop {
             timeout,
             shift_insert,
-        } => stop(timeout, shift_insert),
-        LinuxCommand::Repeat => retry_delivery(),
+        } => stop(timeout, shift_insert)
+            .inspect_err(|error| tell_failure("stop", "notice.recordingFailed", error)),
+        LinuxCommand::Repeat => retry_delivery()
+            .inspect_err(|error| tell_failure("repeat", "notice.retryFailed", error)),
         LinuxCommand::ShowShortcuts => show_shortcuts(),
         LinuxCommand::ReadSelection => {
             smalltalkai::reader::action("read_selection", "").map(|_| ())

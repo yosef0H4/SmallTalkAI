@@ -46,7 +46,7 @@ class Dictation(private val ime: InputMethodService, private val prefs: Prefs, p
     private val main = Handler(Looper.getMainLooper())
     private val infer = InferClient.forKeyboard(ime, this)
     private val allowsRemote get() = !host.sensitive
-    private val recorder = Recorder { level -> main.post { pushLevel(level) } }
+    private val recorder = Recorder(onEnded = { full -> main.post { recordingEnded(full) } }) { level -> main.post { pushLevel(level) } }
 
     var mode = Mode.IDLE
         private set
@@ -119,13 +119,22 @@ class Dictation(private val ime: InputMethodService, private val prefs: Prefs, p
             val power = ime.getSystemService(Context.POWER_SERVICE) as PowerManager
             if (!power.isInteractive) Log.add(ime, "The screen turned off while recording, battery saver ${if (power.isPowerSaveMode) "on" else "off"}")
         }
+        val lost = mode != Mode.IDLE
         session++
         recorder.cancel()
         chunks.reset()
         infer.dropPending()
-        // A model that is still loading stays announced.
-        if (!infer.loading) clearNotice()
+        // A model that is still loading stays announced, and so does what went wrong until it was read.
+        if (!infer.loading && noticeLevel == Level.INFO) clearNotice()
         setMode(Mode.IDLE)
+        if (lost) say(host.strings.t("notice.cancelled"))
+    }
+
+    /** The recording cannot go on. What was said so far still becomes text. */
+    private fun recordingEnded(full: Boolean) {
+        if (mode != Mode.RECORDING) return
+        finishRecording()
+        warn(host.strings.t(if (full) "notice.recordingBufferFull" else "notice.microphoneLost"))
     }
 
     fun close() {
@@ -137,7 +146,7 @@ class Dictation(private val ime: InputMethodService, private val prefs: Prefs, p
     fun hasMic() = ime.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
 
     fun startRecording() {
-        if (host.sensitive) return say(host.strings.t("android.status.privateField"))
+        if (host.sensitive) return warn(host.strings.t("android.status.privateField"))
         if (!hasModel) return say(host.strings.t("android.status.noModel"), error = true)
         if (!hasMic()) return say(host.strings.t("android.status.noPermission"), error = true)
         session++
@@ -162,7 +171,6 @@ class Dictation(private val ime: InputMethodService, private val prefs: Prefs, p
     /** Nothing of this dictation is typed, whether it is still recorded, transcribed or cleaned up. */
     fun cancel() {
         end()
-        say(host.strings.t("notice.cancelled"))
     }
 
     /** Like Repeat on the desktop: the same text, without running the model again. */
@@ -204,7 +212,7 @@ class Dictation(private val ime: InputMethodService, private val prefs: Prefs, p
         val pcm = recorder.stop()
         if (!chunks.started && pcm.size < Recorder.RATE / 3) {
             setMode(Mode.IDLE)
-            return say(host.strings.t("notice.recordingShort"))
+            return warn(host.strings.t("notice.recordingShort"))
         }
         transcribingSession = session
         // The last slice was news while talking; now the display says what is happening.
@@ -226,16 +234,17 @@ class Dictation(private val ime: InputMethodService, private val prefs: Prefs, p
         if (prefs.cleanup.optBoolean("enabled") && heard.isNotBlank()) setMode(Mode.CLEANING)
         Cleanup.run(prefs, host.strings, heard) { cleaned, problem ->
             if (session != this.session || host.sensitive || !ime.isInputViewShown) return@run
-            type(cleaned, session)
+            // The voice-only keyboard leaves after typing. With a problem to read, it stays.
+            type(cleaned, if (problem == null) session else null)
             if (problem != null) say(problem, error = true)
         }
     }
 
-    private fun type(text: String, session: Int) {
+    private fun type(text: String, session: Int?) {
         setMode(Mode.IDLE)
         var out = Native.transform(text, prefs.removePunctuation, prefs.lowercase, prefs.capitalizeI)
         if (host.capitals) out = out.uppercase()
-        if (out.isBlank()) return say(host.strings.t("notice.noSpeech"))
+        if (out.isBlank()) return warn(host.strings.t("notice.noSpeech"))
         // Before typing, so that a text the field refused can still be typed again.
         lastTyped = out
         host.render()
@@ -268,12 +277,22 @@ class Dictation(private val ime: InputMethodService, private val prefs: Prefs, p
         main.postDelayed(announceLoading, 1000)
     }
 
-    override fun onModelReady(loadMs: Long) = notify(Level.INFO, lifecycle("ready"), 2000)
+    /** The model is in memory: the talk key has a green dot. */
+    val loaded get() = infer.loaded
 
-    override fun onModelUnloaded() = notify(Level.INFO, lifecycle("unloaded"), 2000)
+    override fun onModelReady(loadMs: Long) {
+        notify(Level.INFO, lifecycle("ready"), 2000)
+        host.renderStatus()
+    }
+
+    override fun onModelUnloaded() {
+        notify(Level.INFO, lifecycle("unloaded"), 2000)
+        host.renderStatus()
+    }
 
     override fun onModelFailed(error: String) {
-        say(host.strings.t("android.status.failed", "error" to error.take(160)), error = true)
+        say(host.strings.dictationError(error), error = true)
+        host.renderStatus()
     }
 
     override fun onCountdown(phase: Int, secondsLeft: Int?) {
@@ -325,6 +344,9 @@ class Dictation(private val ime: InputMethodService, private val prefs: Prefs, p
 
     fun say(text: String, error: Boolean = false, ms: Long = 7000) =
         notify(if (error) Level.ERROR else Level.INFO, text, if (error) ms else 2000)
+
+    /** For what did not work but is no fault of the app. Long enough to read. */
+    private fun warn(text: String) = notify(Level.WARNING, text, 5000)
 
     /** The state in words, or the notice that replaces it for a while. */
     val status get() = when {

@@ -89,6 +89,9 @@ class InferClient(
     private var pid = 0
     private var bound = false
     private var loadedKey: String? = null
+
+    /** Whether the model is in memory. A server has its own. */
+    val loaded get() = loadedKey != null
     private var loadingRoute: Local? = null
     private var pending: Job? = null
     private var running: Job? = null
@@ -508,6 +511,7 @@ class InferClient(
         if (loadedKey != null && loadedKey != route(prefs.language).key && !busy) {
             loadedKey = null
             disconnect()
+            listener.onModelUnloaded()
         }
     }
 }

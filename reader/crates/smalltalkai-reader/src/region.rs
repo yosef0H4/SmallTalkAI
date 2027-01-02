@@ -195,6 +195,10 @@ pub(crate) fn copy_region_inner(
                             }
                             if let Some(status) = child.try_wait()? {
                                 anyhow::ensure!(
+                                    status.code() != Some(SELECTOR_CANCELED),
+                                    "screen-region capture canceled"
+                                );
+                                anyhow::ensure!(
                                     status.success() && image.is_file(),
                                     "screen-region capture failed"
                                 );
@@ -258,11 +262,15 @@ pub(crate) fn copy_region_inner(
     result
 }
 
+/// How the program that marks a part of the screen ends after Escape.
+#[cfg(windows)]
+const SELECTOR_CANCELED: i32 = 2;
+
 #[cfg(any(target_os = "linux", windows))]
 pub(crate) fn finish_ocr_copy(app: &App, text: &str, copy: impl FnOnce() -> Result<()>) {
     let text = text.trim();
     if text.is_empty() {
-        app.set_notice("reader.ocr_empty".into(), Duration::from_secs(3));
+        app.set_notice("reader.ocr_empty".into(), TOLD);
         return;
     }
     let mut chars = text.chars();
@@ -278,7 +286,7 @@ pub(crate) fn finish_ocr_copy(app: &App, text: &str, copy: impl FnOnce() -> Resu
             "reader.ocr_clipboard_failed"
         }
     };
-    app.set_notice_with_preview(message.into(), Duration::from_secs(3), Some(preview));
+    app.set_notice_with_preview(message.into(), TOLD, Some(preview));
 }
 
 #[cfg(any(target_os = "linux", windows))]
@@ -549,7 +557,10 @@ pub(crate) fn read_region_hotkey_inner(
         }
         if !status.success() || !image.is_file() {
             let _ = std::fs::remove_file(image);
-            bail!("screen-region capture was canceled or failed");
+            if status.code() == Some(SELECTOR_CANCELED) {
+                bail!("screen-region capture canceled");
+            }
+            bail!("screen-region capture failed");
         }
         image
     };

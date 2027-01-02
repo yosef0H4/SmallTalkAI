@@ -1,6 +1,33 @@
 use serde::Serialize;
 use std::collections::VecDeque;
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+
+/// The models of this program that are in memory now, whatever they are for.
+static LOADED: AtomicUsize = AtomicUsize::new(0);
+/// Told when a model enters or leaves the memory, for the green dot of the app.
+static CHANGED: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();
+
+pub fn any_loaded() -> bool {
+    LOADED.load(Ordering::Acquire) > 0
+}
+pub fn when_changed(tell: impl Fn() + Send + Sync + 'static) {
+    let _ = CHANGED.set(Box::new(tell));
+}
+fn count(event: &str) {
+    match event {
+        "loaded" => LOADED.fetch_add(1, Ordering::AcqRel),
+        "unloaded" => LOADED
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+                Some(count.saturating_sub(1))
+            })
+            .unwrap_or_default(),
+        _ => return,
+    };
+    if let Some(tell) = CHANGED.get() {
+        tell();
+    }
+}
 
 #[derive(Clone, Serialize)]
 pub struct ModelEvent {
@@ -51,6 +78,8 @@ impl ModelEvents {
             language: language.into(),
             event,
         });
+        drop(log);
+        count(event);
     }
     pub fn snapshot(&self) -> Vec<ModelEvent> {
         self.0

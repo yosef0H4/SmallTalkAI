@@ -265,7 +265,7 @@ class Typist {
                 SendText(chunk)
             }
             catch Error as err {
-                this.CancelCurrent("Instant typing failed: " . err.Message, true)
+                this.CancelCurrent("Instant typing failed: " . err.Message, "notice.typingStopped")
                 this.StartNext()
                 return
             }
@@ -289,7 +289,7 @@ class Typist {
             currentChar := SubStr(this.text, this.offset, 1)
             try SendText(currentChar)
             catch Error as err {
-                this.CancelCurrent("SendText failed: " . err.Message, true)
+                this.CancelCurrent("SendText failed: " . err.Message, "notice.typingStopped")
                 this.StartNext()
                 return
             }
@@ -408,7 +408,7 @@ class Typist {
         if this.pasteStage = 0 {
             ; Clipboard mode waits too: A_Clipboard gives up after one second.
             if !this.ClipboardIsFree() {
-                this.ClipboardBusy("in use by " . this.busyApp)
+                this.ClipboardBusy("in use by " . this.busyApp, this.busyApp)
                 return
             }
             try {
@@ -525,14 +525,14 @@ class Typist {
             DllCall("user32\CloseClipboard")
             return true
         }
-        this.busyApp := "an unknown program"
+        this.busyApp := ""
         try this.busyApp := ProcessGetName(Typist.ClipboardUser())
         return false
     }
 
     ; Another program holds or changes the clipboard. Try again for a while and say why,
     ; then type the text, so it arrives anyway.
-    ClipboardBusy(reason) {
+    ClipboardBusy(reason, app := "") {
         if !this.clipboardBusySince {
             this.clipboardBusySince := A_TickCount
             this.logger.Write("warning", "paste is waiting for the clipboard: " . reason, this.sessionId)
@@ -543,7 +543,10 @@ class Typist {
         if waited >= Typist.busyLimitMs {
             ; Typed line breaks and tabs would press Enter and Tab in the app.
             if this.deliveryMode = "clipboard" || RegExMatch(this.text, "[\r\n\t\x08]") {
-                this.CancelCurrent("Paste failed: " . reason, true)
+                if app != ""
+                    this.CancelCurrent("Paste failed: " . reason, "notice.pasteBusy", Map("app", RegExReplace(app, "i)\.exe$")))
+                else
+                    this.CancelCurrent("Paste failed: " . reason, "notice.pasteBlocked")
                 this.StartNext()
                 return
             }
@@ -572,7 +575,9 @@ class Typist {
                     SetTimer(this.timer, -25)
                     return
                 }
-                this.CompleteCurrent("clipboard_replaced")
+                ; The app may have read the text before someone copied something else.
+                taken := this.lastReceiptAt || this.pasteVerified
+                this.CompleteCurrent("clipboard_replaced", taken ? "" : "notice.pasteReplaced")
                 return
             }
             if this.lastReceiptAt && A_TickCount - Max(this.lastReceiptAt, this.injectedAt) >= Typist.receiptQuietMs {
@@ -591,7 +596,7 @@ class Typist {
             if waited >= Min(Typist.unreadLimitMs, this.restoreTimeoutMs) {
                 this.logger.Write("warning", "the app never read the clipboard; the old one comes back later", this.sessionId)
                 this.RestoreLater(Max(1, this.restoreTimeoutMs - waited))
-                this.CompleteCurrent("unread")
+                this.CompleteCurrent("unread", "notice.pasteUnread")
                 return
             }
             SetTimer(this.timer, -25)
@@ -713,14 +718,21 @@ class Typist {
         }
     }
 
-    CompleteCurrent(outcome := "success") {
+    ; `problem`: the id of what to tell the user, if the text may not have arrived.
+    CompleteCurrent(outcome := "success", problem := "") {
         this.logger.Write("info", "text-delivery " . outcome . " mode=" . this.deliveryMode . " elapsed_ms=" . (A_TickCount - this.deliveryStartedAt) . this.deliveryTimings, this.sessionId)
         completedSession := this.sessionId
         this.active := false
         this.pasteStage := 0
         this.clipboardBackup := ""
         this.NotifyFinished(completedSession)
+        this.TellProblem(problem)
         this.StartNext()
+    }
+
+    TellProblem(id, args := "") {
+        if id != "" && IsObject(this.onNotice)
+            this.onNotice.Call(id, IsObject(args) ? args : Map())
     }
 
     ; `afterPaste`: the target has read the transcript (or never will), so the
@@ -783,7 +795,7 @@ class Typist {
         return this.PromiseOwned() ? backup : ""
     }
 
-    CancelCurrent(reason := "text delivery cancelled", notify := false) {
+    CancelCurrent(reason := "text delivery cancelled", problem := "", args := "") {
         if !this.active
             return
         SetTimer(this.timer, 0)
@@ -803,12 +815,11 @@ class Typist {
         this.active := false
         this.pasteStage := 0
         this.NotifyFinished(cancelledSession)
-        if notify && IsObject(this.onNotice)
-            this.onNotice.Call(reason, "warning")
+        this.TellProblem(problem, args)
     }
 
-    Cancel(reason := "text delivery cancelled", notify := false, clearQueue := true) {
-        this.CancelCurrent(reason, notify)
+    Cancel(reason := "text delivery cancelled", clearQueue := true) {
+        this.CancelCurrent(reason)
         if clearQueue && this.queue.Length {
             this.logger.Write("warning", "text-delivery queue cleared count=" . this.queue.Length)
             for item in this.queue

@@ -25,6 +25,7 @@ for %%F in (
   ahk\tests\instant-typing-latency.ahk
   ahk\tests\localization-smoke.ahk
   ahk\tests\tray-smoke.ahk
+  ahk\tests\notices-smoke.ahk
   ahk\tests\text-transform-smoke.ahk
   ahk\tests\tabprotocol-retry-smoke.ahk
   ahk\tests\ipcclient-missing-response-smoke.ahk
@@ -52,6 +53,7 @@ if "%SMALLTALKAI_SKIP_MODEL_SMOKE%"=="1" (
 
 "%AHK%" /ErrorStdOut=UTF-8 "ahk\tests\localization-smoke.ahk" || exit /b 1
 "%AHK%" /ErrorStdOut=UTF-8 "ahk\tests\tray-smoke.ahk" || exit /b 1
+"%AHK%" /ErrorStdOut=UTF-8 "ahk\tests\notices-smoke.ahk" || exit /b 1
 
 echo PASS: AHK validation and runtime smoke suite
 exit /b 0

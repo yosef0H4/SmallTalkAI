@@ -411,6 +411,11 @@ struct ControllerNotice {
     expires: Option<Instant>,
 }
 
+/// How long a failure stays to be read.
+const TOLD: Duration = Duration::from_secs(6);
+/// Before the reason why reading along stopped. The tooltip then also says how to go on.
+const READ_ALONG_STOPPED: &str = "Read-along stopped: ";
+
 impl App {
     fn begin_repeat_action(&self, kind: &str) -> u64 {
         self.inner
@@ -610,6 +615,7 @@ impl App {
             return;
         }
         let read_along_failed = label.starts_with("Read-along");
+        let reason = reader_core::trouble::of_reading(&format!("{error:#}"));
         if read_along_failed {
             self.inner.read_along_active.store(false, Ordering::Release);
         }
@@ -619,31 +625,36 @@ impl App {
         }
         {
             let mut activity = self.inner.activity.lock().unwrap();
-            activity.set(generation, "error");
+            activity.set(generation, if reason.is_some() { "error" } else { "idle" });
             activity.recover_read_along = read_along_failed;
         }
-        tracing::warn!(%error, label, "reader request failed");
-        let gpu_unavailable = error
-            .chain()
-            .any(|cause| cause.to_string().contains("gpu_unavailable"));
-        let detail = error.to_string();
-        let detail: String = detail.chars().take(320).collect();
-        let hint = if read_along_failed {
-            " Resume or Retry last action retries the saved area."
-        } else {
-            ""
-        };
-        let notice = if gpu_unavailable {
-            "notice.gpuUnavailable".into()
-        } else {
-            format!("{label}: {detail}{hint}")
-        };
-        self.set_notice(notice, Duration::from_secs(6));
+        let detail = format!("{error:#}");
+        tracing::warn!(error = %detail, label, "reader request failed");
+        if let Some(reason) = reason {
+            let stopped = if read_along_failed {
+                READ_ALONG_STOPPED
+            } else {
+                ""
+            };
+            self.set_notice(format!("{stopped}{reason}"), TOLD);
+        }
         drop(intent);
         self.show_hud();
         if !keep_pending {
             self.schedule_idle_lease_if_current();
         }
+    }
+    /// Text that was to be copied from the screen.
+    fn report_copy_failure(&self, error: &anyhow::Error) {
+        // Whatever it is, it is not about reading aloud.
+        let reason = match reader_core::trouble::of_reading(&format!("{error:#}")) {
+            Some("reader.failed") => Some("reader.ocr_failed"),
+            reason => reason,
+        };
+        if let Some(reason) = reason {
+            self.set_notice(reason.into(), TOLD);
+        }
+        self.show_hud();
     }
     fn show_read_phase(&self, generation: u64, phase: &'static str) {
         self.inner.activity.lock().unwrap().set(generation, phase);
@@ -870,13 +881,7 @@ impl App {
                         if let Err(error) = copy_region_with_target(&app, epoch, language, target) {
                             if app.inner.copy_epoch.load(Ordering::Acquire) == epoch {
                                 tracing::warn!(%error, "repeated OCR copy failed");
-                                let notice = if format!("{error:#}").contains("gpu_unavailable") {
-                                    "notice.gpuUnavailable"
-                                } else {
-                                    "reader.ocr_failed"
-                                };
-                                app.set_notice(notice.into(), Duration::from_secs(5));
-                                app.show_hud();
+                                app.report_copy_failure(&error);
                             }
                         }
                     });
@@ -938,13 +943,7 @@ impl App {
             {
                 if app.inner.copy_epoch.load(Ordering::Acquire) == epoch {
                     tracing::warn!(%error, "OCR copy failed");
-                    let notice = if format!("{error:#}").contains("gpu_unavailable") {
-                        "notice.gpuUnavailable"
-                    } else {
-                        "reader.ocr_failed"
-                    };
-                    app.set_notice(notice.into(), Duration::from_secs(5));
-                    app.show_hud();
+                    app.report_copy_failure(&error);
                 }
             }
         });
@@ -1449,6 +1448,7 @@ impl App {
         if let Some(preview) = notice_preview {
             status["notice_preview"] = serde_json::Value::String(preview);
         }
+        status["models_loaded"] = model_events::any_loaded().into();
         status["level"] = self.inner.audio.rms().into();
         status
     }

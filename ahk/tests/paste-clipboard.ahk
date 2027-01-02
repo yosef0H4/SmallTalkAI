@@ -10,9 +10,9 @@
 Role := A_Args[1], LogPath := A_Args[2], GoPath := LogPath . ".go"
 Persistent()
 switch Role {
-    case "watcher": OnClipboardChange((*) => Note("watcher read=" . ReadText()))
+    case "watcher": OnClipboardChange((*) => Watch(Integer(A_Args[3])))
     case "holder": Hold(Integer(A_Args[3]))
-    case "app": AppReads(Integer(A_Args[3]))
+    case "app": AppReads(Integer(A_Args[3]), A_Args.Length > 3)
     case "sender": Send_(Integer(A_Args[3]), Integer(A_Args[4]), Integer(A_Args[5]))
 }
 
@@ -35,17 +35,34 @@ Hold(milliseconds) {
     DllCall("user32\CloseClipboard")
 }
 
+; Reads every change, and keeps the clipboard open this long each time.
+Watch(milliseconds) {
+    Note("watcher read=" . ReadText())
+    if milliseconds
+        Hold(milliseconds)
+}
+
+; Many apps, such as Notepad, paste nothing when the clipboard is locked at that moment.
+ReadOnce() {
+    static window := Gui()
+    if !DllCall("user32\OpenClipboard", "Ptr", window.Hwnd, "Int")
+        return "(busy)"
+    DllCall("user32\CloseClipboard")
+    return ReadText()
+}
+
 ; The app the text is for. It reads this long after each paste shortcut.
-AppReads(delay) {
+AppReads(delay, once) {
     seen := 0
     loop {
         sent := FileExist(GoPath) ? FileGetSize(GoPath) : 0
         if sent > seen {
             seen += 1
-            Sleep(delay)
-            Note("app read=" . ReadText())
+            if delay
+                Sleep(delay)
+            Note("app read=" . (once ? ReadOnce() : ReadText()))
         }
-        Sleep(5)
+        Sleep(1)
     }
 }
 

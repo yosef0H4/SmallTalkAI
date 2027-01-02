@@ -334,7 +334,7 @@ The typing and paste checks intentionally use only `hello world` in controlled t
 
 When investigating Windows typing latency, run `ahk/tests/instant-typing-latency.ahk` with AutoHotkey v2. It prints the character count and the milliseconds to first and last input in a private native Edit control. It also checks selection replacement, clipboard preservation, and that the text goes to the window that is active when it is sent.
 
-`python scripts/test-paste-clipboard.py` checks pasting while other programs read the clipboard first, hold it for a moment or hold it for good, and while the app reads late or never. It uses a private window station with its own clipboard, so it never touches the desktop. It takes about 40 seconds.
+`python scripts/test-paste-clipboard.py` checks pasting while other programs read the clipboard first, hold it for a moment or hold it for good, while the app reads late or never, and while an app that tries only once (as Notepad does) pastes next to programs that watch the clipboard. It uses a private window station with its own clipboard, so it never touches the desktop. It takes about a minute.
 
 It takes the focus briefly and discards a trial if the test input loses it.
 

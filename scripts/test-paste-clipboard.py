@@ -60,12 +60,12 @@ def start(ahk, desktop, *arguments):
     return process
 
 
-def run(ahk, folder, desktop, name, app=20, watcher=False, gap=0, count=1, hold=0):
+def run(ahk, folder, desktop, name, app=20, watcher=None, gap=0, count=1, hold=0, once=False):
     log, started = folder / f"{name}.log", []
     try:
-        if watcher:
-            started.append(start(ahk, desktop, "watcher", log))
-        target = start(ahk, desktop, "app", log, app) if app is not None else None
+        if watcher is not None:
+            started.append(start(ahk, desktop, "watcher", log, watcher))
+        target = start(ahk, desktop, "app", log, app, *(["once"] if once else [])) if app is not None else None
         if target:
             started.append(target)
         time.sleep(0.3)
@@ -91,13 +91,17 @@ def run(ahk, folder, desktop, name, app=20, watcher=False, gap=0, count=1, hold=
 # name, how it is set up, longest delivery in ms, what the log must hold, what it must not
 CASES = [
     ("alone", {}, 1000, ["app read=text1", "read_by_target"], []),
-    ("watcher", dict(watcher=True), 1000, ["app read=text1"], []),
-    ("watcher-loaded", dict(watcher=True, gap=120), 1000, ["app read=text1", "read_by_other_app"], []),
-    ("watcher-slow-app", dict(watcher=True, app=2500), 1000, ["app read=text1"], []),
-    ("watcher-loaded-slow-app", dict(watcher=True, gap=120, app=2500), 1000, ["app read=text1"], []),
+    ("watcher", dict(watcher=0), 1000, ["app read=text1"], []),
+    ("watcher-loaded", dict(watcher=0, gap=120), 1000, ["app read=text1", "read_by_other_app"], []),
+    ("watcher-slow-app", dict(watcher=0, app=2500), 1000, ["app read=text1"], []),
+    ("watcher-loaded-slow-app", dict(watcher=0, gap=120, app=2500), 1000, ["app read=text1"], []),
+    # Apps that try the clipboard once, while the programs that watch it are still reading.
+    ("one-try", dict(watcher=0, app=0, once=True), 1000, ["app read=text1"], []),
+    ("one-try-watcher-20", dict(watcher=20, app=0, once=True, count=3), 2000, ["app read=text1", "app read=text2", "app read=text3"], ["(busy)"]),
+    ("one-try-watcher-90", dict(watcher=90, app=0, once=True, count=3), 2000, ["app read=text1", "app read=text2", "app read=text3"], ["(busy)"]),
     ("slow-app", dict(app=2000), 3000, ["phase=app-not-ready", "app read=text1", "read_by_target"], []),
     ("never-read", dict(app=None), 3600, ["phase=app-not-ready"], []),
-    ("two-texts", dict(watcher=True, gap=120, count=2), 2000, ["app read=text1", "app read=text2"], []),
+    ("two-texts", dict(watcher=0, gap=120, count=2), 2000, ["app read=text1", "app read=text2"], []),
     ("held-shortly", dict(hold=1200), 2500, ["phase=clipboard-busy", "app read=text1"], ["typed="]),
     ("held-for-good", dict(hold=3600), 3500, ["phase=clipboard-busy", "typed=text1"], ["phase=pasting"]),
 ]

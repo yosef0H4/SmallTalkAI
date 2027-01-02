@@ -26,6 +26,8 @@ class Typist {
         this.promiseText := ""
         this.promiseLost := false
         this.lastReceiptAt := 0
+        this.readerPid := 0
+        this.clipboardInUseAt := 0
         this.readByTarget := false
         this.injectedAt := 0
         this.publishedAt := 0
@@ -51,12 +53,18 @@ class Typist {
     ; Another program holds the clipboard: say so, then type the text instead.
     static busyNoticeMs := 200
     static busyLimitMs := 3000
+    ; Every change of the clipboard wakes the programs that watch it, and each opens it for a
+    ; moment. Many apps try only once when they paste, so the shortcut waits for this much quiet.
+    static settleQuietMs := 30
+    ; Programs that keep reading do not hold the shortcut back for longer than this.
+    static settleLimitMs := 300
 
     OnRenderFormat(wParam, lParam, msg, hwnd) {
         if hwnd != A_ScriptHwnd || this.promiseText == "" || Typist.promiseHolder !== this
             return
         if wParam = 13 {
             this.lastReceiptAt := A_TickCount
+            this.readerPid := Typist.ClipboardUser()
             this.readByTarget := this.injectedAt && this.pasteStage = 1 && Typist.ReaderIsActiveApp()
         }
         if wParam = 13
@@ -185,6 +193,11 @@ class Typist {
         }
         if this.offset = 1 && !this.typeInstead
             this.deliveryMode := this.ModeNow()
+        ; The active app changed while the clipboard settled, and this one is not pasted into.
+        if this.pasteStage = 2 && (this.deliveryMode = "type" || this.deliveryMode = "clipboard") {
+            this.RestoreClipboardIfOwned()
+            this.pasteStage := 0
+        }
         ; Let Abort run between chunks while the send and offset update stay together.
         if this.deliveryMode = "type" && !this.pacedTypingEnabled
             Critical("On")
@@ -388,6 +401,10 @@ class Typist {
             return
         }
         operationSession := this.sessionId
+        if this.pasteStage = 2 {
+            this.PasteWhenQuiet()
+            return
+        }
         if this.pasteStage = 0 {
             ; Clipboard mode waits too: A_Clipboard gives up after one second.
             if !this.ClipboardIsFree() {
@@ -430,44 +447,76 @@ class Typist {
                 }
                 if !this.active || this.sessionId != operationSession
                     return
-                ; Reading the promised text here would render it early and hide the
-                ; target's read, so check ownership and availability instead.
-                if !this.ClipboardStillOurs()
-                    throw Error("clipboard changed before paste")
-                this.pasteProbe := this.CaptureEditPasteProbe(WinActive("A"), this.text)
-                this.RecordTiming("clipboard_publication_probe", stageStarted)
-                this.pasteExpected := IsObject(this.pasteProbe) ? this.pasteProbe["expected"] : ""
-                if !this.active || this.sessionId != operationSession
-                    return
-                if !this.ClipboardStillOurs()
-                    throw Error("clipboard changed before the paste shortcut")
-                ; Mark before injecting: cancellation after this point must retain
-                ; the temporary clipboard unless a standard Edit proves insertion.
-                this.pasteStage := 1
-                this.injectedAt := A_TickCount
-                this.ReportProgress("pasting")
-                stageStarted := A_TickCount
-                if this.deliveryMode = "paste_shift_insert"
-                    SendEvent("{Shift down}{Insert}{Shift up}")
-                else if this.deliveryMode = "paste_ctrl_shift_v"
-                    Send("^+v")
-                else
-                    Send("^v")
-                this.RecordTiming("paste_injection", stageStarted)
-                this.pasteDeadline := A_TickCount + 3000
-                SetTimer(this.timer, -25)
-                return
-            } catch Error as err {
-                if this.active && this.sessionId = operationSession {
-                    ; Nothing was pasted. The next try takes this copy again.
-                    if this.cleanClipboardOnPaste && this.PromiseOwned() && IsObject(this.clipboardBackup)
-                        this.RestoreLater(Typist.lateRestoreMs)
-                    this.clipboardBackup := ""
-                    this.ClipboardBusy(err.Message)
-                }
+                this.RecordTiming("clipboard_publication", stageStarted)
+                this.publishedAt := A_TickCount
+                this.clipboardInUseAt := 0
+                this.pasteStage := 2
+                SetTimer(this.timer, -10)
+            } catch Error as err
+                this.PasteFailed(operationSession, err)
+        }
+    }
+
+    ; The text is on the clipboard. Press the paste shortcut once the programs that watch
+    ; the clipboard have let go of it, because the app finds it locked until then.
+    PasteWhenQuiet() {
+        operationSession := this.sessionId
+        try {
+            waited := A_TickCount - this.publishedAt
+            if !this.ClipboardIsFree() {
+                if waited >= Typist.settleLimitMs
+                    throw Error("in use by " . this.busyApp)
+                this.clipboardInUseAt := A_TickCount
+                SetTimer(this.timer, -10)
                 return
             }
-        }
+            quiet := A_TickCount - Max(this.publishedAt, this.lastReceiptAt, this.clipboardInUseAt)
+            if quiet < Typist.settleQuietMs && waited < Typist.settleLimitMs {
+                SetTimer(this.timer, -10)
+                return
+            }
+            this.RecordTiming("clipboard_settle", this.publishedAt)
+            ; Reading the promised text here would render it early and hide the
+            ; target's read, so check ownership and availability instead.
+            if !this.ClipboardStillOurs()
+                throw Error("clipboard changed before paste")
+            stageStarted := A_TickCount
+            this.pasteProbe := this.CaptureEditPasteProbe(WinActive("A"), this.text)
+            this.RecordTiming("paste_probe", stageStarted)
+            this.pasteExpected := IsObject(this.pasteProbe) ? this.pasteProbe["expected"] : ""
+            if !this.active || this.sessionId != operationSession
+                return
+            if !this.ClipboardStillOurs()
+                throw Error("clipboard changed before the paste shortcut")
+            ; Mark before injecting: cancellation after this point must retain
+            ; the temporary clipboard unless a standard Edit proves insertion.
+            this.pasteStage := 1
+            this.injectedAt := A_TickCount
+            this.ReportProgress("pasting")
+            stageStarted := A_TickCount
+            if this.deliveryMode = "paste_shift_insert"
+                SendEvent("{Shift down}{Insert}{Shift up}")
+            else if this.deliveryMode = "paste_ctrl_shift_v"
+                Send("^+v")
+            else
+                Send("^v")
+            this.RecordTiming("paste_injection", stageStarted)
+            this.pasteDeadline := A_TickCount + 3000
+            SetTimer(this.timer, -25)
+            return
+        } catch Error as err
+            this.PasteFailed(operationSession, err)
+    }
+
+    PasteFailed(operationSession, err) {
+        if !this.active || this.sessionId != operationSession
+            return
+        ; Nothing was pasted. The next try takes this copy again.
+        if this.cleanClipboardOnPaste && this.PromiseOwned() && IsObject(this.clipboardBackup)
+            this.RestoreLater(Typist.lateRestoreMs)
+        this.clipboardBackup := ""
+        this.pasteStage := 0
+        this.ClipboardBusy(err.Message)
     }
 
     ; True when the clipboard can be opened now. Never blocks.
@@ -532,6 +581,9 @@ class Typist {
                     this.CompleteCurrent(this.pasteVerified ? "confirmed" : "read_by_target")
                 } else {
                     this.RestoreLater(Typist.lateRestoreMs)
+                    reader := "unknown"
+                    try reader := ProcessGetName(this.readerPid)
+                    this.deliveryTimings .= " reader=" . reader
                     this.CompleteCurrent("read_by_other_app")
                 }
                 return

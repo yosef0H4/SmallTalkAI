@@ -2,7 +2,7 @@
 
 The Linux release builds produce three x86_64 packages:
 
-- Fedora 44: `smalltalkai-0.3.1-79.fc44.x86_64.rpm`
+- Fedora 44: `smalltalkai-0.3.1-80.fc44.x86_64.rpm`
 - Arch Linux / Omarchy: `smalltalkai-0.3.1-41-x86_64.pkg.tar.zst`
 - Ubuntu 24.04 and 26.04, Debian 13: `smalltalkai_0.3.1-1_amd64.deb`
 
@@ -22,7 +22,7 @@ From the directory containing your downloaded package:
 
 ```sh
 # Fedora 44
-sudo dnf install ./smalltalkai-0.3.1-79.fc44.x86_64.rpm
+sudo dnf install ./smalltalkai-0.3.1-80.fc44.x86_64.rpm
 
 # Arch / Omarchy (update the system first, as usual for Arch packages)
 sudo pacman -Syu
